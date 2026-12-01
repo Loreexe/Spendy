@@ -1,5 +1,6 @@
 package com.loreexe.spendy.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -7,13 +8,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.loreexe.spendy.R
 import com.loreexe.spendy.data.AppMode
 import com.loreexe.spendy.data.LocalFinanceRepository
 import com.loreexe.spendy.data.ServerRepository
@@ -32,6 +37,8 @@ import com.loreexe.spendy.ui.settings.SettingsScreen
 import com.loreexe.spendy.ui.search.SearchScreen
 import com.loreexe.spendy.ui.trash.TrashScreen
 import com.loreexe.spendy.ui.server.ServerFlowScreen
+import com.loreexe.spendy.ui.update.UpdateOverlay
+import com.loreexe.spendy.ui.update.UpdateViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,9 +105,15 @@ class StartViewModel @Inject constructor(
 }
 
 @Composable
-fun AppNavHost(viewModel: StartViewModel = hiltViewModel()) {
+fun AppNavHost(
+    viewModel: StartViewModel = hiltViewModel(),
+    updateViewModel: UpdateViewModel = hiltViewModel(),
+) {
     val start by viewModel.start.collectAsStateWithLifecycle()
     val lastServer by viewModel.lastServer.collectAsStateWithLifecycle()
+    val update by updateViewModel.release.collectAsStateWithLifecycle()
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val destination = start
     if (destination == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -110,6 +123,16 @@ fun AppNavHost(viewModel: StartViewModel = hiltViewModel()) {
     }
 
     val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val canShowUpdate = currentRoute != null && currentRoute !in setOf(
+        Routes.ONBOARDING,
+        Routes.SERVER,
+        Routes.ADD_ACCOUNT,
+        Routes.LOCAL_SETUP,
+        Routes.LOCAL_GATE,
+        Routes.PAIRING_LOGIN,
+    )
 
     // Dopo login, cambio account o uscita si riparte con uno stack pulito: così
     // i ViewModel vengono ricreati e leggono il profilo attivo dal SessionStore.
@@ -219,6 +242,26 @@ fun AppNavHost(viewModel: StartViewModel = hiltViewModel()) {
             PairingScreen(
                 onBack = { navController.popBackStack() },
                 onPaired = { goHome() },
+            )
+        }
+    }
+
+    if (canShowUpdate) {
+        update?.let { release ->
+            UpdateOverlay(
+                release = release,
+                onDownload = {
+                    runCatching { uriHandler.openUri(release.url) }
+                        .onSuccess { updateViewModel.dismissForSession() }
+                        .onFailure {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.update_open_failed),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                },
+                onIgnore = updateViewModel::ignore,
             )
         }
     }

@@ -3,8 +3,6 @@
 from decimal import Decimal
 
 from django.urls import reverse
-from django.utils import timezone
-from rest_framework.test import APITestCase
 
 from accounts.models import User
 from .models import (
@@ -14,25 +12,15 @@ from .models import (
     Profile,
     Transaction,
 )
+from .tests import FinanceTestBase
 
 D = Decimal
 
 
-class InvestmentApiTestBase(APITestCase):
-    def setUp(self):
-        self.user = User.objects.create_user(
-            email="invest-api@example.com",
-            password="Spendy-Investimenti-2026",
-            status=User.Status.ACTIVE,
-        )
-        self.client.force_authenticate(user=self.user)
-        self.today = timezone.localdate()
-
+class InvestmentApiTestBase(FinanceTestBase):
     def create_account(self, name="Conto", initial="0.00"):
-        response = self.client.post(
-            reverse("finance-accounts"),
-            {"name": name, "type": "checking", "initial_balance": initial},
-            format="json",
+        response = super().create_account(
+            name=name, initial=initial, type_="checking"
         )
         self.assertEqual(response.status_code, 201)
         return response.data
@@ -580,6 +568,25 @@ class AccountSettingTests(InvestmentApiTestBase):
             second["id"],
         )
 
+    def test_get_account_returns_the_configured_source(self):
+        account = self.create_account(initial="100.00")
+
+        before = self.client.get(reverse("finance-investment-account"))
+        self.assertEqual(before.status_code, 200)
+        self.assertIsNone(before.data["investment_account"])
+        self.assertIsNone(before.data["investment_savings"])
+
+        self.set_account(account["id"])
+        response = self.client.get(reverse("finance-investment-account"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["investment_account"]["id"], account["id"]
+        )
+        self.assertEqual(
+            D(response.data["investment_account"]["balance"]), D("100.00")
+        )
+        self.assertIsNone(response.data["investment_savings"])
+
     def test_account_must_belong_to_profile(self):
         other = User.objects.create_user(
             email="altro-profilo@example.com",
@@ -858,6 +865,15 @@ class SavingsInvestmentSourceTests(InvestmentApiTestBase):
         listing = self.client.get(reverse("finance-investments"))
         self.assertEqual(listing.data["investment_savings"]["id"], self.savings["id"])
         self.assertIsNone(listing.data["investment_account"])
+
+    def test_get_account_reports_the_savings_source(self):
+        self.set_savings()
+        response = self.client.get(reverse("finance-investment-account"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["investment_account"])
+        self.assertEqual(
+            response.data["investment_savings"]["id"], self.savings["id"]
+        )
 
     def test_buy_comes_from_savings_and_leaves_account_untouched(self):
         self.set_savings()

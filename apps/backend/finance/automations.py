@@ -221,6 +221,18 @@ def notify(
     )
 
 
+def mark_pending_notifications_read(
+    automation: Automation, now: datetime | None = None
+) -> int:
+    """Segna come lette le notifiche «scelta da fare» dell'automazione."""
+    return Notification.objects.filter(
+        profile=automation.profile,
+        automation=automation,
+        kind=Notification.Kind.AUTOMATION_PENDING,
+        read_at__isnull=True,
+    ).update(read_at=now or timezone.now())
+
+
 def notify_pending_choice(
     automation: Automation, pending: list[AutomationExecution]
 ) -> None:
@@ -556,59 +568,51 @@ def process_automation(
     return result
 
 
+def _run_automations(
+    automations,
+    today: date | None = None,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Esegue le regole date e somma gli esiti in un unico totale."""
+    totals = {
+        "rules": 0,
+        "created": 0,
+        "executed": 0,
+        "pending_choice": 0,
+        "retried": 0,
+        "alerts": 0,
+    }
+    for automation in automations:
+        totals["rules"] += 1
+        try:
+            outcome = process_automation(automation, today=today, now=now)
+        except Exception:  # noqa: BLE001 - one broken rule must not stop the rest
+            logger.exception("Automazione %s non elaborata", automation.pk)
+            continue
+        for key in ("created", "executed", "pending_choice", "retried", "alerts"):
+            totals[key] += outcome[key]
+    return totals
+
+
 def run_for_profile(
     profile: Profile,
     *,
     today: date | None = None,
     now: datetime | None = None,
 ) -> dict[str, int]:
-    totals = {
-        "rules": 0,
-        "created": 0,
-        "executed": 0,
-        "pending_choice": 0,
-        "retried": 0,
-        "alerts": 0,
-    }
     automations = Automation.objects.filter(
         profile=profile, status=Automation.Status.ACTIVE
     ).select_related("savings", "source_account")
-    for automation in automations:
-        totals["rules"] += 1
-        try:
-            outcome = process_automation(automation, today=today, now=now)
-        except Exception:  # noqa: BLE001 - one broken rule must not stop the rest
-            logger.exception("Automazione %s non elaborata", automation.pk)
-            continue
-        for key in ("created", "executed", "pending_choice", "retried", "alerts"):
-            totals[key] += outcome[key]
-    return totals
+    return _run_automations(automations, today, now)
 
 
 def run_all(
     *, today: date | None = None, now: datetime | None = None
 ) -> dict[str, int]:
-    totals = {
-        "rules": 0,
-        "created": 0,
-        "executed": 0,
-        "pending_choice": 0,
-        "retried": 0,
-        "alerts": 0,
-    }
     automations = Automation.objects.filter(
         status=Automation.Status.ACTIVE
     ).select_related("savings", "source_account")
-    for automation in automations:
-        totals["rules"] += 1
-        try:
-            outcome = process_automation(automation, today=today, now=now)
-        except Exception:  # noqa: BLE001 - one broken rule must not stop the rest
-            logger.exception("Automazione %s non elaborata", automation.pk)
-            continue
-        for key in ("created", "executed", "pending_choice", "retried", "alerts"):
-            totals[key] += outcome[key]
-    return totals
+    return _run_automations(automations, today, now)
 
 
 def resolve_pending(
@@ -650,12 +654,7 @@ def resolve_pending(
             )
             outcome["skipped"] += 1
 
-    Notification.objects.filter(
-        profile=automation.profile,
-        automation=automation,
-        kind=Notification.Kind.AUTOMATION_PENDING,
-        read_at__isnull=True,
-    ).update(read_at=timezone.now())
+    mark_pending_notifications_read(automation, now=now)
     return outcome
 
 

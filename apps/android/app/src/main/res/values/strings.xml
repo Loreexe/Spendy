@@ -10,7 +10,6 @@
     <string name="server_title">Indirizzo del server</string>
     <string name="server_hint">https://spendy.example.com</string>
     <string name="server_check">Verifica connessione</string>
-    <string name="server_checking">Verifica in corso…</string>
     <string name="server_ok">Server Spendy %1$s raggiungibile</string>
     <string name="server_http_warning">Questo server risponde solo in HTTP: la connessione non è cifrata.</string>
     <string name="server_http_confirm">Usa comunque HTTP</string>
@@ -31,8 +30,6 @@
     <string name="local_biometric_title">Sblocca Spendy</string>
     <string name="local_biometric_subtitle">Conferma la tua identità per aprire l\'archivio locale.</string>
     <string name="local_biometric_action">Sblocca</string>
-    <string name="dashboard_title">Home</string>
-    <string name="dashboard_balance">Saldo totale</string>
     <string name="dashboard_patrimony">Patrimonio</string>
     <string name="dashboard_account_balance">Saldo conti</string>
     <string name="dashboard_investments">Investimenti</string>
@@ -45,22 +42,14 @@
     <string name="dashboard_period">Saldo del periodo</string>
     <string name="dashboard_income">Entrate</string>
     <string name="dashboard_expense">Uscite</string>
-    <string name="dashboard_empty">Nessun dato ancora. Aggiungi un conto per iniziare.</string>
     <string name="nav_movements">Movimenti</string>
     <string name="nav_savings">Salvadanai</string>
     <string name="nav_investments">Investimenti</string>
-    <string name="placeholder_title">In arrivo</string>
-    <string name="placeholder_body">Questa sezione arriva nelle prossime fasi della Q2.</string>
-    <string name="error_generic">Si è verificato un errore.</string>
-    <string name="error_network">Server non raggiungibile. Controlla l\'indirizzo e la connessione.</string>
     <string name="retry">Riprova</string>
-    <string name="change_server">Cambia server</string>
-    <string name="use_local">Usa l\'archivio locale</string>
 
     <string name="accounts_title">Conti</string>
     <string name="account_add">Aggiungi conto</string>
     <string name="account_name">Nome</string>
-    <string name="account_type">Tipo</string>
     <string name="account_initial">Saldo iniziale</string>
     <string name="account_save">Salva conto</string>
     <string name="account_type_cash">Contanti</string>
@@ -116,8 +105,6 @@
     <string name="import_csv">Importa movimenti CSV</string>
     <string name="import_archive">Importa archivio ZIP</string>
     <string name="investments_add">Nuova posizione</string>
-    <string name="investments_detail">Dettaglio posizione</string>
-    <string name="investments_operation_add">Nuova operazione</string>
     <string name="investments_buy">Acquisto</string>
     <string name="investments_sell">Vendita</string>
     <string name="investments_dividend">Dividendo</string>
@@ -125,7 +112,6 @@
     <string name="investments_unit_price">Prezzo unitario</string>
     <string name="investments_total">Controvalore</string>
     <string name="investments_commission">Commissione</string>
-    <string name="investments_category">Categoria</string>
     <string name="investments_identifier">Identificativo</string>
     <string name="investments_current_price">Prezzo corrente</string>
     <string name="investments_archive">Archivia</string>
@@ -135,6 +121,10 @@
     <string name="dashboard_add_movement">Aggiungi movimento</string>
     <string name="chart_empty">Dati insufficienti per il grafico di andamento.</string>
     <string name="chart_empty_categories">Nessuna spesa nel periodo.</string>
+    <string name="chart_hint">Tocca o trascina sul grafico per vedere i valori.</string>
+    <string name="chart_selected">%1$s · Saldo %2$s · Patrimonio %3$s</string>
+    <string name="wizard_category_suggested">Categoria suggerita: %1$s</string>
+    <string name="wizard_category_auto">Categoria scelta automaticamente: %1$s</string>
     <string name="inout_share">%1$d%% del totale</string>
     <string name="inout_track_description">Entrate %1$d%%, uscite %2$d%%</string>
 
@@ -226,6 +216,13 @@
     <string name="settings_pairing_row">Associa un dispositivo (QR)</string>
     <string name="settings_pairing_hint">Genera un codice per un altro telefono</string>
 
+    <!-- Avviso di aggiornamento in sovraimpressione (DC-124). -->
+    <string name="update_eyebrow">Nuova versione disponibile</string>
+    <string name="update_download">Scarica</string>
+    <string name="update_ignore">Ignora</string>
+    <string name="update_no_notes">Nessuna nota di rilascio.</string>
+    <string name="update_open_failed">Impossibile aprire il browser.</string>
+
     <!-- 0.8.4: Home, avatar, ora dei movimenti e icone delle categorie. -->
     <string name="nav_home">Home</string>
     <string name="dashboard_recent_movements">Ultimi movimenti</string>
@@ -282,9 +279,7 @@
     <string name="wizard_close">Chiudi</string>
     <string name="wizard_increase">Aumenta</string>
     <string name="wizard_decrease">Diminuisci</string>
-    <string name="wizard_choose_account">Scegli conto</string>
     <string name="wizard_search_category">Cerca categoria…</string>
-    <string name="wizard_recent_categories">Usate di recente</string>
     <string name="wizard_time_title">Orario</string>
     <string name="wizard_hours">Ore</string>
     <string name="wizard_minutes">Minuti</string>
@@ -294,7 +289,6 @@
     <string name="wizard_keypad_delete">Cancella</string>
     <string name="wizard_keypad_comma">Virgola</string>
     <string name="wizard_no_accounts">Nessun conto disponibile</string>
-    <string name="wizard_no_tags">Nessun tag</string>
     <string name="wizard_tags">Tag</string>
     <string name="wizard_recent_tags">Tag recenti</string>
     <string name="wizard_transfer_same_account">Scegli due conti diversi.</string>
@@ -305,6 +299,4 @@
     <string name="wizard_prev_year">Anno precedente</string>
     <string name="wizard_next_year">Anno successivo</string>
     <string name="wizard_empty">—</string>
-    <string name="wizard_cents_suffix">€</string>
-    <string name="wizard_amount_display">%1$s</string>
 </resources>

@@ -17,27 +17,9 @@ import {
   Wallet,
 } from "lucide-react";
 import { api, type McpArea, type McpToken } from "../api";
+import { formatDateTime, matchesQuery } from "../format";
 import { InlineMessage } from "./InlineMessage";
 import { SkeletonLines } from "./SkeletonLines";
-
-function matches(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
-}
-
-function formatMoment(value: string | null): string {
-  if (!value) return "mai";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString("it-IT", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 type Permissions = Record<string, "read" | "write">;
 
@@ -268,7 +250,7 @@ export function McpSection({ query }: { query: string }) {
     }
   }
 
-  if (!matches(query, "mcp endpoint token client claude hermes permessi operazioni lettura scrittura")) {
+  if (!matchesQuery(query, "mcp endpoint token client claude hermes permessi operazioni lettura scrittura")) {
     return null;
   }
 
@@ -449,7 +431,7 @@ export function McpSection({ query }: { query: string }) {
                   <div className="mcp-token-main">
                     <strong>{token.name}</strong>
                     <span className="muted small">
-                      {token.prefix}… · ultimo uso {formatMoment(token.last_used_at)}
+                      {token.prefix}… · ultimo uso {formatDateTime(token.last_used_at, "mai")}
                       {token.revoked_at ? " · revocato" : ""}
                     </span>
                   </div>

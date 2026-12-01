@@ -1,15 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { LogOut, ShieldCheck } from "lucide-react";
 import { api, type SessionInfo } from "../api";
+import { matchesQuery } from "../format";
 import { ConfirmModal } from "./ConfirmModal";
 import { InlineMessage } from "./InlineMessage";
 import { SkeletonLines } from "./SkeletonLines";
-
-function matches(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
-}
 
 function hours(seconds: number): string {
   return (seconds / 3600).toLocaleString("it-IT", {
@@ -64,7 +59,7 @@ export function SessionsSection({ query }: { query: string }) {
     }
   }
 
-  if (!matches(query, "sessioni sessione sicurezza accesso dispositivi inattività")) {
+  if (!matchesQuery(query, "sessioni sessione sicurezza accesso dispositivi inattività")) {
     return null;
   }
 

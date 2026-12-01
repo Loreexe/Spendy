@@ -349,12 +349,14 @@ def recalculate_position(position: InvestmentPosition) -> dict:
     }
 
 
-def position_summary(position: InvestmentPosition) -> dict:
-    return recalculate_position(position)
+def portfolio_summary(
+    profile: Profile, ledgers: dict[int, dict] | None = None
+) -> dict:
+    """Aggregate the summaries of every position of a profile.
 
-
-def portfolio_summary(profile: Profile) -> dict:
-    """Aggregate the summaries of every position of a profile."""
+    ``ledgers`` è la cache opzionale ``{position.pk: ledger}`` già calcolata
+    dal chiamante: evita di ricalcolare due volte lo stesso portafoglio.
+    """
     total_cost = ZERO
     total_value = ZERO
     total_unrealized = ZERO
@@ -362,7 +364,10 @@ def portfolio_summary(profile: Profile) -> dict:
     dividends = ZERO
     without_price = 0
     for position in profile.investment_positions.all():
-        ledger = recalculate_position(position)
+        if ledgers is not None and position.pk in ledgers:
+            ledger = ledgers[position.pk]
+        else:
+            ledger = recalculate_position(position)
         total_cost = money(total_cost + ledger["cost"])
         realized = money(realized + ledger["realized_gain"])
         dividends = money(dividends + ledger["dividends"])

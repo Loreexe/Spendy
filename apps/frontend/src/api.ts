@@ -207,6 +207,8 @@ export interface Account {
   currency: string;
   archived: boolean;
   balance: string;
+  /** Ultimo movimento non tecnico che ha coinvolto il conto. */
+  last_used_at?: string | null;
   /** Solo nella dashboard: variazione del conto nel periodo scelto. */
   period_balance?: string;
   /** Solo nella dashboard: saldo attuale + salvadanai collegati. */
@@ -221,6 +223,8 @@ export interface SavingsAccount {
   backing_account: number;
   backing_account_name: string;
   balance: string;
+  /** Ultimo movimento non tecnico che ha coinvolto il salvadanaio. */
+  last_used_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -371,7 +375,18 @@ export interface TrashItem {
 
 export interface CategorySuggestion {
   category: TransactionCategory;
-  source: "history" | "account" | "default";
+  source: "ml" | "history" | "account" | "default";
+  /** Confidenza della rete, 0–1; assente sui server precedenti. */
+  confidence?: number | null;
+  /** True se il profilo ha abbastanza storico per la rete. */
+  model_ready?: boolean;
+  /** True quando il backend consiglia di applicare la categoria. */
+  auto_select?: boolean;
+}
+
+export interface MovementDefaults {
+  /** Conto dell'ultima spesa pagata da conto, già validato dal server. */
+  expense_account: Account | null;
 }
 
 export interface Dashboard {
@@ -722,6 +737,19 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Messaggio leggibile di un errore qualsiasi: quello dell'API quando c'è,
+ * altrimenti quello di un `Error`, altrimenti `fallback`.
+ */
+export function errorText(
+  err: unknown,
+  fallback = "Operazione non riuscita.",
+): string {
+  if (err instanceof ApiError) return err.message;
+  if (err instanceof Error) return err.message;
+  return fallback;
+}
+
 function getCookie(name: string): string | null {
   const match = document.cookie.match(new RegExp(`(^|;\\s*)${name}=([^;]*)`));
   return match ? decodeURIComponent(match[2]) : null;
@@ -821,8 +849,6 @@ async function download(path: string, filename: string) {
 }
 
 export const api = {
-  csrf: () => request("/api/auth/csrf/"),
-
   setupStatus: () => request<SetupStatus>("/api/auth/setup-status/"),
 
   setup: (password: string, passwordConfirm: string) =>
@@ -1041,6 +1067,9 @@ export const api = {
   accounts: () =>
     request<{ accounts: Account[] }>("/api/finance/accounts/"),
 
+  movementDefaults: () =>
+    request<MovementDefaults>("/api/finance/movement-defaults/"),
+
   createAccount: (data: {
     name: string;
     type: AccountType;
@@ -1072,6 +1101,10 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  /**
+   * Riservato a una UI futura dei salvadanai: nessuna schermata lo usa
+   * ancora. Non rimuoverlo.
+   */
   updateSavings: (id: number, data: Partial<{ name: string }>) =>
     request<SavingsAccount>(`/api/finance/savings/${id}/`, {
       method: "PATCH",
@@ -1222,6 +1255,10 @@ export const api = {
     );
   },
 
+  /**
+   * Riservata a una UI futura delle notifiche, non ancora usata da alcuna
+   * schermata. Non rimuoverla.
+   */
   notifications: (params: { unread?: boolean; limit?: number } = {}) => {
     const query = new URLSearchParams();
     if (params.unread) query.set("unread", "1");
@@ -1233,6 +1270,10 @@ export const api = {
     }>(`/api/finance/notifications/${suffix ? `?${suffix}` : ""}`);
   },
 
+  /**
+   * Riservata a una UI futura delle notifiche, non ancora usata da alcuna
+   * schermata. Non rimuoverla.
+   */
   markNotificationsRead: (ids?: number[]) =>
     request<{ unread_count: number }>("/api/finance/notifications/read/", {
       method: "POST",
@@ -1329,10 +1370,17 @@ export const api = {
       method: "POST",
     }),
 
-  suggestCategory: (params: { description?: string; account?: number }) => {
+  suggestCategory: (params: {
+    description?: string;
+    account?: number;
+    amount?: string;
+    kind?: "income" | "expense" | "transfer";
+  }) => {
     const query = new URLSearchParams();
     if (params.description) query.set("description", params.description);
     if (params.account) query.set("account", String(params.account));
+    if (params.amount) query.set("amount", params.amount);
+    if (params.kind) query.set("kind", params.kind);
     const suffix = query.toString();
     return request<CategorySuggestion>(
       `/api/finance/suggest-category/${suffix ? `?${suffix}` : ""}`,

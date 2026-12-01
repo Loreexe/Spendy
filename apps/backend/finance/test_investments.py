@@ -11,7 +11,6 @@ from .investments import (
     create_operation,
     delete_operation,
     portfolio_summary,
-    position_summary,
     recalculate_position,
     set_investment_account,
     set_position_archived,
@@ -576,8 +575,3 @@ class AccountTests(InvestmentTestBase):
         self.assertEqual(summary["total_value"], D("1100.00"))
         self.assertEqual(summary["total_unrealized"], D("100.00"))
         self.assertEqual(summary["positions_without_price"], 1)
-
-    def test_position_summary_matches_recalculation(self):
-        position = self.make_position(current_price=D("105.20"))
-        self.opening(position, quantity="10", total="1000.00")
-        self.assertEqual(position_summary(position), recalculate_position(position))

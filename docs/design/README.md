@@ -1,7 +1,7 @@
 # Spendy — visualizzazione del design
 
-Rappresentazione grafica di [`DESIGN.md`](../../DESIGN.md) (versione corrente **0.9.4**), riferita a
-**Spendy 0.8.6** (12 novembre 2026) e al sistema di design di prodotto **web + Android**. I valori
+Rappresentazione grafica di [`DESIGN.md`](../../DESIGN.md) (versione corrente **0.10.0**), riferita a
+**Spendy 0.10.0** (1 dicembre 2026) e al sistema di design di prodotto **web + Android**. I valori
 vengono dai sorgenti reali: token CSS, costanti Compose, pacchetto logo, font self-hosted e icone
 dell'app. Non è un asset di prodotto e non introduce decisioni nuove.
 

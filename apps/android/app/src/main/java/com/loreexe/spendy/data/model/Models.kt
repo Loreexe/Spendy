@@ -93,6 +93,20 @@ data class AccountsResponse(
 )
 
 @Serializable
+data class MovementDefaultsDto(
+    @SerialName("expense_account") val expenseAccount: AccountDto? = null,
+)
+
+@Serializable
+data class CategorySuggestionDto(
+    val category: CategorySummaryDto,
+    val source: String = "default",
+    val confidence: Double? = null,
+    @SerialName("model_ready") val modelReady: Boolean = false,
+    @SerialName("auto_select") val autoSelect: Boolean = false,
+)
+
+@Serializable
 data class CategorySummaryDto(
     val id: Int,
     val uuid: String = "",
@@ -306,6 +320,15 @@ data class CategoryData(
     val isPreset: Boolean,
     val isDefault: Boolean,
     val icon: String = "tag",
+)
+
+/** Risposta del suggerimento categoria (rete o regola storica). */
+data class CategorySuggestionData(
+    val category: CategoryData,
+    val source: String,
+    val autoSelect: Boolean,
+    val confidence: Double? = null,
+    val modelReady: Boolean = false,
 )
 
 /** Dati per creare o aggiornare una categoria (nome + icona del catalogo). */

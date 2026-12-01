@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -74,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loreexe.spendy.R
 import com.loreexe.spendy.data.model.DashboardData
 import com.loreexe.spendy.data.model.SeriesData
+import com.loreexe.spendy.data.model.SeriesPoint
 import com.loreexe.spendy.ui.automations.AutomationsScreen
 import com.loreexe.spendy.ui.components.LocalBottomBarInset
 import com.loreexe.spendy.ui.components.SpendyDashboardSkeleton
@@ -86,6 +90,7 @@ import com.loreexe.spendy.ui.savings.SavingsScreen
 import com.loreexe.spendy.ui.theme.LocalSpendySemanticColors
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatIsoDateItalian
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 /**
@@ -488,7 +493,7 @@ private fun DashboardDataContent(
                 InOutBars(incomeCents = data.incomeCents, expenseCents = data.expenseCents)
             }
             DashboardSectionCard(title = stringResource(R.string.dashboard_charts_balance)) {
-                BalanceChart(series?.points.orEmpty().map { it.saldoCents to it.patrimonioCents })
+                BalanceChart(series?.points.orEmpty())
             }
             DashboardSectionCard(title = stringResource(R.string.dashboard_charts_categories)) {
                 CategoryBars(series?.byCategory.orEmpty())
@@ -845,16 +850,42 @@ private fun EmptyChart(message: String) {
 }
 
 @Composable
-private fun BalanceChart(points: List<Pair<Long, Long>>) {
-    if (points.size < 2 || points.all { it.first == 0L && it.second == 0L }) {
+private fun BalanceChart(points: List<SeriesPoint>) {
+    if (points.size < 2 || points.all { it.saldoCents == 0L && it.patrimonioCents == 0L }) {
         EmptyChart(stringResource(R.string.chart_empty))
         return
     }
     val accent = MaterialTheme.colorScheme.primary
     val patrimonyColor = MaterialTheme.colorScheme.onSurfaceVariant
     val grid = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
-    Canvas(modifier = Modifier.fillMaxWidth().height(170.dp)) {
-        val all = points.flatMap { listOf(it.first, it.second) }
+    var selected by remember(points) { mutableStateOf<Int?>(null) }
+    val selectedPoint = selected?.let { points.getOrNull(it) }
+    val selectedLabel = stringResource(
+        R.string.chart_selected,
+        formatIsoDateItalian(selectedPoint?.date.orEmpty()),
+        formatCents(selectedPoint?.saldoCents ?: 0L),
+        formatCents(selectedPoint?.patrimonioCents ?: 0L),
+    )
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(170.dp)
+            .pointerInput(points) {
+                detectTapGestures { offset ->
+                    selected = nearestChartIndex(offset.x, size.width.toFloat(), points.size)
+                }
+            }
+            .pointerInput(points) {
+                detectHorizontalDragGestures { change, _ ->
+                    selected = nearestChartIndex(
+                        change.position.x,
+                        size.width.toFloat(),
+                        points.size,
+                    )
+                }
+            },
+    ) {
+        val all = points.flatMap { listOf(it.saldoCents, it.patrimonioCents) }
         val min = minOf(0L, all.min())
         val max = maxOf(1L, all.max())
         val range = (max - min).coerceAtLeast(1L)
@@ -874,9 +905,9 @@ private fun BalanceChart(points: List<Pair<Long, Long>>) {
         }
 
         val balancePath = Path()
-        points.forEachIndexed { index, (balance, _) ->
-            if (index == 0) balancePath.moveTo(x(0), y(balance))
-            else balancePath.lineTo(x(index), y(balance))
+        points.forEachIndexed { index, point ->
+            if (index == 0) balancePath.moveTo(x(0), y(point.saldoCents))
+            else balancePath.lineTo(x(index), y(point.saldoCents))
         }
         val fillPath = Path().apply {
             addPath(balancePath)
@@ -901,9 +932,9 @@ private fun BalanceChart(points: List<Pair<Long, Long>>) {
         )
 
         val patrimonyPath = Path()
-        points.forEachIndexed { index, (_, patrimony) ->
-            if (index == 0) patrimonyPath.moveTo(x(0), y(patrimony))
-            else patrimonyPath.lineTo(x(index), y(patrimony))
+        points.forEachIndexed { index, point ->
+            if (index == 0) patrimonyPath.moveTo(x(0), y(point.patrimonioCents))
+            else patrimonyPath.lineTo(x(index), y(point.patrimonioCents))
         }
         drawPath(
             path = patrimonyPath,
@@ -915,20 +946,63 @@ private fun BalanceChart(points: List<Pair<Long, Long>>) {
             ),
         )
 
+        val last = points.last()
         drawCircle(
             color = accent,
             radius = 4.dp.toPx(),
             center = androidx.compose.ui.geometry.Offset(
                 x(points.lastIndex),
-                y(points.last().first),
+                y(last.saldoCents),
             ),
         )
+
+        selected?.let { index ->
+            val point = points.getOrNull(index) ?: return@let
+            val guideX = x(index)
+            drawLine(
+                color = accent.copy(alpha = 0.55f),
+                start = androidx.compose.ui.geometry.Offset(guideX, 0f),
+                end = androidx.compose.ui.geometry.Offset(guideX, size.height),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawCircle(
+                color = accent,
+                radius = 4.5.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(
+                    guideX,
+                    y(point.saldoCents),
+                ),
+            )
+            drawCircle(
+                color = patrimonyColor,
+                radius = 3.5.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(
+                    guideX,
+                    y(point.patrimonioCents),
+                ),
+            )
+        }
     }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = if (selectedPoint == null) {
+            stringResource(R.string.chart_hint)
+        } else {
+            selectedLabel
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     Spacer(Modifier.height(10.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         LegendDot(color = accent, label = "Saldo")
         LegendDot(color = patrimonyColor, label = "Patrimonio")
     }
+}
+
+private fun nearestChartIndex(x: Float, width: Float, count: Int): Int {
+    if (width <= 0f || count <= 1) return 0
+    return ((x / width) * (count - 1)).roundToInt().coerceIn(0, count - 1)
 }
 
 @Composable

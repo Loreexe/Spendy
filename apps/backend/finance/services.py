@@ -2,11 +2,18 @@ from collections import defaultdict
 from datetime import date, time
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Exists, F, OuterRef, Subquery, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
-from .models import ZERO, Account, Line, SavingsAccount
+from .models import (
+    ZERO,
+    Account,
+    Line,
+    Profile,
+    SavingsAccount,
+    Transaction,
+)
 
 
 def current_local_time(now=None) -> time:
@@ -23,8 +30,34 @@ def format_money(value: Decimal) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
-def account_balance(account: Account) -> Decimal:
-    return account.lines.aggregate(total=Sum("amount"))["total"] or ZERO
+def balance_totals(
+    profile: Profile,
+) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+    """Saldi di conti e salvadanai del profilo con due sole query aggregate.
+
+    Restituisce ``(saldi_conti, saldi_salvadanai)``, mappe ``id -> Decimal``
+    limitate ai contenitori che hanno almeno un movimento attivo; i chiamanti
+    usano ``ZERO`` come valore predefinito per gli altri.
+    """
+    account_totals = {
+        row["account_id"]: row["total"]
+        for row in Line.objects.filter(
+            account__profile=profile,
+            transaction__is_deleted=False,
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+    }
+    savings_totals = {
+        row["savings_id"]: row["total"]
+        for row in Line.objects.filter(
+            savings__profile=profile,
+            transaction__is_deleted=False,
+        )
+        .values("savings_id")
+        .annotate(total=Sum("amount"))
+    }
+    return account_totals, savings_totals
 
 
 def savings_balance(savings: SavingsAccount, exclude_transaction=None) -> Decimal:
@@ -32,6 +65,82 @@ def savings_balance(savings: SavingsAccount, exclude_transaction=None) -> Decima
     if exclude_transaction is not None:
         queryset = queryset.exclude(transaction=exclude_transaction)
     return queryset.aggregate(total=Sum("amount"))["total"] or ZERO
+
+
+def annotate_last_used(queryset, target: str):
+    """Annota ``last_used_at`` con l'ultimo movimento non tecnico.
+
+    ``target`` vale ``account`` o ``savings``. Le righe tecniche dei
+    salvadanai non contano come utilizzo del conto di appoggio: l'utente non
+    ha scelto quel conto, è solo la copertura della spesa.
+    """
+    latest = (
+        Line.objects.filter(
+            **{target: OuterRef("pk")},
+            transaction__is_deleted=False,
+        )
+        .exclude(role=Line.Role.TECHNICAL)
+        .order_by("-transaction__created_at", "-transaction_id")
+        .values("transaction__created_at")[:1]
+    )
+    return queryset.annotate(last_used_at=Subquery(latest))
+
+
+def order_accounts(queryset):
+    """Conti attivi prima, poi ultimo utilizzo, nome e id."""
+    return queryset.order_by(
+        "archived",
+        F("last_used_at").desc(nulls_last=True),
+        "name",
+        "id",
+    )
+
+
+def order_savings(queryset):
+    """Salvadanai per ultimo utilizzo, poi nome e id."""
+    return queryset.order_by(
+        F("last_used_at").desc(nulls_last=True),
+        "name",
+        "id",
+    )
+
+
+def last_expense_account(profile: Profile, limit: int = 50):
+    """Conto dell'ultima spesa pagata da conto (IDEA-017).
+
+    Conta l'ordine di registrazione (``created_at``), non la data assegnata:
+    un movimento retrodatato non deve cambiare il default di un conto che
+    l'utente non ha appena usato. Le spese pagate da salvadanaio restano
+    fuori: la riga sul conto di appoggio è una copertura tecnica, non una
+    scelta del conto. Si ignorano anche i conti archiviati o nel cestino; se
+    l'ultima spesa non è più valida si risale alle precedenti.
+    """
+    savings_lines = Line.objects.filter(
+        transaction=OuterRef("pk"), savings__isnull=False
+    )
+    expenses = (
+        Transaction.objects.filter(
+            profile=profile,
+            kind=Transaction.Kind.EXPENSE,
+            is_deleted=False,
+        )
+        .annotate(has_savings=Exists(savings_lines))
+        .filter(has_savings=False)
+        .order_by("-created_at", "-id")[:limit]
+    )
+    for movement in expenses:
+        line = (
+            movement.lines.filter(
+                account__isnull=False,
+                account__archived=False,
+                account__is_deleted=False,
+            )
+            .select_related("account")
+            .first()
+        )
+        if line is not None and line.account is not None:
+            return line.account
+    return None
 
 
 def running_minimum(points: dict[date, Decimal]) -> Decimal:

@@ -61,6 +61,7 @@ class TagSerializer(serializers.ModelSerializer):
 class AccountSerializer(serializers.ModelSerializer):
     balance = serializers.SerializerMethodField()
     type_label = serializers.CharField(source="get_type_display", read_only=True)
+    last_used_at = serializers.SerializerMethodField()
 
     class Meta:
         model = Account
@@ -74,12 +75,22 @@ class AccountSerializer(serializers.ModelSerializer):
             "currency",
             "archived",
             "balance",
+            "last_used_at",
             "created_at",
             "updated_at",
         )
 
     def get_balance(self, obj: Account) -> str:
+        balances = self.context.get("account_balances")
+        if balances is not None:
+            return money(balances.get(obj.pk, ZERO))
         return money(obj.balance)
+
+    def get_last_used_at(self, obj: Account) -> str | None:
+        value = getattr(obj, "last_used_at", None)
+        if value is None:
+            return None
+        return serializers.DateTimeField().to_representation(value)
 
 
 class AccountCreateSerializer(serializers.ModelSerializer):
@@ -127,6 +138,7 @@ class SavingsAccountSerializer(serializers.ModelSerializer):
         source="backing_account.name", read_only=True
     )
     balance = serializers.SerializerMethodField()
+    last_used_at = serializers.SerializerMethodField()
 
     class Meta:
         model = SavingsAccount
@@ -137,12 +149,22 @@ class SavingsAccountSerializer(serializers.ModelSerializer):
             "backing_account",
             "backing_account_name",
             "balance",
+            "last_used_at",
             "created_at",
             "updated_at",
         )
 
     def get_balance(self, obj: SavingsAccount) -> str:
+        balances = self.context.get("savings_balances")
+        if balances is not None:
+            return money(balances.get(obj.pk, ZERO))
         return money(obj.balance)
+
+    def get_last_used_at(self, obj: SavingsAccount) -> str | None:
+        value = getattr(obj, "last_used_at", None)
+        if value is None:
+            return None
+        return serializers.DateTimeField().to_representation(value)
 
 
 class SavingsAccountCreateSerializer(serializers.ModelSerializer):
@@ -214,6 +236,10 @@ class AutomationSerializer(serializers.ModelSerializer):
         return obj.source_account.name if obj.source_account_id else None
 
     def get_pending_count(self, obj: Automation) -> int:
+        # Nella lista l'annotazione evita una query per automazione; il
+        # conteggio puntuale resta per i dettagli e le risposte singole.
+        if hasattr(obj, "pending_executions"):
+            return obj.pending_executions
         return obj.executions.filter(
             status=AutomationExecution.Status.PENDING
         ).count()
@@ -477,6 +503,9 @@ class TransactionSerializer(serializers.ModelSerializer):
     def get_automation_name(self, obj: Transaction):
         if obj.automation_id is None:
             return None
+        names = self.context.get("automation_names")
+        if names is not None:
+            return names.get(obj.automation_id)
         try:
             automation = Automation.all_objects.get(pk=obj.automation_id)
         except Automation.DoesNotExist:

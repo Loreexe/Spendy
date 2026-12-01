@@ -424,33 +424,6 @@ p {
   color: var(--text);
 }
 
-.form-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  font-weight: 600;
-  font-size: 0.92rem;
-}
-
-.field-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-}
-
-.field-row > select {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.field-row > .icon-button {
-  align-self: stretch;
-  height: auto;
-  width: auto;
-  aspect-ratio: 1 / 1;
-  flex: none;
-}
-
 .icon-button {
   display: inline-flex;
   align-items: center;
@@ -473,6 +446,148 @@ p {
 }
 
 /* Grafici (SVG leggero, senza dipendenze) */
+
+.chart {
+  margin: 0;
+}
+
+.chart-canvas {
+  position: relative;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: pan-y;
+  border-radius: var(--radius);
+}
+
+.chart svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.chart-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 9.5rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg1);
+  box-shadow: var(--shadow-soft);
+  color: var(--text);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  pointer-events: none;
+  white-space: nowrap;
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.chart-tooltip.start {
+  transform: translate(0, calc(-100% - 10px));
+}
+
+.chart-tooltip.end {
+  transform: translate(-100%, calc(-100% - 10px));
+}
+
+.chart-tooltip strong {
+  font-size: 0.8rem;
+}
+
+.chart-tooltip span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+}
+
+.chart-tooltip .chart-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: var(--radius-pill);
+}
+
+.chart-dot.saldo {
+  background: var(--accent);
+}
+
+.chart-dot.patrimonio {
+  background: var(--muted);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-top: 0.35rem;
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.chart-legend-item:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.chart-legend-item.active {
+  color: var(--text);
+}
+
+.chart-legend-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chart-line {
+  display: inline-block;
+  width: 1.6rem;
+  height: 0;
+  border-top: 2px solid var(--accent);
+}
+
+.chart-line.patrimonio {
+  border-top-style: dashed;
+  border-top-color: var(--muted);
+}
+
+.chart-legend-item:not(.active) .chart-line {
+  opacity: 0.35;
+}
+
+.chart-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.85rem;
+  min-height: 1.5rem;
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-readout strong {
+  color: var(--text);
+}
 
 /* Griglia condivisa: le barre partono tutte dopo la voce più lunga. */
 .chart-bars {
@@ -987,24 +1102,6 @@ th {
   margin-bottom: 0;
 }
 
-.period-controls {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.period-bar {
-  display: flex;
-  align-items: flex-end;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  padding: 1rem;
-}
-
-.period-bar label {
-  min-width: 150px;
-}
-
 /* Dashboard riordinata: barra periodo, riepilogo e grafici. */
 
 .dash-toolbar {
@@ -1195,74 +1292,6 @@ th {
   font-weight: 500;
 }
 
-.dash-period {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  padding: 1.35rem;
-}
-
-.dash-period-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.dash-period-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-.dash-period-grid > div {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  padding: 0.7rem 0.8rem;
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-}
-
-.dash-period-grid span {
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-
-.dash-period-grid strong {
-  font-size: 1.2rem;
-}
-
-.dash-period-balance {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-top: auto;
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--line);
-}
-
-.dash-period-balance span {
-  color: var(--muted);
-  font-size: 0.85rem;
-  font-weight: 600;
-}
-
-.dash-period-balance strong {
-  font-size: 1.5rem;
-  letter-spacing: -0.02em;
-}
-
-.dash-period-amount {
-  font-size: 2rem;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Conto: valore del periodo e, tra parentesi, il totale con i salvadanai. */
 .account-amounts {
   display: inline-flex;
@@ -1274,12 +1303,6 @@ th {
 
 .account-amounts .muted {
   font-weight: 500;
-}
-
-.dash-link {
-  margin-top: auto;
-  font-size: 0.85rem;
-  font-weight: 700;
 }
 
 .dash-note {
@@ -1569,13 +1592,6 @@ th {
   color: var(--text);
 }
 
-.settings-blocks {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
-  margin-top: 0.5rem;
-}
-
 .settings-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1689,19 +1705,6 @@ th {
 
 .preview-grid strong {
   font-size: 1.15rem;
-}
-
-.settings-block {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding-left: 0.9rem;
-  border-left: 2px solid var(--line);
-}
-
-.settings-block h3 {
-  margin: 0;
-  font-size: 1rem;
 }
 
 @media (max-width: 760px) {
@@ -1905,19 +1908,6 @@ input[type="number"] {
   gap: 0.75rem;
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.entity-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.entity-card-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  align-items: center;
 }
 
 .inline-form {
@@ -2362,14 +2352,6 @@ button.danger:hover {
   border-radius: var(--radius);
 }
 
-.position-table td {
-  vertical-align: middle;
-}
-
-.position-table tr.selected td {
-  background: var(--accent-soft);
-}
-
 /* Investimenti: riepilogo unico e righe posizione coerenti col resto. */
 
 .position-modal {
@@ -2422,14 +2404,6 @@ button.danger:hover {
 
 .invest-source[open] summary {
   margin-bottom: 0.75rem;
-}
-
-.invest-account-card {
-  padding: 1.1rem 1.25rem;
-}
-
-.invest-account-card .card-heading {
-  margin-bottom: 0.5rem;
 }
 
 .invest-summary {
@@ -3727,53 +3701,6 @@ button.danger:hover {
 .movement-wizard-head h2 {
   margin: 0.1rem 0 0;
   font-size: 1.2rem;
-}
-
-.wizard-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0.7rem 0 0.85rem;
-  padding: 0;
-  list-style: none;
-}
-
-.wizard-step-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-height: 2rem;
-  padding: 0.25rem 0.65rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--bg2);
-  color: var(--muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-
-.wizard-step-chip span {
-  display: grid;
-  place-items: center;
-  width: 1.15rem;
-  height: 1.15rem;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  font-size: 0.66rem;
-}
-
-.wizard-step-chip.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.wizard-step-chip.active span {
-  border-color: var(--accent);
-}
-
-.wizard-step-chip.done {
-  color: var(--accent);
 }
 
 .wizard-form {

@@ -1,9 +1,28 @@
 # Spendy — Design
 
 Identità visiva e sistema di design di **prodotto**: interfaccia web (React/TypeScript) e app
-Android (Kotlin/Compose). Documento pubblico, versione **0.9.5** (13 novembre 2026), allineato alla release di prodotto **0.8.6**.
+Android (Kotlin/Compose). Documento pubblico, versione **0.9.8** (1 dicembre 2026), allineato alla release di prodotto **0.10.0**.
 Le decisioni e la progettazione vivono in `.spendy-wiki/` (privata); questo file ne è la
 proiezione pubblica e la fonte normativa per l'implementazione.
+
+> **Versione 0.9.8 — release di prodotto 0.10.0 (2026-12-01):** include le rifiniture
+> 0.9.7 (grafico esplorabile, ultimo utilizzo, categoria automatica), l'avviso di nuova
+> versione Android già documentato in 0.9.6 e le correzioni di revisione del WIP 0.9.4.
+> L'APK 0.10.0 è firmata con una **nuova chiave**: l'aggiornamento in place dalle versioni
+> precedenti non è possibile; esportare l'archivio locale prima della reinstallazione.
+>
+> **Versione 0.9.7 — Home più leggibile e inserimento assistito (2026-12-01):** il grafico
+> Andamento diventa esplorabile (tooltip, crosshair, legenda attiva, tastiera e tabella per screen
+> reader sul web; tap/drag su Android); le spese partono dal conto dell'ultima spesa da conto e
+> conti/salvadanai si ordinano per ultimo utilizzo; la categoria viene scelta automaticamente da
+> una rete leggera per profilo sopra soglia, con fallback alla regola storica e ad «Altro»
+> (DC-125…127). Web e backend verificati con test/build; Android compilato e testato; ispezione
+> visiva web non eseguita in questa sessione.
+
+> **Versione 0.9.6 — avviso di aggiornamento Android (2026-11-19):** l'app legge l'ultima release
+> pubblica da GitHub e, se più nuova, mostra in sovraimpressione versione, prima parte delle note in
+> Markdown e le azioni Ignora/Scarica (DC-124). Nessun cambio di identità visiva: la card riusa
+> superfici, bordi, raggi e bottoni esistenti.
 
 > **Versione 0.9.5 — flusso guidato dei movimenti (2026-11-13):** nuovo inserimento e modifica dei movimenti in passi, con importo a slider e tacche, scelta conto/salvadanaio, categorie, data/ora, tag e riepilogo; componenti app-style per selettori, calendario e orologio; su Android tastierino custom, swipe tra i tipi e feedback aptico. In precedenza, **0.9.4 — icone degli stati vuoti (2026-11-12):** le vecchie illustrazioni line art
 > disegnate a mano sono sostituite da **un glifo Lucide per stato vuoto**, lo stesso soggetto
@@ -183,7 +202,7 @@ warn/warn-soft **5.24**, accent/accent-soft 6.49. Sono i valori minimi: non si s
   Esci (per l'admin: Profilo, Impostazioni, Amministrazione, Esci). L'avatar mostra la **foto** del
   profilo con fallback alle iniziali. Il menu si chiude con Esc, click esterno o quando si sceglie
   una voce.
-- **Footer** con brand testuale e versione (`Spendy · v0.8.4`).
+- **Footer** con brand testuale e versione (`Spendy · v0.10.0`).
 - **Mobile (≤760 px)**: la stessa navigazione diventa **bottom bar fissa** con icone + etichette,
   sfondo con blur e rispetto della safe-area; il contenuto ha padding di compensazione.
 - **Home** (ex Dashboard, 0.8.4, DC-114): eyebrow "Home"; selettore periodo a pillole (Mese
@@ -191,10 +210,13 @@ warn/warn-soft **5.24**, accent/accent-soft 6.49. Sono i valori minimi: non si s
   con intervallo, eventuali dividendi e quattro metriche (Saldo conti, Salvadanai, Investimenti con
   valore, Patrimonio), con **icona wallet in alto a destra** che apre il popover dei conti (saldi e
   «Tutti i conti»); sotto, la card **«Grafici del periodo»** con **Andamento saldo e patrimonio**
-  (linea piena = saldo, tratteggio = patrimonio), poi **Entrate vs uscite** (due card con frecce,
+  (linea piena = saldo, tratteggio = patrimonio; tooltip, crosshair, punto selezionato, legenda
+  attiva e navigazione da tastiera), poi **Entrate vs uscite** (due card con frecce,
   importo e percentuale del totale, barra segmentata verde/corallo) e **Spese per categoria**
   (barre orizzontali) affiancate; per la semantica di Entrate/Uscite vale §08. Seguono gli
-  **elenchi Conti e Salvadanai** e gli **ultimi 4 movimenti compatti** (icona categoria a sinistra, icona del tipo accanto all'importo, senza righe contabili). Modifica successiva alla `0.8.4`
+  **elenchi Conti e Salvadanai** (ordinati per ultimo utilizzo, attivi prima) e gli **ultimi 4
+  movimenti compatti** (icona categoria a sinistra, icona del tipo accanto all'importo, senza
+  righe contabili). Modifica successiva alla `0.8.4`
   (non rilasciata): rimossi i tasti `+ Movimento`/`Trasferimento`; la prima card resta invariata.
   Su mobile la stessa sequenza in colonna.
 - Il periodo **Tutto** parte dalla prima attività reale del profilo, non da una data convenzionale:
@@ -213,7 +235,8 @@ warn/warn-soft **5.24**, accent/accent-soft 6.49. Sono i valori minimi: non si s
 - **Home** (ex Dashboard, 0.8.4): stessa sequenza del web — saldo del periodo con quattro
   metriche, azioni rapide per movimento e trasferimento (aprono il dialogo Movimenti col tipo già
   scelto), ultimi 3 movimenti con ora e icona, poi le tre card (Entrate vs uscite, Andamento
-  saldo/patrimonio, Spese per categoria). Il **portafoglio** apre la pagina Conti.
+  saldo/patrimonio con tap/drag e valori selezionati, Spese per categoria). Il **portafoglio**
+  apre la pagina Conti.
 - **Profilo**: avatar con **foto** in modalità server (in archivio locale solo iniziali),
   nome/email/username, badge stato e ruolo; card «Dati personali», «Accesso» (cambio password) e
   «Account» con **cambio utente senza reinserire la password**, aggiunta di un altro account e
@@ -225,6 +248,9 @@ warn/warn-soft **5.24**, accent/accent-soft 6.49. Sono i valori minimi: non si s
   spesa/entrata/trasferimento, **swipe orizzontale** tra le tab, **menu ⋮** per le azioni di
   contesto (eliminazione in sicurezza).
 - **Ricerca globale** dall'alto (server e archivio locale), filtri compatti.
+- **Aggiornamenti**: all'avvio l'app legge l'ultima release pubblica da GitHub; se è più nuova
+  mostra l'avviso in sovraimpressione (DC-124), con «Scarica» che apre la pagina della release e
+  «Ignora» che non ripropone quella versione. Nessun permesso o servizio di notifica aggiuntivo.
 - Layout **adattivo** per smartphone, tablet, foldable e orizzontale; tema Sistema di default;
   blocco screenshot opzionale; biometria/blocco app in modalità locale.
 
@@ -282,12 +308,23 @@ sempre un anello di 2 px con offset 2.
 - **Card, liste, righe**: sfondo `bg1`, bordo `line`, raggio 18; densità maggiore nelle tabelle.
 - **Badge e pillole**: `accent-soft` per gli stati attivi, `warn-soft` per pendenti/in attesa,
   `danger-soft` per rifiutati/disabilitati; raggio 999.
+- **Avviso di aggiornamento (Android, DC-124)**: overlay modale in sovraimpressione, non una
+  schermata intera. Titolo = nuova versione, sotto la prima parte delle note di rilascio in
+  Markdown (titoli, grassetto/corsivo, codice, elenchi), azioni **Ignora** e **Scarica**; la card
+  riusa `surfaceVariant`, `outline`, raggio 20 e i bottoni del sistema. Solo Android: il web non ha
+  un avviso di aggiornamento applicativo.
 - **Tab e selettori**: tab a pillola con stato attivo `accent-soft`; selettore periodo a pillole.
 - **Icone delle categorie** (0.8.4, DC-117): `CategoryIcon` (icona + nome),
   `CategoryIconPicker` (griglia del catalogo con etichette) e `CategorySelect` (selettore
   accessibile con icone) sul web; `CategoryIcons.kt` e selettore a griglia su Android. Le icone
   compaiono in liste, filtri, grafico e ricerca; «Altro» ha l'icona modificabile ma resta protetta
   nel nome.
+- **Inserimento assistito** (2026-12-01, DC-125/126): il form spese preseleziona il conto
+  dell'ultima spesa pagata da conto (fallback al primo conto attivo, poi vuoto); una scelta manuale
+  non viene mai sovrascritta. Conti e salvadanai sono ordinati per ultimo utilizzo. La categoria
+  parte da «Altro» e viene sostituita automaticamente solo quando la rete leggera per profilo
+  supera la soglia di confidenza; sotto soglia resta la regola storica e, in ultima istanza,
+  «Altro». L'indicazione «Categoria scelta automaticamente» è sempre modificabile.
 - **Portafoglio e menu avatar** (0.8.4, DC-114/115): `AccountsMenu` è un **popover** ancorato
   all'icona wallet della card saldo (conti, saldi, «Tutti i conti»), con chiusura `Esc`/click
   esterno, focus visibile e target ≥ 44 px; `ProfileMenu` ha la **testata** con foto, nome, cognome,
@@ -306,6 +343,10 @@ sempre un anello di 2 px con offset 2.
   «inclusi/esclusi»: i tre numeri devono semplicemente quadrare.
 - **Grafici**: andamento in SVG artigianale (web) / Canvas (Android), barre in CSS / Compose;
   niente librerie. Legenda ed etichette rendono il significato indipendente dal colore.
+  L'andamento è **esplorabile**: tooltip/riepilogo con data, saldo e patrimonio; punto e crosshair;
+  legenda che mostra/nasconde le serie; frecce/Home/End/Esc e tabella nascosta sul web; tap/drag
+  orizzontale su Android. `.chart-tooltip` usa `--bg1`, `--line`, `--shadow-soft` e
+  `pointer-events: none`; il grafico web ha `touch-action: pan-y` per non bloccare lo scroll.
 - **Menu**: dropdown ancorato all'avatar; su web e Android la testata mostra foto, nome, cognome ed
   email (0.8.4); voce con icona Lucide, chiusura con Esc/esterno.
 - **Modale**: riepilogo delle conseguenze, azione distruttiva a destra, Esc e focus trap, focus
@@ -381,6 +422,17 @@ Due canali distinti, non sovrapposti:
 
 ## Cronologia
 
+- **0.9.8 — 2026-12-01** — Release di prodotto 0.10.0: grafico Andamento esplorabile,
+  conto predefinito e ordine per ultimo utilizzo, categoria automatica con rete leggera,
+  avviso di aggiornamento Android e correzioni di revisione. APK firmata con una nuova
+  chiave: reinstallazione necessaria. Verifiche: 453 test backend, lint/build web, 49 test
+  Android e lint verdi; ispezione visiva web non eseguita.
+- **0.9.7 — 2026-12-01** — Grafico Andamento esplorabile (tooltip, crosshair, legenda attiva,
+  tastiera, tabella per screen reader; tap/drag Android), conto predefinito delle spese basato
+  sull'ultima spesa da conto, conti e salvadanai ordinati per ultimo utilizzo, categoria automatica
+  con rete leggera per profilo e fallback a regola storica/«Altro» (DC-125…127). Verifiche: 453
+  test backend, lint/build web, Android compilato, 49 test unitari e lint verdi; ispezione visiva
+  web non eseguita.
 - **0.9.5 — 2026-11-13** — Release di prodotto 0.8.6: **nuovo flusso guidato per registrare i movimenti** su web (3 passi con riepilogo laterale) e Android (4 passi con riepilogo finale); importo con slider a tacchi e importo digitabile, pagamento da conto o salvadanaio, categorie sempre visibili, data/ora con mini calendario e orologio, tag; su Android anche tastierino custom, swipe tra Spesa/Entrata/Trasferimento e feedback aptico. Verifiche: web lint/build e controlli design verdi; Android build/test/lint verdi; prova visuale sul telefono. Include inoltre le rifiniture Home, gli skeleton di pagina e il nuovo catalogo degli stati vuoti.
 - **0.9.4 — 2026-11-12** — Icone degli stati vuoti: sostituite le illustrazioni line art disegnate a mano con **un glifo Lucide per stato vuoto** (stesso soggetto dell'icona di navigazione), 96 px, tratto 1,5, accento con opacità 0,85; parità web ↔ Android (DC-120). Verifiche: lint/build web e controlli design verdi, ispezione visiva nei due temi a 390/1200 px; Android compilato e testato (`assembleDebug`, 31 test unitari, `lintDebug` 0 errori) ma **non provato su device**.
 - **0.9.3 — 2026-11-11** — Release di prodotto 0.8.5, **pubblicata** (tag `v0.8.5`): Home web ripristinata senza azioni rapide, ultimi 4 movimenti compatti con icone categoria/tipo e pagina Conti con saldo tra parentesi e nome/tipo modificabili; Android allineato alla 0.8.5 (stesso contenuto funzionale della 0.8.4).

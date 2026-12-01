@@ -11,10 +11,10 @@ import { Check, Plus, Tags, X } from "lucide-react";
 import {
   api,
   ApiError,
+  errorText,
   type Account,
   type Category,
   type CategorySuggestion,
-  type Line,
   type SavingsAccount,
   type Tag,
   type Transaction,
@@ -22,126 +22,38 @@ import {
 } from "../api";
 import { MovementsSkeleton } from "../components/PageSkeletons";
 import { CategoryIcon } from "../components/CategoryIcon";
-import { TransactionIcon } from "../components/TransactionIcon";
+import { TransactionRow } from "../components/TransactionRow";
 import { EmptyState } from "../components/EmptyState";
 import { CategoryIconPicker } from "../components/CategoryIconPicker";
 import { CategorySelect } from "../components/CategorySelect";
 import { AppSelect } from "../components/AppSelect";
 import { DateField, TimeField } from "../components/MovementDateTime";
 import { useToast } from "../components/Toast";
-import {
-  amountClass,
-  currentTimeHM,
-  formatDate,
-  money,
-  normalizeTime,
-  signedMoney,
-  todayISO,
-} from "../format";
+import { currentTimeHM, money, normalizeTime, todayISO } from "../format";
 
 type Kind = "income" | "expense" | "transfer";
 type SourceKind = "account" | "savings";
 
-function errorMessage(err: unknown): string {
+/**
+ * Errore dei movimenti: l'API può restituire il dettaglio della copertura in
+ * più campi; per tutto il resto si usa il messaggio condiviso `errorText`.
+ */
+function movementError(err: unknown): string {
   if (err instanceof ApiError) {
     const data = (err.data ?? {}) as Record<string, unknown>;
-    for (const key of ["confirm_coverage", "detail", "amount", "account", "savings"]) {
+    for (const key of [
+      "confirm_coverage",
+      "detail",
+      "amount",
+      "account",
+      "savings",
+    ]) {
       const value = data[key];
       if (typeof value === "string") return value;
       if (Array.isArray(value) && typeof value[0] === "string") return value[0];
     }
-    return err.message;
   }
-  return err instanceof Error ? err.message : "Operazione non riuscita.";
-}
-
-function lineLabel(line: Line): string {
-  const target = line.account_name ?? line.savings_name ?? "—";
-  const role =
-    line.role === "technical"
-      ? " · tecnico"
-      : line.role === "transfer_out"
-        ? " · uscita"
-        : line.role === "transfer_in"
-          ? " · entrata"
-          : "";
-  return `${target}${role}`;
-}
-
-function MovementItem({
-  transaction,
-  onDelete,
-  onEdit,
-}: {
-  transaction: Transaction;
-  onDelete: (transaction: Transaction) => void;
-  onEdit: (transaction: Transaction) => void;
-}) {
-  const time = normalizeTime(transaction.time);
-  return (
-    <li className="movement-row">
-      <span className="movement-leading">
-        <TransactionIcon transaction={transaction} />
-      </span>
-      <div className="movement-main">
-        <div className="movement-title">
-          <strong>{transaction.description || transaction.kind_label}</strong>
-          <span className={`money ${amountClass(transaction.amount)}`}>
-            {money(transaction.amount)}
-          </span>
-        </div>
-        <span className="muted small">
-          {formatDate(transaction.date)}
-          {time ? ` · ${time}` : ""} · {transaction.kind_label}
-          {transaction.category ? (
-            <>
-              {" · "}
-              <span className="movement-category">
-                {transaction.category.name}
-              </span>
-            </>
-          ) : null}
-        </span>
-        {transaction.tags.length > 0 && (
-          <span className="small">
-            {transaction.tags.map((tag) => (
-              <span key={tag} className="badge" style={{ marginRight: "0.25rem" }}>
-                {tag}
-              </span>
-            ))}
-          </span>
-        )}
-        <ul className="lines">
-          {transaction.lines.map((line) => (
-            <li key={line.id}>
-              <span>{lineLabel(line)}</span>
-              <span className={amountClass(line.amount)}>
-                {signedMoney(line.amount)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      {transaction.kind !== "opening" && (
-        <div className="actions">
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => onEdit(transaction)}
-          >
-            Modifica
-          </button>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => onDelete(transaction)}
-          >
-            Elimina
-          </button>
-        </div>
-      )}
-    </li>
-  );
+  return errorText(err);
 }
 
 export function MovementsPage() {
@@ -185,8 +97,14 @@ export function MovementsPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [categoryId, setCategoryId] = useState("");
+  const [categoryManual, setCategoryManual] = useState(false);
+  const [categoryAuto, setCategoryAuto] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const [suggestion, setSuggestion] = useState<CategorySuggestion | null>(null);
+  const suggestionTimer = useRef<number | null>(null);
+  const suggestionRequest = useRef(0);
+  const categoryManualRef = useRef(false);
+  const categoryAutoRef = useRef(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryIcon, setNewCategoryIcon] = useState("tag");
   const [editingCategoryId, setEditingCategoryId] = useState<number | null>(null);
@@ -216,6 +134,23 @@ export function MovementsPage() {
       document.body.style.overflow = previous;
     };
   }, [taxonomyOpen]);
+
+  useEffect(() => {
+    categoryManualRef.current = categoryManual;
+  }, [categoryManual]);
+
+  useEffect(() => {
+    categoryAutoRef.current = categoryAuto;
+  }, [categoryAuto]);
+
+  useEffect(
+    () => () => {
+      if (suggestionTimer.current !== null) {
+        window.clearTimeout(suggestionTimer.current);
+      }
+    },
+    [],
+  );
 
   // `?new=expense|transfer|income` (azioni rapide della Home): preseleziona il
   // tipo, porta al form, mette il focus sull'importo e ripulisce il parametro.
@@ -247,22 +182,33 @@ export function MovementsPage() {
   const load = useCallback(async (limit = 200) => {
     setLoading(true);
     try {
-      const [transactionsData, accountsData, savingsData, categoriesData, tagsData] =
-        await Promise.all([
-          api.transactions({
-            account: filterAccount ? Number(filterAccount) : undefined,
-            savings: filterSavings ? Number(filterSavings) : undefined,
-            start: filterStart || undefined,
-            end: filterEnd || undefined,
-            category: filterCategory ? Number(filterCategory) : undefined,
-            tag: filterTag || undefined,
-            limit,
-          }),
-          api.accounts(),
-          api.savings(),
-          api.categories(),
-          api.tags(),
-        ]);
+      const [
+        transactionsData,
+        accountsData,
+        savingsData,
+        categoriesData,
+        tagsData,
+        defaultsData,
+      ] = await Promise.all([
+        api.transactions({
+          account: filterAccount ? Number(filterAccount) : undefined,
+          savings: filterSavings ? Number(filterSavings) : undefined,
+          start: filterStart || undefined,
+          end: filterEnd || undefined,
+          category: filterCategory ? Number(filterCategory) : undefined,
+          tag: filterTag || undefined,
+          limit,
+        }),
+        api.accounts(),
+        api.savings(),
+        api.categories(),
+        api.tags(),
+        // Compatibilità con server precedenti: senza l'endpoint si ricade
+        // sul primo conto attivo, senza bloccare il registro.
+        api
+          .movementDefaults()
+          .catch(() => ({ expense_account: null }) as const),
+      ]);
       setTransactions(transactionsData.transactions);
       setTotal(transactionsData.count);
       setCategories(categoriesData);
@@ -270,7 +216,12 @@ export function MovementsPage() {
       const activeAccounts = accountsData.accounts.filter((item) => !item.archived);
       setAccounts(activeAccounts);
       setSavings(savingsData.savings);
-      setAccountId((current) => current || String(activeAccounts[0]?.id ?? ""));
+      // Default = conto dell'ultima spesa da conto (IDEA-017). Se non c'è
+      // uno storico valido si usa il primo conto attivo, che il server ordina
+      // già per ultimo utilizzo (IDEA-019).
+      const defaultAccountId =
+        defaultsData.expense_account?.id ?? activeAccounts[0]?.id;
+      setAccountId((current) => current || String(defaultAccountId ?? ""));
       setFromAccountId((current) => current || String(activeAccounts[0]?.id ?? ""));
       setToAccountId((current) => current || String(activeAccounts[0]?.id ?? ""));
       setSavingsId((current) => current || String(savingsData.savings[0]?.id ?? ""));
@@ -281,7 +232,7 @@ export function MovementsPage() {
         (current) => current || String(savingsData.savings[0]?.id ?? ""),
       );
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     } finally {
       setLoading(false);
     }
@@ -314,7 +265,7 @@ export function MovementsPage() {
       setTransactions((current) => [...current, ...data.transactions]);
       setTotal(data.count);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     } finally {
       setLoadingMore(false);
     }
@@ -326,22 +277,77 @@ export function MovementsPage() {
 
   async function suggestForDescription(value: string) {
     const text = value.trim();
-    if (text.length < 3 || categoryId) {
-      if (text.length < 3) setSuggestion(null);
+    if (text.length < 3 || categoryManualRef.current) {
+      if (text.length < 3) {
+        setSuggestion(null);
+        if (categoryAutoRef.current) {
+          setCategoryId("");
+          setCategoryAuto(false);
+          categoryAutoRef.current = false;
+        }
+      }
       return;
     }
+    const requestId = ++suggestionRequest.current;
     try {
       const account =
         kind === "income" || (kind === "expense" && expenseSource === "account")
           ? Number(accountId) || undefined
           : undefined;
+      const amountValue = amount.replace(",", ".").replace(/[.,]$/, "").trim();
       const result = await api.suggestCategory({
         description: text,
         account,
+        amount: amountValue || undefined,
+        kind,
       });
+      if (requestId !== suggestionRequest.current) return;
       setSuggestion(result);
+      // La rete applica la categoria solo quando è sicura; la regola storica
+      // resta un suggerimento da confermare e "Altro" resta il fallback.
+      if (
+        result.auto_select &&
+        categories.some((category) => category.id === result.category.id)
+      ) {
+        setCategoryId(String(result.category.id));
+        setCategoryAuto(true);
+        categoryAutoRef.current = true;
+      } else if (categoryAutoRef.current) {
+        // La descrizione è cambiata e la rete non è più sicura: si torna ad
+        // "Altro" invece di lasciare una categoria vecchia.
+        setCategoryId("");
+        setCategoryAuto(false);
+        categoryAutoRef.current = false;
+      }
     } catch {
-      setSuggestion(null);
+      if (requestId === suggestionRequest.current) setSuggestion(null);
+    }
+  }
+
+  function scheduleSuggestion(value: string) {
+    if (suggestionTimer.current !== null) {
+      window.clearTimeout(suggestionTimer.current);
+    }
+    suggestionTimer.current = window.setTimeout(() => {
+      suggestionTimer.current = null;
+      void suggestForDescription(value);
+    }, 450);
+  }
+
+  function chooseCategory(value: string, manual = true) {
+    setCategoryId(value);
+    setSuggestion(null);
+    setCategoryManual(manual);
+    setCategoryAuto(false);
+    categoryManualRef.current = manual;
+    categoryAutoRef.current = false;
+    if (manual && suggestionTimer.current !== null) {
+      window.clearTimeout(suggestionTimer.current);
+      suggestionTimer.current = null;
+    }
+    if (manual) {
+      // Invalida le risposte già in volo: una scelta manuale non si tocca.
+      suggestionRequest.current += 1;
     }
   }
 
@@ -363,7 +369,7 @@ export function MovementsPage() {
       setCategories(categoriesData);
       setAllTags(tagsData);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -377,7 +383,7 @@ export function MovementsPage() {
       setNewCategoryIcon("tag");
       await refreshTaxonomy();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -408,7 +414,7 @@ export function MovementsPage() {
       await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -425,16 +431,22 @@ export function MovementsPage() {
               refreshTaxonomy();
               reload();
             })
-            .catch((err) => setError(errorMessage(err)));
+            .catch((err) => setError(movementError(err)));
         },
       });
-      if (String(category.id) === categoryId) setCategoryId("");
+      if (String(category.id) === categoryId) {
+        setCategoryId("");
+        setCategoryManual(false);
+        setCategoryAuto(false);
+        categoryManualRef.current = false;
+        categoryAutoRef.current = false;
+      }
       if (String(category.id) === filterCategory) setFilterCategory("");
       if (editingCategoryId === category.id) cancelCategoryEdit();
       await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -449,7 +461,7 @@ export function MovementsPage() {
       await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -466,13 +478,13 @@ export function MovementsPage() {
               refreshTaxonomy();
               reload();
             })
-            .catch((err) => setError(errorMessage(err)));
+            .catch((err) => setError(movementError(err)));
         },
       });
       await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     }
   }
 
@@ -614,13 +626,18 @@ export function MovementsPage() {
       resetForm();
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     } finally {
       setBusy(false);
     }
   }
 
   function resetForm() {
+    suggestionRequest.current += 1;
+    if (suggestionTimer.current !== null) {
+      window.clearTimeout(suggestionTimer.current);
+      suggestionTimer.current = null;
+    }
     setEditingId(null);
     setKind("expense");
     setDate(todayISO());
@@ -629,6 +646,10 @@ export function MovementsPage() {
     setAmount("20,00");
     setConfirmCoverage(false);
     setCategoryId("");
+    setCategoryManual(false);
+    setCategoryAuto(false);
+    categoryManualRef.current = false;
+    categoryAutoRef.current = false;
     setTagInput("");
     setSuggestion(null);
     setComposerOpen(false);
@@ -637,6 +658,11 @@ export function MovementsPage() {
 
   function startEdit(transaction: Transaction) {
     if (transaction.kind === "opening") return;
+    suggestionRequest.current += 1;
+    if (suggestionTimer.current !== null) {
+      window.clearTimeout(suggestionTimer.current);
+      suggestionTimer.current = null;
+    }
     setEditingId(transaction.id);
     setKind(transaction.kind as Kind);
     setDate(transaction.date);
@@ -645,6 +671,10 @@ export function MovementsPage() {
     setAmount(String(transaction.amount).replace(".", ","));
     setConfirmCoverage(false);
     setCategoryId(transaction.category ? String(transaction.category.id) : "");
+    setCategoryManual(true);
+    setCategoryAuto(false);
+    categoryManualRef.current = true;
+    categoryAutoRef.current = false;
     setTagInput(transaction.tags.join(", "));
     setSuggestion(null);
 
@@ -712,13 +742,13 @@ export function MovementsPage() {
             api
               .restoreTrash("movement", transaction.id)
               .then(() => reload())
-              .catch((err) => setError(errorMessage(err)));
+              .catch((err) => setError(movementError(err)));
           },
         },
       );
       await reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(movementError(err));
     } finally {
       setBusy(false);
     }
@@ -1220,7 +1250,10 @@ export function MovementsPage() {
                         <span>Descrizione</span>
                         <input
                           value={description}
-                          onChange={(event) => setDescription(event.target.value)}
+                          onChange={(event) => {
+                            setDescription(event.target.value);
+                            scheduleSuggestion(event.target.value);
+                          }}
                           onBlur={(event) => void suggestForDescription(event.target.value)}
                           placeholder="Facoltativa"
                         />
@@ -1236,10 +1269,7 @@ export function MovementsPage() {
                             type="button"
                             className={`wizard-cat-pill${categoryId === "" ? " active" : ""}`}
                             aria-pressed={categoryId === ""}
-                            onClick={() => {
-                              setCategoryId("");
-                              setSuggestion(null);
-                            }}
+                            onClick={() => chooseCategory("", false)}
                           >
                             <CategoryIcon name="tag" size={14} />
                             Altro (automatica)
@@ -1252,10 +1282,7 @@ export function MovementsPage() {
                                 String(category.id) === categoryId ? " active" : ""
                               }`}
                               aria-pressed={String(category.id) === categoryId}
-                              onClick={() => {
-                                setCategoryId(String(category.id));
-                                setSuggestion(null);
-                              }}
+                              onClick={() => chooseCategory(String(category.id))}
                             >
                               <CategoryIcon name={category.icon} size={14} />
                               {category.name}
@@ -1263,23 +1290,43 @@ export function MovementsPage() {
                           ))}
                         </div>
                       </div>
-                      {suggestion && !categoryId && (
-                        <p className="muted small">
-                          Categoria suggerita:{" "}
-                          <CategoryIcon name={suggestion.category.icon} size={14} />{" "}
-                          <strong>{suggestion.category.name}</strong>{" "}
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={() => {
-                              setCategoryId(String(suggestion.category.id));
-                              setSuggestion(null);
-                            }}
-                          >
-                            Usa
-                          </button>
-                        </p>
-                      )}
+                      {suggestion &&
+                        (suggestion.auto_select
+                          ? String(suggestion.category.id) === categoryId
+                          : !categoryId) && (
+                          <p className="muted small">
+                            {suggestion.auto_select
+                              ? "Categoria scelta automaticamente: "
+                              : "Categoria suggerita: "}
+                            <CategoryIcon
+                              name={suggestion.category.icon}
+                              size={14}
+                            />{" "}
+                            <strong>{suggestion.category.name}</strong>{" "}
+                            {String(suggestion.category.id) === categoryId ? (
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => chooseCategory("", true)}
+                              >
+                                Non è giusto
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() =>
+                                  chooseCategory(
+                                    String(suggestion.category.id),
+                                    true,
+                                  )
+                                }
+                              >
+                                Usa
+                              </button>
+                            )}
+                          </p>
+                        )}
                     </section>
                   )}
 
@@ -1503,9 +1550,11 @@ export function MovementsPage() {
           <>
             <ul className="movement-list">
               {transactions.map((transaction) => (
-                <MovementItem
+                <TransactionRow
                   key={transaction.id}
                   transaction={transaction}
+                  showTags
+                  showActions
                   onDelete={remove}
                   onEdit={startEdit}
                 />

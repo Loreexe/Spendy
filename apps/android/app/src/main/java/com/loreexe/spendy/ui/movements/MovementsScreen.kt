@@ -108,6 +108,7 @@ data class MovementsUiState(
     val loading: Boolean = true,
     val transactions: List<TransactionData> = emptyList(),
     val accounts: List<AccountData> = emptyList(),
+    val defaultExpenseAccountUuid: String? = null,
     val savings: List<SavingsData> = emptyList(),
     val categories: List<CategoryData> = emptyList(),
     val tags: List<TagData> = emptyList(),
@@ -136,12 +137,16 @@ class MovementsViewModel @Inject constructor(
             _state.update { it.copy(loading = true, error = null) }
             coroutineScope {
                 val accounts = async { repository.accounts() }
+                val defaultAccount = async { repository.defaultExpenseAccountUuid() }
                 val savings = async { repository.savings() }
                 val categories = async { repository.categories() }
                 val transactions = async { repository.transactions(_state.value.filters) }
                 val tags = async { repository.tags() }
                 accounts.await().onSuccess { list ->
                     _state.update { it.copy(accounts = list) }
+                }
+                defaultAccount.await().onSuccess { uuid ->
+                    _state.update { it.copy(defaultExpenseAccountUuid = uuid) }
                 }
                 savings.await().onSuccess { list ->
                     _state.update { it.copy(savings = list) }
@@ -162,6 +167,13 @@ class MovementsViewModel @Inject constructor(
             }
         }
     }
+
+    suspend fun suggestCategory(
+        description: String,
+        accountUuid: String?,
+        amountCents: Long,
+        kind: String,
+    ) = repository.suggestCategory(description, accountUuid, amountCents, kind).getOrNull()
 
     fun setKind(kind: String?) {
         _state.update { it.copy(filters = it.filters.copy(kind = kind)) }
@@ -575,13 +587,16 @@ fun MovementsScreen(
         }
 
         if (state.showDialog) {
+            val suggestCategory = remember(viewModel) { viewModel::suggestCategory }
             MovementWizardDialog(
                 accounts = state.accounts,
+                defaultAccountUuid = state.defaultExpenseAccountUuid,
                 savings = state.savings,
                 categories = state.categories,
                 existingTags = state.tags,
                 recentCategoryUuids = state.transactions.mapNotNull { it.categoryUuid }.distinct().take(5),
                 recentTagNames = state.transactions.flatMap { it.tags }.distinct().take(6),
+                onSuggestCategory = suggestCategory,
                 initial = state.editing,
                 initialKind = state.newKind,
                 saving = state.saving,

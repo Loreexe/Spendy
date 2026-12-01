@@ -45,6 +45,7 @@ identità, non una copia pixel-per-pixel del web.
 | Blocco screenshot | non previsto | opzionale in modalità locale | approvato (DC-102) |
 | Ambito schermate | anche admin/setup | niente admin, setup, gruppi | approvato (DC-102) |
 | Blocco app / biometria | non applicabile | biometria obbligatoria in locale, blocco opzionale in server | approvato (DC-102) |
+| Aggiornamento app | nessun avviso | all'avvio, se GitHub Releases ha una versione più nuova, overlay in sovraimpressione con versione, note in Markdown, «Scarica» (browser) e «Ignora» per versione | approvato (DC-124, 2026-11-19); solo Android |
 
 Queste differenze sono adattamenti, non incoerenze. **Una differenza non elencata qui è
 un'eccezione da approvare** (procedura in [`decisions.md`](./decisions.md)).

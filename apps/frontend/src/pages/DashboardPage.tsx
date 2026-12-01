@@ -6,122 +6,21 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  api,
-  type Dashboard,
-  type DashboardSeries,
-  type Line,
-  type Transaction,
-} from "../api";
+import { api, type Dashboard, type DashboardSeries } from "../api";
 import { useAuth } from "../auth";
 import { AccountsMenu } from "../components/AccountsMenu";
 import { CategoryBars, InOutBars, TrendChart } from "../components/Charts";
 import { EmptyState } from "../components/EmptyState";
 import { DashboardContentSkeleton } from "../components/HomeSkeleton";
-import { MovementKindIcon, TransactionIcon } from "../components/TransactionIcon";
+import { TransactionRow } from "../components/TransactionRow";
 import {
   amountClass,
   firstOfMonthISO,
   formatDate,
   isoDate,
   money,
-  normalizeTime,
-  signedMoney,
   todayISO,
 } from "../format";
-
-function lineLabel(line: Line): string {
-  const target = line.account_name ?? line.savings_name ?? "—";
-  const role =
-    line.role === "technical"
-      ? " (tecnico)"
-      : line.role === "transfer_out"
-        ? " (uscita)"
-        : line.role === "transfer_in"
-          ? " (entrata)"
-          : "";
-  return `${target}${role}`;
-}
-
-const MINUS = "\u2212";
-
-/**
- * Importo della riga compatta: segno e colore per direzione, la stessa
- * convenzione del client Android (spese con «−» e `--down`, entrate con «+»
- * e `--up`, trasferimenti neutri). L'aggregato `amount` dell'API è positivo
- * per ogni tipo: il segno va ricavato da `kind`.
- */
-function compactAmount(transaction: Transaction): {
-  text: string;
-  className: string;
-} {
-  const magnitude = Math.abs(Number(transaction.amount));
-  if (transaction.kind === "expense") {
-    return { text: `${MINUS}${money(magnitude)}`, className: "money negative" };
-  }
-  if (transaction.kind === "income") {
-    return { text: `+${money(magnitude)}`, className: "money positive" };
-  }
-  return { text: money(magnitude), className: "money" };
-}
-
-function TransactionRows({
-  transaction,
-  compact = false,
-}: {
-  transaction: Transaction;
-  compact?: boolean;
-}) {
-  const time = normalizeTime(transaction.time);
-  const amount = compact
-    ? compactAmount(transaction)
-    : {
-        text: money(transaction.amount),
-        className: `money ${amountClass(transaction.amount)}`,
-      };
-  return (
-    <li className={`movement-row${compact ? " movement-row-compact" : ""}`}>
-      <span className="movement-leading">
-        <TransactionIcon transaction={transaction} size={compact ? 24 : 20} />
-      </span>
-      <div className="movement-main">
-        <div className="movement-title">
-          <strong>{transaction.description || transaction.kind_label}</strong>
-          <span className={amount.className}>{amount.text}</span>
-          {compact && (
-            <span className="movement-kind" title={transaction.kind_label}>
-              <MovementKindIcon kind={transaction.kind} />
-            </span>
-          )}
-        </div>
-        <span className="muted small">
-          {formatDate(transaction.date)}
-          {time ? ` · ${time}` : ""} · {transaction.kind_label}
-          {transaction.category ? (
-            <>
-              {" · "}
-              <span className="movement-category">
-                {transaction.category.name}
-              </span>
-            </>
-          ) : null}
-        </span>
-        {!compact && (
-          <ul className="lines">
-            {transaction.lines.map((line) => (
-              <li key={line.id}>
-                <span>{lineLabel(line)}</span>
-                <span className={amountClass(line.amount)}>
-                  {signedMoney(line.amount)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </li>
-  );
-}
 
 export function DashboardPage() {
   const { user } = useAuth();
@@ -530,7 +429,7 @@ export function DashboardPage() {
                   {data.recent_transactions
                     .slice(0, 4)
                     .map((transaction) => (
-                      <TransactionRows
+                      <TransactionRow
                         key={transaction.id}
                         transaction={transaction}
                         compact

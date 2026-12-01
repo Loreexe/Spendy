@@ -8,7 +8,7 @@ import {
 import { Link } from "react-router-dom";
 import {
   api,
-  ApiError,
+  errorText,
   type ImportAnalysis,
   type ImportFormat,
   type ImportResult,
@@ -18,11 +18,6 @@ import {
 import { money } from "../format";
 
 type Step = "upload" | "review" | "summary" | "done";
-
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  return err instanceof Error ? err.message : "Operazione non riuscita.";
-}
 
 function toInput(row: ImportRow): ImportRowInput {
   const time = row.time?.trim();
@@ -81,7 +76,7 @@ export function ImportPage() {
       const data = await api.analyzeImportRows(sanitizeRows(nextRows), formatRef.current);
       setAnalysis(data);
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
       setStale(false);
@@ -143,7 +138,7 @@ export function ImportPage() {
       setStale(false);
       pending.current = false;
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setReading(false);
       if (fileInput.current) fileInput.current.value = "";
@@ -155,7 +150,7 @@ export function ImportPage() {
     try {
       await api.downloadImportTemplate();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     }
   }
 
@@ -177,7 +172,7 @@ export function ImportPage() {
         setStale(false);
         pending.current = false;
       } catch (err) {
-        setError(errorMessage(err));
+        setError(errorText(err));
       } finally {
         setReading(false);
       }
@@ -194,7 +189,7 @@ export function ImportPage() {
       setResult(data);
       setStep("done");
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }

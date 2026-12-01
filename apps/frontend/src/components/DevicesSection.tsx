@@ -15,28 +15,10 @@ import {
   type DeviceToken,
   type PairingCreated,
 } from "../api";
+import { formatDateTime, matchesQuery } from "../format";
 import { QR_INK, QR_SURFACE } from "../theme";
 import { ConfirmModal } from "./ConfirmModal";
 import { SkeletonLines } from "./SkeletonLines";
-
-function matches(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
-}
-
-function formatMoment(value: string | null): string {
-  if (!value) return "—";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString("it-IT", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "In attesa del codice",
@@ -169,7 +151,7 @@ export function DevicesSection({ query }: { query: string }) {
     }
   }
 
-  if (!matches(query, "dispositivi device qr pairing token revoca accesso")) {
+  if (!matchesQuery(query, "dispositivi device qr pairing token revoca accesso")) {
     return null;
   }
 
@@ -244,10 +226,10 @@ export function DevicesSection({ query }: { query: string }) {
                     </strong>
                     <span className="device-meta">
                       {device.platform} · {device.prefix}… · creato il{" "}
-                      {formatMoment(device.created_at)}
+                      {formatDateTime(device.created_at, "—")}
                     </span>
                     <span className="device-meta">
-                      Ultimo uso: {formatMoment(device.last_used_at)}
+                      Ultimo uso: {formatDateTime(device.last_used_at, "—")}
                     </span>
                   </>
                 )}
@@ -319,7 +301,7 @@ export function DevicesSection({ query }: { query: string }) {
             <span className="stat-label">Codice</span>
             <code className="pairing-code">{created.code}</code>
             <span className="muted small">
-              Scade alle {formatMoment(created.pairing.expires_at)}
+              Scade alle {formatDateTime(created.pairing.expires_at, "—")}
             </span>
             <span className="muted small">
               Server: {created.server_url}
@@ -345,7 +327,7 @@ export function DevicesSection({ query }: { query: string }) {
                   {STATUS_LABEL[pairing.status] ?? pairing.status}
                 </span>
                 <span className="device-meta">
-                  Richiesto il {formatMoment(pairing.created_at)}
+                  Richiesto il {formatDateTime(pairing.created_at, "—")}
                 </span>
               </div>
               <div className="device-actions">

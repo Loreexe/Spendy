@@ -1,7 +1,6 @@
 from datetime import date, timedelta
 
 from django.urls import reverse
-from django.utils import timezone
 
 from .automations import next_occurrence, process_automation
 from .models import Automation, AutomationExecution, Notification, Transaction

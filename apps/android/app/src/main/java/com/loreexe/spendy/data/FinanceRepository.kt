@@ -17,6 +17,7 @@ import com.loreexe.spendy.data.model.AccountCreateRequest
 import com.loreexe.spendy.data.model.AccountData
 import com.loreexe.spendy.data.model.CategoryData
 import com.loreexe.spendy.data.model.CategoryIcons
+import com.loreexe.spendy.data.model.CategorySuggestionData
 import com.loreexe.spendy.data.model.CategoryTotal
 import com.loreexe.spendy.data.model.CategoryWriteRequest
 import com.loreexe.spendy.data.model.AutomationData
@@ -64,8 +65,16 @@ import java.util.UUID
 interface FinanceRepository {
     suspend fun dashboard(start: String? = null, end: String? = null): Result<DashboardData>
     suspend fun accounts(): Result<List<AccountData>>
+    /** UUID del conto dell'ultima spesa pagata da conto (IDEA-017). */
+    suspend fun defaultExpenseAccountUuid(): Result<String?>
     suspend fun transactions(filters: TransactionFilters = TransactionFilters()): Result<List<TransactionData>>
     suspend fun categories(): Result<List<CategoryData>>
+    suspend fun suggestCategory(
+        description: String,
+        accountUuid: String?,
+        amountCents: Long,
+        kind: String,
+    ): Result<CategorySuggestionData>
     suspend fun tags(): Result<List<TagData>>
     suspend fun series(start: String? = null, end: String? = null): Result<SeriesData>
     suspend fun search(query: String): Result<SearchResults>
@@ -126,8 +135,15 @@ class SwitchingFinanceRepository(
     override suspend fun dashboard(start: String?, end: String?) =
         delegate().dashboard(start, end)
     override suspend fun accounts() = delegate().accounts()
+    override suspend fun defaultExpenseAccountUuid() = delegate().defaultExpenseAccountUuid()
     override suspend fun transactions(filters: TransactionFilters) = delegate().transactions(filters)
     override suspend fun categories() = delegate().categories()
+    override suspend fun suggestCategory(
+        description: String,
+        accountUuid: String?,
+        amountCents: Long,
+        kind: String,
+    ) = delegate().suggestCategory(description, accountUuid, amountCents, kind)
     override suspend fun tags() = delegate().tags()
     override suspend fun series(start: String?, end: String?) = delegate().series(start, end)
     override suspend fun search(query: String) = delegate().search(query)
@@ -287,6 +303,11 @@ class RemoteFinanceRepository(
         runCatching { api().accounts().accounts.map(::mapAccount) }
     }
 
+    override suspend fun defaultExpenseAccountUuid(): Result<String?> =
+        withContext(Dispatchers.IO) {
+            runCatching { api().movementDefaults().expenseAccount?.uuid }
+        }
+
     override suspend fun transactions(filters: TransactionFilters): Result<List<TransactionData>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -326,6 +347,40 @@ class RemoteFinanceRepository(
                     icon = CategoryIcons.normalize(it.icon),
                 )
             }
+        }
+    }
+
+    override suspend fun suggestCategory(
+        description: String,
+        accountUuid: String?,
+        amountCents: Long,
+        kind: String,
+    ): Result<CategorySuggestionData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val accountId = accountUuid?.let { target ->
+                accountsMap().entries.firstOrNull { it.value == target }?.key
+            }
+            val amount = String.format(Locale.US, "%.2f", amountCents / 100.0)
+            val dto = api().suggestCategory(
+                description = description,
+                account = accountId,
+                amount = amount,
+                kind = kind,
+            )
+            CategorySuggestionData(
+                category = CategoryData(
+                    id = dto.category.id,
+                    uuid = dto.category.uuid,
+                    name = dto.category.name,
+                    isPreset = false,
+                    isDefault = dto.category.isDefault,
+                    icon = CategoryIcons.normalize(dto.category.icon),
+                ),
+                source = dto.source,
+                autoSelect = dto.autoSelect,
+                confidence = dto.confidence,
+                modelReady = dto.modelReady,
+            )
         }
     }
 
@@ -1080,18 +1135,30 @@ class LocalFinanceRepository(
             val accounts = dao.observeAllAccounts().first()
             val transactions = dao.observeTransactions().first()
             val balances = accountBalances(accounts, transactions)
-            accounts.map {
-                AccountData(
-                    id = 0,
-                    uuid = it.uuid,
-                    name = it.name,
-                    type = it.type,
-                    balanceCents = balances[it.uuid] ?: it.initialBalanceCents,
-                    archived = it.archived,
+            val lastUsed = lastUsedByAccount(transactions)
+            accounts
+                .sortedWith(
+                    compareBy<LocalAccountEntity> { it.archived }
+                        .thenByDescending { lastUsed[it.uuid].orEmpty() }
+                        .thenBy { it.name },
                 )
-            }
+                .map {
+                    AccountData(
+                        id = 0,
+                        uuid = it.uuid,
+                        name = it.name,
+                        type = it.type,
+                        balanceCents = balances[it.uuid] ?: it.initialBalanceCents,
+                        archived = it.archived,
+                    )
+                }
         }
     }
+
+    override suspend fun defaultExpenseAccountUuid(): Result<String?> =
+        withContext(Dispatchers.IO) {
+            runCatching { dao.lastExpenseAccountUuid() }
+        }
 
     override suspend fun transactions(filters: TransactionFilters): Result<List<TransactionData>> =
         withContext(Dispatchers.IO) {
@@ -1130,6 +1197,69 @@ class LocalFinanceRepository(
                     icon = CategoryIcons.normalize(it.icon),
                 )
             }
+        }
+    }
+
+    override suspend fun suggestCategory(
+        description: String,
+        accountUuid: String?,
+        amountCents: Long,
+        kind: String,
+    ): Result<CategorySuggestionData> = withContext(Dispatchers.IO) {
+        runCatching {
+            val categories = dao.observeCategories().first().map {
+                CategoryData(
+                    id = 0,
+                    uuid = it.uuid,
+                    name = it.name,
+                    isPreset = false,
+                    isDefault = it.isDefault,
+                    icon = CategoryIcons.normalize(it.icon),
+                )
+            }
+            val text = description.trim()
+            val base = dao.observeTransactions().first().filter {
+                it.kind != "opening" &&
+                    it.kind != "transfer" &&
+                    !it.categoryUuid.isNullOrBlank()
+            }
+            val history = if (text.length >= 3) {
+                base.filter { it.description.contains(text, ignoreCase = true) }
+            } else {
+                emptyList()
+            }
+            val historyUuid = history
+                .groupingBy { it.categoryUuid!! }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+            val accountUuidMatch = if (historyUuid == null && accountUuid != null) {
+                base.filter {
+                    it.accountUuid == accountUuid ||
+                        it.fromAccountUuid == accountUuid ||
+                        it.toAccountUuid == accountUuid
+                }
+                    .groupingBy { it.categoryUuid!! }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+            } else {
+                null
+            }
+            val category = categories.firstOrNull {
+                it.uuid == (historyUuid ?: accountUuidMatch)
+            } ?: categories.firstOrNull { it.isDefault }
+                ?: categories.firstOrNull()
+                ?: error("Nessuna categoria disponibile.")
+            CategorySuggestionData(
+                category = category,
+                source = when {
+                    historyUuid != null -> "history"
+                    accountUuidMatch != null -> "account"
+                    else -> "default"
+                },
+                autoSelect = false,
+            )
         }
     }
 
@@ -1721,6 +1851,42 @@ class LocalFinanceRepository(
             }
         }
 
+    /** Ultima data/ora in cui il conto compare in un movimento locale. */
+    private fun lastUsedByAccount(
+        transactions: List<LocalTransactionEntity>,
+    ): Map<String, String> {
+        val lastUsed = mutableMapOf<String, String>()
+        transactions.forEach { transaction ->
+            val key = "${transaction.date}T${transaction.time}"
+            listOfNotNull(
+                transaction.accountUuid,
+                transaction.fromAccountUuid,
+                transaction.toAccountUuid,
+            ).forEach { uuid ->
+                if (key > lastUsed[uuid].orEmpty()) lastUsed[uuid] = key
+            }
+        }
+        return lastUsed
+    }
+
+    /** Ultima data/ora in cui il salvadanaio compare in un movimento locale. */
+    private fun lastUsedBySavings(
+        transactions: List<LocalTransactionEntity>,
+    ): Map<String, String> {
+        val lastUsed = mutableMapOf<String, String>()
+        transactions.forEach { transaction ->
+            val key = "${transaction.date}T${transaction.time}"
+            listOfNotNull(
+                transaction.savingsUuid,
+                transaction.fromSavingsUuid,
+                transaction.toSavingsUuid,
+            ).forEach { uuid ->
+                if (key > lastUsed[uuid].orEmpty()) lastUsed[uuid] = key
+            }
+        }
+        return lastUsed
+    }
+
     private fun savingsBalances(
         savings: List<LocalSavingsEntity>,
         transactions: List<LocalTransactionEntity>,
@@ -1752,15 +1918,22 @@ class LocalFinanceRepository(
             val savings = dao.observeSavings().first()
             val transactions = dao.observeTransactions().first()
             val balances = savingsBalances(savings, transactions)
-            savings.map {
-                SavingsData(
-                    id = 0,
-                    uuid = it.uuid,
-                    name = it.name,
-                    backingAccountUuid = it.backingAccountUuid,
-                    balanceCents = balances[it.uuid] ?: 0L,
+            val lastUsed = lastUsedBySavings(transactions)
+            savings
+                .sortedWith(
+                    compareByDescending<LocalSavingsEntity> {
+                        lastUsed[it.uuid].orEmpty()
+                    }.thenBy { it.name },
                 )
-            }
+                .map {
+                    SavingsData(
+                        id = 0,
+                        uuid = it.uuid,
+                        name = it.name,
+                        backingAccountUuid = it.backingAccountUuid,
+                        balanceCents = balances[it.uuid] ?: 0L,
+                    )
+                }
         }
     }
 

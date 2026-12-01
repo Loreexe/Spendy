@@ -162,13 +162,17 @@ def _consume_second_factor(user: User, code: str) -> str | None:
     return "recovery"
 
 
-def _invalidate_other_sessions(user: User, current_session_key: str | None) -> int:
-    """Elimina subito le altre sessioni web dell'utente.
+def _other_sessions(
+    user: User, current_session_key: str | None
+) -> list[Session]:
+    """Sessioni web attive dell'utente, esclusa quella corrente.
 
-    Django invalida già le sessioni al cambio password tramite l'hash di
-    sessione; questa pulizia rende immediata la revoca e libera le righe.
+    Costo O(sessioni attive): Django non indicizza l'utente nella tabella
+    delle sessioni, quindi ogni chiamata decodifica tutte le righe non
+    scadute. Alla scala di famiglia e pochi amici il costo è accettato
+    (DC-121).
     """
-    deleted = 0
+    sessions: list[Session] = []
     for session in Session.objects.filter(
         expire_date__gte=timezone.now()
     ).iterator():
@@ -177,6 +181,18 @@ def _invalidate_other_sessions(user: User, current_session_key: str | None) -> i
             continue
         if current_session_key and session.session_key == current_session_key:
             continue
+        sessions.append(session)
+    return sessions
+
+
+def _invalidate_other_sessions(user: User, current_session_key: str | None) -> int:
+    """Elimina subito le altre sessioni web dell'utente.
+
+    Django invalida già le sessioni al cambio password tramite l'hash di
+    sessione; questa pulizia rende immediata la revoca e libera le righe.
+    """
+    deleted = 0
+    for session in _other_sessions(user, current_session_key):
         session.delete()
         deleted += 1
     return deleted
@@ -187,17 +203,7 @@ def _mark_session_activity(request) -> None:
 
 
 def _other_session_count(user: User, current_session_key: str | None) -> int:
-    count = 0
-    for session in Session.objects.filter(
-        expire_date__gte=timezone.now()
-    ).iterator():
-        data = session.get_decoded()
-        if data.get("_auth_user_id") != str(user.pk):
-            continue
-        if current_session_key and session.session_key == current_session_key:
-            continue
-        count += 1
-    return count
+    return len(_other_sessions(user, current_session_key))
 
 
 def _replace_recovery_codes(user: User) -> list[str]:
@@ -213,6 +219,29 @@ def _replace_recovery_codes(user: User) -> list[str]:
             ]
         )
     return plain_codes
+
+
+def _token_payload(user: User, token: DeviceToken, raw_key: str) -> dict:
+    """Corpo comune delle risposte che emettono un token per dispositivo."""
+    return {
+        "user": UserSerializer(user).data,
+        "token": raw_key,
+        "token_type": "Bearer",
+        "device": DeviceTokenSerializer(token).data,
+    }
+
+
+def _password_mismatch(request, raw_password: str) -> Response | None:
+    """Restituisce il 400 di password errata, oppure None se è corretta."""
+    if request.user.check_password(raw_password):
+        return None
+    return Response(
+        {
+            "detail": "La password attuale non è corretta.",
+            "code": "invalid_password",
+        },
+        status=status.HTTP_400_BAD_REQUEST,
+    )
 
 
 @method_decorator(ensure_csrf_cookie, name="dispatch")
@@ -411,13 +440,7 @@ class LoginView(APIView):
                 target=token.name,
                 metadata={"platform": token.platform},
             )
-            payload.update(
-                {
-                    "token": raw_key,
-                    "token_type": "Bearer",
-                    "device": DeviceTokenSerializer(token).data,
-                }
-            )
+            return Response(_token_payload(user, token, raw_key))
         return Response(payload)
 
 
@@ -518,14 +541,7 @@ class TwoFactorVerifyView(APIView):
             target=token.name,
             metadata={"platform": token.platform, "two_factor": True},
         )
-        return Response(
-            {
-                "user": UserSerializer(user).data,
-                "token": raw_key,
-                "token_type": "Bearer",
-                "device": DeviceTokenSerializer(token).data,
-            }
-        )
+        return Response(_token_payload(user, token, raw_key))
 
 
 class TwoFactorStatusView(APIView):
@@ -836,14 +852,11 @@ class McpTokenListCreateView(APIView):
             )
         serializer = McpTokenCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not user.check_password(serializer.validated_data["password"]):
-            return Response(
-                {
-                    "detail": "La password attuale non è corretta.",
-                    "code": "invalid_password",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        mismatch = _password_mismatch(
+            request, serializer.validated_data["password"]
+        )
+        if mismatch is not None:
+            return mismatch
         token, raw_key = McpToken.issue(
             user, serializer.validated_data["name"]
         )
@@ -880,16 +893,11 @@ class McpTokenDetailView(APIView):
             )
         serializer = McpPermissionsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not request.user.check_password(
-            serializer.validated_data["password"]
-        ):
-            return Response(
-                {
-                    "detail": "La password attuale non è corretta.",
-                    "code": "invalid_password",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        mismatch = _password_mismatch(
+            request, serializer.validated_data["password"]
+        )
+        if mismatch is not None:
+            return mismatch
         token.permissions = serializer.validated_data["permissions"]
         token.save(update_fields=["permissions"])
         record_audit(
@@ -911,16 +919,11 @@ class McpTokenRevokeView(APIView):
         )
         serializer = McpTokenRevokeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not request.user.check_password(
-            serializer.validated_data["password"]
-        ):
-            return Response(
-                {
-                    "detail": "La password attuale non è corretta.",
-                    "code": "invalid_password",
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        mismatch = _password_mismatch(
+            request, serializer.validated_data["password"]
+        )
+        if mismatch is not None:
+            return mismatch
         token.revoke()
         record_audit(
             request,
@@ -931,6 +934,11 @@ class McpTokenRevokeView(APIView):
         return Response(McpTokenSerializer(token).data)
 
 
+def _active_token_count() -> int:
+    """Numero di token MCP non revocati, mostrato nel pannello admin."""
+    return McpToken.objects.filter(revoked_at__isnull=True).count()
+
+
 class AdminMcpStatusView(APIView):
     permission_classes = [IsGlobalAdmin]
 
@@ -939,9 +947,7 @@ class AdminMcpStatusView(APIView):
         return Response(
             {
                 "enabled": state["enabled"],
-                "active_tokens": McpToken.objects.filter(
-                    revoked_at__isnull=True
-                ).count(),
+                "active_tokens": _active_token_count(),
                 "control_file": str(state_path()),
             }
         )
@@ -964,9 +970,7 @@ class AdminMcpToggleView(APIView):
         return Response(
             {
                 "enabled": state["enabled"],
-                "active_tokens": McpToken.objects.filter(
-                    revoked_at__isnull=True
-                ).count(),
+                "active_tokens": _active_token_count(),
             }
         )
 
@@ -1296,6 +1300,20 @@ def _mark_expired(pairing: DevicePairing) -> None:
         pairing.save(update_fields=["status"])
 
 
+def _pairing_claim(
+    request, pairing_id
+) -> tuple[DevicePairing | None, Response | None]:
+    """Recupera il pairing e valida l'header X-Pairing-Claim."""
+    pairing = get_object_or_404(DevicePairing, pk=pairing_id)
+    raw_claim = request.headers.get("X-Pairing-Claim", "")
+    if not raw_claim or pairing.claim_hash != DevicePairing.hash_code(raw_claim):
+        return None, Response(
+            {"detail": "Claim non valido.", "code": "invalid_claim"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return pairing, None
+
+
 class DeviceListView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -1514,13 +1532,9 @@ class PairingStatusView(APIView):
     authentication_classes: list = []
 
     def get(self, request, pairing_id):
-        pairing = get_object_or_404(DevicePairing, pk=pairing_id)
-        raw_claim = request.headers.get("X-Pairing-Claim", "")
-        if not raw_claim or pairing.claim_hash != DevicePairing.hash_code(raw_claim):
-            return Response(
-                {"detail": "Claim non valido.", "code": "invalid_claim"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        pairing, error = _pairing_claim(request, pairing_id)
+        if error is not None:
+            return error
         if pairing.is_expired and pairing.status not in {
             DevicePairing.Status.CONSUMED,
             DevicePairing.Status.REJECTED,
@@ -1537,13 +1551,9 @@ class PairingCompleteView(APIView):
     throttle_scope = "pairing"
 
     def post(self, request, pairing_id):
-        pairing = get_object_or_404(DevicePairing, pk=pairing_id)
-        raw_claim = request.headers.get("X-Pairing-Claim", "")
-        if not raw_claim or pairing.claim_hash != DevicePairing.hash_code(raw_claim):
-            return Response(
-                {"detail": "Claim non valido.", "code": "invalid_claim"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+        pairing, error = _pairing_claim(request, pairing_id)
+        if error is not None:
+            return error
         if pairing.is_expired:
             _mark_expired(pairing)
             return Response(
@@ -1569,12 +1579,7 @@ class PairingCompleteView(APIView):
         pairing.consumed_at = timezone.now()
         pairing.save(update_fields=["status", "consumed_at"])
         return Response(
-            {
-                "user": UserSerializer(pairing.user).data,
-                "token": raw_key,
-                "token_type": "Bearer",
-                "device": DeviceTokenSerializer(token).data,
-            },
+            _token_payload(pairing.user, token, raw_key),
             status=status.HTTP_201_CREATED,
         )
 

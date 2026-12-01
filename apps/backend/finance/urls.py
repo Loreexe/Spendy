@@ -28,6 +28,7 @@ from .views import (
     InvestmentListCreateView,
     InvestmentOperationCreateView,
     InvestmentOperationDetailView,
+    MovementDefaultsView,
     NotificationListView,
     NotificationReadView,
     ProfileView,
@@ -93,6 +94,11 @@ urlpatterns = [
         "tags/<int:pk>/",
         TagDetailView.as_view(),
         name="finance-tag-detail",
+    ),
+    path(
+        "movement-defaults/",
+        MovementDefaultsView.as_view(),
+        name="finance-movement-defaults",
     ),
     path(
         "suggest-category/",

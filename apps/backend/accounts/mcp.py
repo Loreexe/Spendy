@@ -46,7 +46,7 @@ OPERATIONS: tuple[McpOperation, ...] = (
     McpOperation("categories.get", "Categorie e tag", "Dettaglio categoria", "finance-category-detail", "GET", "read"),
     McpOperation("categories.update", "Categorie e tag", "Modifica categoria", "finance-category-detail", "PATCH", "write"),
     McpOperation("categories.delete", "Categorie e tag", "Elimina categoria", "finance-category-detail", "DELETE", "write"),
-    McpOperation("categories.suggest", "Categorie e tag", "Suggerisci categoria", "finance-suggest-category", "POST", "read"),
+    McpOperation("categories.suggest", "Categorie e tag", "Suggerisci categoria", "finance-suggest-category", "GET", "read"),
     McpOperation("tags.list", "Categorie e tag", "Elenco tag", "finance-tags", "GET", "read"),
     McpOperation("tags.create", "Categorie e tag", "Crea tag", "finance-tags", "POST", "write"),
     McpOperation("tags.get", "Categorie e tag", "Dettaglio tag", "finance-tag-detail", "GET", "read"),
@@ -68,7 +68,7 @@ OPERATIONS: tuple[McpOperation, ...] = (
     McpOperation("investments.operations.update", "Investimenti", "Modifica operazione", "finance-investment-operation-detail", "PATCH", "write"),
     McpOperation("investments.operations.delete", "Investimenti", "Elimina operazione", "finance-investment-operation-detail", "DELETE", "write"),
     McpOperation("investments.account.get", "Investimenti", "Leggi conto investimenti", "finance-investment-account", "GET", "read"),
-    McpOperation("investments.account.update", "Investimenti", "Modifica conto investimenti", "finance-investment-account", "PATCH", "write"),
+    McpOperation("investments.account.update", "Investimenti", "Modifica conto investimenti", "finance-investment-account", "PUT", "write"),
     McpOperation("investments.export", "Investimenti", "Esporta investimenti", "finance-investment-export", "GET", "read"),
     # Automazioni
     McpOperation("automations.list", "Automazioni", "Elenco automazioni", "finance-automations", "GET", "read"),

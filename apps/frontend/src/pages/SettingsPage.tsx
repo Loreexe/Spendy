@@ -3,18 +3,13 @@ import { useLocation } from "react-router-dom";
 import { Monitor, Moon, Search, Sun, X } from "lucide-react";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { matchesQuery } from "../format";
 import { applyTheme, type Theme } from "../theme";
 import { DevicesSection } from "../components/DevicesSection";
 import { ImportExportSection } from "../components/ImportExportSection";
 import { McpSection } from "../components/McpSection";
 import { SessionsSection } from "../components/SessionsSection";
 import { TwoFactorSection } from "../components/TwoFactorSection";
-
-function matches(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
-}
 
 const THEME_CHOICES: { value: Theme; label: string; icon: typeof Moon }[] = [
   { value: "dark", label: "Scuro", icon: Moon },
@@ -55,7 +50,7 @@ function AppearanceSection({ query }: { query: string }) {
     }
   }
 
-  if (!matches(query, "aspetto tema scuro chiaro sistema interfaccia colori")) {
+  if (!matchesQuery(query, "aspetto tema scuro chiaro sistema interfaccia colori")) {
     return null;
   }
 
@@ -109,31 +104,31 @@ export function SettingsPage() {
 
   if (!user) return null;
 
-  const appearance = matches(
+  const appearance = matchesQuery(
     query,
     "aspetto tema scuro chiaro sistema interfaccia colori",
   );
-  const data = matches(
+  const data = matchesQuery(
     query,
     "import export esporta ripristina archivio csv backup importa movimenti zip",
   );
-  const devices = matches(
+  const devices = matchesQuery(
     query,
     "dispositivi device qr pairing token revoca accesso telefono",
   );
-  const sessions = matches(
+  const sessions = matchesQuery(
     query,
     "sessioni sessione sicurezza accesso dispositivi inattività",
   );
   const mcp =
     !user.is_global_admin &&
-    matches(
+    matchesQuery(
       query,
       "mcp endpoint token client claude hermes permessi operazioni lettura scrittura",
     );
   const security =
     user.is_global_admin &&
-    matches(
+    matchesQuery(
       query,
       "sicurezza 2fa due fattori autenticazione codice recupero",
     );

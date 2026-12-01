@@ -29,6 +29,16 @@ class LocalFinanceRepositoryTest {
             accounts.firstOrNull { it.uuid == uuid }
         override fun observeAccounts(): Flow<List<LocalAccountEntity>> = flowOf(accounts.filter { !it.archived })
         override fun observeTransactions(): Flow<List<LocalTransactionEntity>> = flowOf(transactions)
+
+        override suspend fun lastExpenseAccountUuid(): String? =
+            transactions.asReversed().firstOrNull { transaction ->
+                transaction.kind == "expense" &&
+                    transaction.accountUuid != null &&
+                    transaction.savingsUuid == null &&
+                    accounts.any {
+                        it.uuid == transaction.accountUuid && !it.archived
+                    }
+            }?.accountUuid
         override fun observeCategories(): Flow<List<LocalCategoryEntity>> =
             flowOf(listOf(LocalCategoryEntity("cat", "Alimentari", icon = "shopping-cart")))
         override fun observeTags(): Flow<List<LocalTagEntity>> = flowOf(listOf(LocalTagEntity("tag", "casa")))
@@ -240,6 +250,95 @@ class LocalFinanceRepositoryTest {
         val dashboard = repository.dashboard().getOrThrow()
         assertEquals(80_000L, dashboard.totalBalanceCents)
         assertEquals(80_000L + 20_000L + 16_100L, dashboard.totalPatrimonyCents)
+    }
+
+    @Test
+    fun accountsAndSavingsUseLastUseOrder() = runBlocking {
+        val accounts = listOf(
+            LocalAccountEntity("a", "Alfa", "cash", 100_000),
+            LocalAccountEntity("b", "Beta", "cash", 100_000),
+            LocalAccountEntity("c", "Mai usato", "cash", 0),
+        )
+        val savings = listOf(
+            com.loreexe.spendy.data.local.LocalSavingsEntity("s1", "Vecchio", "a"),
+            com.loreexe.spendy.data.local.LocalSavingsEntity("s2", "Recente", "b"),
+        )
+        val transactions = listOf(
+            LocalTransactionEntity(
+                "t1",
+                "expense",
+                "2026-11-01",
+                "Spesa",
+                1_000,
+                accountUuid = "a",
+            ),
+            LocalTransactionEntity(
+                "t2",
+                "transfer",
+                "2026-11-02",
+                "Versamento",
+                2_000,
+                fromAccountUuid = "b",
+                toSavingsUuid = "s2",
+            ),
+        )
+        val repository = LocalFinanceRepository(
+            FakeDao(accounts, transactions, savings = savings),
+        )
+
+        assertEquals(
+            listOf("b", "a", "c"),
+            repository.accounts().getOrThrow().map { it.uuid },
+        )
+        assertEquals(
+            listOf("s2", "s1"),
+            repository.savings().getOrThrow().map { it.uuid },
+        )
+    }
+
+    @Test
+    fun defaultExpenseAccountUsesLastActiveExpense() = runBlocking {
+        val accounts = listOf(
+            LocalAccountEntity("a", "Alfa", "cash", 100_000),
+            LocalAccountEntity("b", "Beta", "cash", 100_000, archived = true),
+        )
+        val transactions = listOf(
+            LocalTransactionEntity(
+                "t1",
+                "expense",
+                "2026-11-01",
+                "Spesa Alfa",
+                1_000,
+                accountUuid = "a",
+            ),
+            LocalTransactionEntity(
+                "t2",
+                "expense",
+                "2026-11-02",
+                "Spesa Beta archiviata",
+                1_000,
+                accountUuid = "b",
+            ),
+            LocalTransactionEntity(
+                "t3",
+                "expense",
+                "2026-11-03",
+                "Spesa dal salvadanaio",
+                1_000,
+                savingsUuid = "s",
+            ),
+        )
+        val repository = LocalFinanceRepository(FakeDao(accounts, transactions))
+
+        assertEquals("a", repository.defaultExpenseAccountUuid().getOrThrow())
+    }
+
+    @Test
+    fun defaultExpenseAccountIsNullWithoutExpenses() = runBlocking {
+        val repository = LocalFinanceRepository(
+            FakeDao(listOf(LocalAccountEntity("a", "Alfa", "cash", 0)), emptyList()),
+        )
+        assertEquals(null, repository.defaultExpenseAccountUuid().getOrThrow())
     }
 
     @Test

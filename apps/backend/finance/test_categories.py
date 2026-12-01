@@ -22,6 +22,26 @@ class CategoryTests(FinanceTestBase):
         self.assertEqual(names[0], "Altro")
         self.assertTrue(response.data[0]["is_default"])
 
+    def test_category_payload_matches_the_existing_contract(self):
+        # DUP-006: il passaggio a CategorySerializer non cambia il JSON.
+        item = next(
+            entry
+            for entry in self.list_categories().data
+            if entry["name"] == "Alimentari"
+        )
+        category = Category.objects.get(pk=item["id"])
+        self.assertEqual(
+            dict(item),
+            {
+                "id": category.id,
+                "uuid": str(category.uuid),
+                "name": category.name,
+                "icon": category.icon,
+                "is_preset": category.is_preset,
+                "is_default": category.is_default,
+            },
+        )
+
     def test_default_categories_expose_the_mapped_icons(self):
         icons = {
             item["name"]: item["icon"] for item in self.list_categories().data
@@ -103,6 +123,45 @@ class CategoryTests(FinanceTestBase):
         self.assertEqual(updated.status_code, 200)
         self.assertEqual(updated.data["name"], "Vacanze")
         self.assertEqual(updated.data["icon"], "leaf")
+
+    def test_get_category_detail(self):
+        created = self.client.post(
+            reverse("finance-categories"),
+            {"name": "Viaggi", "icon": "plane"},
+            format="json",
+        ).data
+        response = self.client.get(
+            reverse("finance-category-detail", args=[created["id"]])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["name"], "Viaggi")
+        self.assertEqual(response.data["icon"], "plane")
+        self.assertEqual(response.data["uuid"], created["uuid"])
+        self.assertFalse(response.data["is_default"])
+
+    def test_get_category_detail_rejects_unknown_and_foreign_ids(self):
+        from accounts.models import User
+
+        from .models import Profile
+
+        missing = self.client.get(
+            reverse("finance-category-detail", args=[999999])
+        )
+        self.assertEqual(missing.status_code, 400)
+
+        intruder = User.objects.create_user(
+            email="intruso-categoria@example.com",
+            password="Spendy-Fondamenta-2026",
+            status=User.Status.ACTIVE,
+        )
+        intruder_profile, _ = Profile.objects.get_or_create(user=intruder)
+        foreign = Category.objects.create(
+            profile=intruder_profile, name="Estranea", icon="tag"
+        )
+        response = self.client.get(
+            reverse("finance-category-detail", args=[foreign.id])
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_icon_is_exposed_in_the_nested_movement_category(self):
         created = self.client.post(
@@ -376,6 +435,11 @@ class TagTests(FinanceTestBase):
             reverse("finance-tags"), {"name": "lavoro"}, format="json"
         )
         self.assertEqual(created.status_code, 201)
+        tag = Tag.objects.get(profile__user=self.user, name="lavoro")
+        self.assertEqual(
+            dict(created.data),
+            {"id": tag.id, "uuid": str(tag.uuid), "name": tag.name},
+        )
         again = self.client.post(
             reverse("finance-tags"), {"name": "lavoro"}, format="json"
         )
@@ -390,6 +454,39 @@ class TagTests(FinanceTestBase):
         self.assertFalse(
             Tag.objects.filter(profile__user=self.user).exists()
         )
+
+    def test_get_tag_detail(self):
+        created = self.client.post(
+            reverse("finance-tags"), {"name": "lavoro"}, format="json"
+        ).data
+        response = self.client.get(
+            reverse("finance-tag-detail", args=[created["id"]])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            dict(response.data),
+            {"id": created["id"], "uuid": created["uuid"], "name": "lavoro"},
+        )
+
+    def test_get_tag_detail_rejects_unknown_and_foreign_ids(self):
+        from accounts.models import User
+
+        from .models import Profile
+
+        missing = self.client.get(reverse("finance-tag-detail", args=[999999]))
+        self.assertEqual(missing.status_code, 400)
+
+        intruder = User.objects.create_user(
+            email="intruso-tag@example.com",
+            password="Spendy-Fondamenta-2026",
+            status=User.Status.ACTIVE,
+        )
+        intruder_profile, _ = Profile.objects.get_or_create(user=intruder)
+        foreign = Tag.objects.create(profile=intruder_profile, name="estraneo")
+        response = self.client.get(
+            reverse("finance-tag-detail", args=[foreign.id])
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_tag_names_are_validated(self):
         response = self.client.post(

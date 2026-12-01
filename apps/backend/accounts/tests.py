@@ -8,7 +8,6 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from django.conf import settings
-from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError

@@ -99,15 +99,17 @@ La chiave di release Android è in `~/.android-keys/` (fuori dal repository):
 - `spendy-release.jks` — keystore;
 - `spendy-release.txt` — password del keystore.
 
-Dal **2026-11-19** è stata generata una nuova chiave perché quella precedente
-non era più disponibile. Impronta SHA-256 del certificato:
+Dal **2026-12-01** è stata generata una nuova chiave (autorizzata dall'utente)
+perché quella precedente non era più disponibile. Impronta SHA-256 del
+certificato:
 
 ```text
-0C:6D:89:31:CC:93:41:E1:D4:10:04:71:C0:FF:03:AE:
-D4:A4:C9:78:BB:8D:CB:21:59:91:FC:1D:5D:30:1F:E5
+7F:67:3B:8F:6A:2A:F8:8C:1F:CB:C4:26:9D:95:DD:55:
+DB:43:FD:4F:69:E6:79:8E:0E:2C:1F:66:DC:4B:EA:0D
 ```
 
 **Backup obbligatorio:** copiare keystore e password nel password manager e su
 un supporto offline. Se la chiave si perde, le versioni successive non possono
-aggiornare l’app installata. La nuova firma richiede la disinstallazione della
-APK precedente; esportare prima l’eventuale archivio locale.
+aggiornare l’app installata. La `0.10.0` ha una firma diversa dalla `0.9.3`/
+`0.9.4`: richiede la disinstallazione della APK precedente; esportare prima
+l’eventuale archivio locale. I dati sul server restano.

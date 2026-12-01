@@ -12,6 +12,11 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 
 
+def _sha256_hex(raw: str) -> str:
+    """SHA-256 esadecimale di un valore grezzo (token, codice o claim)."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 class UserManager(BaseUserManager):
     def create_user(self, email=None, password=None, **extra_fields):
         if email:
@@ -193,7 +198,39 @@ class AuditEvent(models.Model):
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.action}"
 
 
-class McpToken(models.Model):
+class HashedToken(models.Model):
+    """Base astratta dei token conservati solo come hash SHA-256.
+
+    ``user`` resta nei modelli concreti perché i ``related_name`` sono diversi
+    (``device_tokens`` e ``mcp_tokens``); anche ``name`` resta nei figli perché
+    McpToken lo richiede obbligatorio e DeviceToken lo ammette vuoto.
+    """
+
+    prefix = models.CharField(max_length=12, db_index=True)
+    key_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        abstract = True
+        ordering = ["-created_at"]
+
+    @staticmethod
+    def hash_key(raw_key: str) -> str:
+        return _sha256_hex(raw_key)
+
+    @property
+    def is_active(self) -> bool:
+        return self.revoked_at is None
+
+    def revoke(self) -> None:
+        if self.revoked_at is None:
+            self.revoked_at = timezone.now()
+            self.save(update_fields=["revoked_at"])
+
+
+class McpToken(HashedToken):
     """Token di un client MCP, con permessi per singola operazione (DC-123).
 
     Il valore in chiaro esiste solo nella risposta di creazione; il database
@@ -204,22 +241,13 @@ class McpToken(models.Model):
         User, on_delete=models.CASCADE, related_name="mcp_tokens"
     )
     name = models.CharField(max_length=100)
-    prefix = models.CharField(max_length=12, db_index=True)
-    key_hash = models.CharField(max_length=64, unique=True)
     permissions = models.JSONField(default=dict, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    last_used_at = models.DateTimeField(null=True, blank=True)
-    revoked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
 
     def __str__(self) -> str:
         return f"{self.name} ({self.prefix}…)"
-
-    @staticmethod
-    def hash_key(raw_key: str) -> str:
-        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
     @classmethod
     def issue(cls, user: User, name: str):
@@ -232,15 +260,6 @@ class McpToken(models.Model):
             permissions={},
         )
         return token, raw_key
-
-    @property
-    def is_active(self) -> bool:
-        return self.revoked_at is None
-
-    def revoke(self) -> None:
-        if self.revoked_at is None:
-            self.revoked_at = timezone.now()
-            self.save(update_fields=["revoked_at"])
 
     def permission_for(self, operation) -> str | None:
         level = (self.permissions or {}).get(operation.id)
@@ -306,7 +325,7 @@ class GlobalSettings(models.Model):
         return settings
 
 
-class DeviceToken(models.Model):
+class DeviceToken(HashedToken):
     """Token permanente di un dispositivo, revocabile (DC-103).
 
     Il token in chiaro esiste solo nella risposta di login/completamento del
@@ -318,21 +337,12 @@ class DeviceToken(models.Model):
     )
     name = models.CharField(max_length=100, blank=True)
     platform = models.CharField(max_length=32, default="android")
-    prefix = models.CharField(max_length=12, db_index=True)
-    key_hash = models.CharField(max_length=64, unique=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    last_used_at = models.DateTimeField(null=True, blank=True)
-    revoked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
 
     def __str__(self) -> str:
         return f"{self.name or self.platform} ({self.prefix}…)"
-
-    @staticmethod
-    def hash_key(raw_key: str) -> str:
-        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
     @classmethod
     def issue(cls, user: User, name: str = "", platform: str = "android"):
@@ -345,15 +355,6 @@ class DeviceToken(models.Model):
             key_hash=cls.hash_key(raw_key),
         )
         return token, raw_key
-
-    @property
-    def is_active(self) -> bool:
-        return self.revoked_at is None
-
-    def revoke(self) -> None:
-        if self.revoked_at is None:
-            self.revoked_at = timezone.now()
-            self.save(update_fields=["revoked_at"])
 
 
 class DevicePairing(models.Model):
@@ -400,7 +401,7 @@ class DevicePairing(models.Model):
 
     @staticmethod
     def hash_code(raw_code: str) -> str:
-        return hashlib.sha256(raw_code.encode("utf-8")).hexdigest()
+        return _sha256_hex(raw_code)
 
     @classmethod
     def create(

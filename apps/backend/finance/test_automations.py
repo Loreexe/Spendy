@@ -453,6 +453,28 @@ class AutomationEffectsTests(AutomationTestBase):
             ).exists()
         )
 
+    def test_soft_deleted_automation_name_stays_in_the_movement_list(self):
+        # PERF-003: il nome si risolve con ``all_objects`` una volta sola,
+        # anche quando l'automazione è nel cestino.
+        automation = self.create_automation().data
+        self.run_automation(automation["id"])
+        deleted = self.client.delete(
+            reverse("finance-automation-detail", args=[automation["id"]])
+        )
+        self.assertEqual(deleted.status_code, 204)
+        self.assertTrue(
+            Automation.all_objects.filter(pk=automation["id"], is_deleted=True).exists()
+        )
+
+        response = self.client.get(reverse("finance-transactions"))
+        self.assertEqual(response.status_code, 200)
+        movement = next(
+            item
+            for item in response.data["transactions"]
+            if item["automation_name"] is not None
+        )
+        self.assertEqual(movement["automation_name"], "Salute")
+
     def test_deleting_the_savings_container_removes_the_rule(self):
         automation = self.create_automation().data
         self.run_automation(automation["id"])
@@ -465,6 +487,16 @@ class AutomationEffectsTests(AutomationTestBase):
         )
         execution = AutomationExecution.objects.get(automation_ref=automation["id"])
         self.assertEqual(execution.automation_id, automation["id"])
+        # Anche col salvadanaio nel cestino il nome resta leggibile.
+        listing = self.client.get(reverse("finance-transactions")).data[
+            "transactions"
+        ]
+        name = next(
+            item["automation_name"]
+            for item in listing
+            if item["automation_name"] is not None
+        )
+        self.assertEqual(name, "Salute")
 
 
 class AutomationWorkerTests(AutomationTestBase):

@@ -1,6 +1,7 @@
 import hashlib
 from collections import defaultdict
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
@@ -11,8 +12,10 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .category_model import CONFIDENCE_THRESHOLD, predict_category
 from .automations import (
     cancel_open_executions,
+    mark_pending_notifications_read,
     process_automation,
     resolve_pending,
     run_for_profile,
@@ -42,10 +45,18 @@ from .models import (
     Automation,
     Tag,
     Transaction,
+    account_can_be_purged,
     ensure_default_categories,
     match_category,
 )
-from .services import assert_accounts_non_negative
+from .services import (
+    annotate_last_used,
+    assert_accounts_non_negative,
+    balance_totals,
+    last_expense_account,
+    order_accounts,
+    order_savings,
+)
 from .serializers import (
     AccountCreateSerializer,
     AccountSerializer,
@@ -184,6 +195,31 @@ class FinanceView(APIView):
         return profile
 
 
+def _automation_context(transactions) -> dict[int, str | None]:
+    """Nomi delle automazioni dei movimenti, risolti con una sola query.
+
+    Include le automazioni soft-deleted (``all_objects``) perché il nome deve
+    restare visibile nello storico anche dopo l'eliminazione della regola.
+    """
+    ids = {
+        item.automation_id
+        for item in transactions
+        if item.automation_id is not None
+    }
+    if not ids:
+        return {}
+    names: dict[int, str | None] = {}
+    rows = Automation.all_objects.filter(pk__in=ids).select_related("savings")
+    for automation in rows:
+        if automation.kind == Automation.Kind.EXPENSE:
+            names[automation.pk] = automation.description or "Spesa ricorrente"
+        elif automation.savings_id is None:
+            names[automation.pk] = None
+        else:
+            names[automation.pk] = automation.savings.name
+    return names
+
+
 class ProfileView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
@@ -210,12 +246,42 @@ class DashboardView(FinanceView):
         # dalla prima attività reale del profilo.
         start = self._clamp_start(profile, start, end)
 
-        accounts = list(Account.objects.filter(profile=profile))
-        savings = list(SavingsAccount.objects.filter(profile=profile))
-        investments = portfolio_summary(profile)
+        accounts = list(
+            order_accounts(
+                annotate_last_used(
+                    Account.objects.filter(profile=profile), "account"
+                )
+            )
+        )
+        savings = list(
+            order_savings(
+                annotate_last_used(
+                    SavingsAccount.objects.filter(profile=profile).select_related(
+                        "backing_account"
+                    ),
+                    "savings",
+                )
+            )
+        )
+        account_balances, savings_balances = balance_totals(profile)
+        # Il ledger di ogni posizione si calcola una volta e serve sia al
+        # riepilogo del portafoglio sia agli investimenti del periodo.
+        positions = list(profile.investment_positions.all())
+        ledgers = {
+            position.pk: recalculate_position(position) for position in positions
+        }
+        investments = portfolio_summary(profile, ledgers)
 
-        total_balance = sum((account.balance for account in accounts), ZERO)
-        total_savings = sum((savings_account.balance for savings_account in savings), ZERO)
+        total_balance = sum(
+            (account_balances.get(account.id, ZERO) for account in accounts), ZERO
+        )
+        total_savings = sum(
+            (
+                savings_balances.get(savings_account.id, ZERO)
+                for savings_account in savings
+            ),
+            ZERO,
+        )
         # Entrate/Uscite = **movimenti dei conti**, non dei salvadanai o degli
         # investimenti: ogni riga di conto nel periodo conta col suo segno.
         # Quindi entrano anche aperture di conto e trasferimenti (compresi
@@ -243,40 +309,44 @@ class DashboardView(FinanceView):
             or ZERO
         )
         period_balance = income_total - expense_total
-        recent = (
+        recent = list(
             Transaction.objects.filter(profile=profile)
             .exclude(kind__in=INVESTMENT_TRANSACTION_KINDS)
             .prefetch_related("lines__account", "lines__savings")
             .order_by("-date", "-time", "-id")[:10]
         )
+        automation_names = _automation_context(recent)
         period_realized, period_dividends = self._period_investments(
-            profile, start, end
+            profile, start, end, ledgers
         )
 
         # Valore del periodo per conto (variazione) e totale attuale, che
         # include i salvadanai con quel conto di appoggio.
         account_period = {
             row["account_id"]: row["total"]
-            for row in Line.objects.filter(
-                account__profile=profile,
-                transaction__date__gte=start,
-                transaction__date__lte=end,
-                transaction__is_deleted=False,
+            for row in account_lines.values("account_id").annotate(
+                total=Sum("amount")
             )
-            .values("account_id")
-            .annotate(total=Sum("amount"))
         }
         linked_savings = defaultdict(lambda: ZERO)
         for savings_account in savings:
             linked_savings[savings_account.backing_account_id] += (
-                savings_account.balance
+                savings_balances.get(savings_account.id, ZERO)
             )
-        accounts_payload = AccountSerializer(accounts, many=True).data
+        accounts_payload = AccountSerializer(
+            accounts,
+            many=True,
+            context={
+                "account_balances": account_balances,
+                "savings_balances": savings_balances,
+            },
+        ).data
         for item, account in zip(accounts_payload, accounts):
             item["period_balance"] = f"{account_period.get(account.id, ZERO):.2f}"
-            item["total_with_savings"] = (
-                f"{account.balance + linked_savings[account.id]:.2f}"
+            total_with_savings = (
+                account_balances.get(account.id, ZERO) + linked_savings[account.id]
             )
+            item["total_with_savings"] = f"{total_with_savings:.2f}"
 
         return Response(
             {
@@ -298,8 +368,19 @@ class DashboardView(FinanceView):
                 "expense_total": f"{expense_total:.2f}",
                 "period": {"start": start.isoformat(), "end": end.isoformat()},
                 "accounts": accounts_payload,
-                "savings": SavingsAccountSerializer(savings, many=True).data,
-                "recent_transactions": TransactionSerializer(recent, many=True).data,
+                "savings": SavingsAccountSerializer(
+                    savings,
+                    many=True,
+                    context={
+                        "account_balances": account_balances,
+                        "savings_balances": savings_balances,
+                    },
+                ).data,
+                "recent_transactions": TransactionSerializer(
+                    recent,
+                    many=True,
+                    context={"automation_names": automation_names},
+                ).data,
             }
         )
 
@@ -352,10 +433,20 @@ class DashboardView(FinanceView):
         return start
 
     @staticmethod
-    def _period_investments(profile: Profile, start: date, end: date):
+    def _period_investments(
+        profile: Profile,
+        start: date,
+        end: date,
+        ledgers: dict[int, dict] | None = None,
+    ):
         realized = ZERO
-        for position in profile.investment_positions.all():
-            for row in recalculate_position(position)["operations"]:
+        if ledgers is None:
+            ledgers = {
+                position.pk: recalculate_position(position)
+                for position in profile.investment_positions.all()
+            }
+        for ledger in ledgers.values():
+            for row in ledger["operations"]:
                 operation = row["operation"]
                 if (
                     operation.kind == InvestmentOperation.Kind.SELL
@@ -418,45 +509,86 @@ class DashboardSeriesView(FinanceView):
             buckets.append(end)
         buckets = buckets[:max_points]
 
-        account_lines = Line.objects.filter(
-            account__profile=profile,
-            transaction__is_deleted=False,
-        ).order_by("transaction__date", "id")
-        savings_lines = Line.objects.filter(
-            savings__profile=profile,
-            transaction__is_deleted=False,
-        ).order_by("transaction__date", "id")
-        cost_steps: list[list[tuple[date, Decimal]]] = []
-        for position in profile.investment_positions.all():
-            cost_steps.append(
-                [
-                    (row["operation"].date, row["cost_after"])
-                    for row in recalculate_position(position)["operations"]
-                ]
+        # Totali giornalieri dei conti e dei salvadanai fino alla fine del
+        # periodo: due query, poi le somme cumulative si calcolano in Python.
+        account_daily = {
+            row["transaction__date"]: row["total"]
+            for row in Line.objects.filter(
+                account__profile=profile,
+                transaction__is_deleted=False,
+                transaction__date__lte=end,
             )
+            .values("transaction__date")
+            .annotate(total=Sum("amount"))
+        }
+        savings_daily = {
+            row["transaction__date"]: row["total"]
+            for row in Line.objects.filter(
+                savings__profile=profile,
+                transaction__is_deleted=False,
+                transaction__date__lte=end,
+            )
+            .values("transaction__date")
+            .annotate(total=Sum("amount"))
+        }
+        account_days = sorted(account_daily.items())
+        savings_days = sorted(savings_daily.items())
+
+        # Si parte dai movimenti precedenti a ``start``: il saldo nei bucket
+        # deve essere quello reale, non solo la somma del periodo richiesto.
+        saldo = ZERO
+        account_pointer = 0
+        while (
+            account_pointer < len(account_days)
+            and account_days[account_pointer][0] < start
+        ):
+            saldo += account_days[account_pointer][1]
+            account_pointer += 1
+        savings = ZERO
+        savings_pointer = 0
+        while (
+            savings_pointer < len(savings_days)
+            and savings_days[savings_pointer][0] < start
+        ):
+            savings += savings_days[savings_pointer][1]
+            savings_pointer += 1
+
+        # Variazioni del costo investito precalcolate una volta e ordinate per
+        # data: un unico puntatore le applica al bucket corrente.
+        cost_changes = []
+        for position in profile.investment_positions.all():
+            previous = ZERO
+            for row in recalculate_position(position)["operations"]:
+                cost_after = row["cost_after"]
+                if cost_after != previous:
+                    cost_changes.append(
+                        (row["operation"].date, cost_after - previous)
+                    )
+                previous = cost_after
+        cost_changes.sort(key=lambda item: item[0])
+        invested = ZERO
+        cost_pointer = 0
 
         points = []
         for bucket in buckets:
-            saldo = (
-                account_lines.filter(transaction__date__lte=bucket).aggregate(
-                    total=Sum("amount")
-                )["total"]
-                or ZERO
-            )
-            savings = (
-                savings_lines.filter(transaction__date__lte=bucket).aggregate(
-                    total=Sum("amount")
-                )["total"]
-                or ZERO
-            )
-            invested = ZERO
-            for steps in cost_steps:
-                current = ZERO
-                for op_date, cost_after in steps:
-                    if op_date > bucket:
-                        break
-                    current = cost_after
-                invested += current
+            while (
+                account_pointer < len(account_days)
+                and account_days[account_pointer][0] <= bucket
+            ):
+                saldo += account_days[account_pointer][1]
+                account_pointer += 1
+            while (
+                savings_pointer < len(savings_days)
+                and savings_days[savings_pointer][0] <= bucket
+            ):
+                savings += savings_days[savings_pointer][1]
+                savings_pointer += 1
+            while (
+                cost_pointer < len(cost_changes)
+                and cost_changes[cost_pointer][0] <= bucket
+            ):
+                invested += cost_changes[cost_pointer][1]
+                cost_pointer += 1
             points.append(
                 {
                     "date": bucket.isoformat(),
@@ -496,8 +628,24 @@ class DashboardSeriesView(FinanceView):
 class AccountListCreateView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
-        accounts = Account.objects.filter(profile=profile)
-        return Response({"accounts": AccountSerializer(accounts, many=True).data})
+        accounts = order_accounts(
+            annotate_last_used(
+                Account.objects.filter(profile=profile), "account"
+            )
+        )
+        account_balances, savings_balances = balance_totals(profile)
+        return Response(
+            {
+                "accounts": AccountSerializer(
+                    accounts,
+                    many=True,
+                    context={
+                        "account_balances": account_balances,
+                        "savings_balances": savings_balances,
+                    },
+                ).data
+            }
+        )
 
     def post(self, request):
         profile = self.get_profile(request)
@@ -573,10 +721,27 @@ class AccountDetailView(FinanceView):
 class SavingsAccountListCreateView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
-        savings = SavingsAccount.objects.filter(profile=profile).select_related(
-            "backing_account"
+        savings = order_savings(
+            annotate_last_used(
+                SavingsAccount.objects.filter(profile=profile).select_related(
+                    "backing_account"
+                ),
+                "savings",
+            )
         )
-        return Response({"savings": SavingsAccountSerializer(savings, many=True).data})
+        account_balances, savings_balances = balance_totals(profile)
+        return Response(
+            {
+                "savings": SavingsAccountSerializer(
+                    savings,
+                    many=True,
+                    context={
+                        "account_balances": account_balances,
+                        "savings_balances": savings_balances,
+                    },
+                ).data
+            }
+        )
 
     def post(self, request):
         profile = self.get_profile(request)
@@ -620,12 +785,7 @@ class SavingsAccountDetailView(FinanceView):
                 cancel_open_executions(
                     automation, AutomationExecution.FailureCode.RULE_DELETED
                 )
-                Notification.objects.filter(
-                    profile=savings.profile,
-                    automation=automation,
-                    kind=Notification.Kind.AUTOMATION_PENDING,
-                    read_at__isnull=True,
-                ).update(read_at=timezone.now())
+                mark_pending_notifications_read(automation)
                 automation.soft_delete(request.user)
             if balance != ZERO:
                 transfer = Transaction.objects.create(
@@ -687,10 +847,13 @@ class TransactionListCreateView(FinanceView):
         except (TypeError, ValueError):
             offset = 0
         total = queryset.count()
+        page = list(queryset[offset : offset + limit])
         return Response(
             {
                 "transactions": TransactionSerializer(
-                    queryset[offset : offset + limit], many=True
+                    page,
+                    many=True,
+                    context={"automation_names": _automation_context(page)},
                 ).data,
                 "count": total,
             }
@@ -811,17 +974,6 @@ class TransactionDetailView(FinanceView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-def _category_payload(category: Category) -> dict:
-    return {
-        "id": category.id,
-        "uuid": str(category.uuid),
-        "name": category.name,
-        "icon": category.icon,
-        "is_preset": category.is_preset,
-        "is_default": category.is_default,
-    }
-
-
 def _clean_category_icon(value) -> str:
     """Icona validata sulla whitelist server (DC-117)."""
     icon = str(value if value is not None else "").strip()
@@ -845,7 +997,7 @@ class CategoryListCreateView(FinanceView):
         categories = Category.objects.filter(profile=profile).order_by(
             "-is_default", "name"
         )
-        return Response([_category_payload(item) for item in categories])
+        return Response(CategorySerializer(categories, many=True).data)
 
     def post(self, request):
         profile = self.get_profile(request)
@@ -866,7 +1018,7 @@ class CategoryListCreateView(FinanceView):
             profile=profile, name=name, icon=icon
         )
         return Response(
-            _category_payload(category), status=status.HTTP_201_CREATED
+            CategorySerializer(category).data, status=status.HTTP_201_CREATED
         )
 
 
@@ -877,6 +1029,10 @@ class CategoryDetailView(FinanceView):
             return Category.objects.get(pk=pk, profile=profile)
         except Category.DoesNotExist as exc:
             raise ValidationError({"detail": "Categoria non trovata."}) from exc
+
+    def get(self, request, pk: int):
+        category = self._get_object(request, pk)
+        return Response(CategorySerializer(category).data)
 
     def patch(self, request, pk: int):
         category = self._get_object(request, pk)
@@ -915,7 +1071,7 @@ class CategoryDetailView(FinanceView):
         category.name = name
         category.icon = icon
         category.save(update_fields=("name", "icon", "updated_at"))
-        return Response(_category_payload(category))
+        return Response(CategorySerializer(category).data)
 
     def delete(self, request, pk: int):
         category = self._get_object(request, pk)
@@ -936,9 +1092,7 @@ class TagListCreateView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
         tags = Tag.objects.filter(profile=profile).order_by("name")
-        return Response(
-            [{"id": item.id, "uuid": str(item.uuid), "name": item.name} for item in tags]
-        )
+        return Response(TagSerializer(tags, many=True).data)
 
     def post(self, request):
         profile = self.get_profile(request)
@@ -949,7 +1103,7 @@ class TagListCreateView(FinanceView):
             )
         tag, _ = Tag.objects.get_or_create(profile=profile, name=name)
         return Response(
-            {"id": tag.id, "uuid": str(tag.uuid), "name": tag.name},
+            TagSerializer(tag).data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -961,6 +1115,10 @@ class TagDetailView(FinanceView):
             return Tag.objects.get(pk=pk, profile=profile)
         except Tag.DoesNotExist as exc:
             raise ValidationError({"detail": "Tag non trovato."}) from exc
+
+    def get(self, request, pk: int):
+        tag = self._get_object(request, pk)
+        return Response(TagSerializer(tag).data)
 
     def patch(self, request, pk: int):
         tag = self._get_object(request, pk)
@@ -977,7 +1135,7 @@ class TagDetailView(FinanceView):
             raise ValidationError({"name": "Esiste già questo tag."})
         tag.name = name
         tag.save(update_fields=("name",))
-        return Response({"id": tag.id, "uuid": str(tag.uuid), "name": tag.name})
+        return Response(TagSerializer(tag).data)
 
     def delete(self, request, pk: int):
         tag = self._get_object(request, pk)
@@ -1157,10 +1315,7 @@ class TrashPurgeView(FinanceView):
             raise ValidationError(
                 {"detail": "Elemento non trovato nel cestino."}
             ) from exc
-        if item_type == "account" and (
-            Transaction.all_objects.filter(lines__account=entry).exists()
-            or Automation.all_objects.filter(source_account=entry).exists()
-        ):
+        if item_type == "account" and not account_can_be_purged(entry):
             raise ValidationError(
                 {
                     "detail": (
@@ -1179,27 +1334,69 @@ class TrashEmptyView(FinanceView):
         removed = 0
         for kind in TRASH_TYPES:
             for entry in _trash_queryset(profile, kind):
-                if kind == "account" and (
-                    Transaction.all_objects.filter(
-                        lines__account=entry
-                    ).exists()
-                    or Automation.all_objects.filter(
-                        source_account=entry
-                    ).exists()
-                ):
+                if kind == "account" and not account_can_be_purged(entry):
                     continue
                 entry.delete()
                 removed += 1
         return Response({"purged": removed})
 
 
+class MovementDefaultsView(FinanceView):
+    """Default del form movimenti (IDEA-017).
+
+    Il conto è quello dell'ultima spesa pagata da conto, non l'ultimo conto
+    toccato in assoluto: una spesa dal salvadanaio non deve spostare il
+    default. Tutto è calcolato dai movimenti esistenti, senza preferenze da
+    mantenere o migrare.
+    """
+
+    def get(self, request):
+        profile = self.get_profile(request)
+        account = last_expense_account(profile)
+        if account is not None:
+            account = (
+                annotate_last_used(
+                    Account.objects.filter(pk=account.pk), "account"
+                )
+                .select_related()
+                .first()
+            )
+        account_balances, savings_balances = balance_totals(profile)
+        payload = (
+            AccountSerializer(
+                account,
+                context={
+                    "account_balances": account_balances,
+                    "savings_balances": savings_balances,
+                },
+            ).data
+            if account is not None
+            else None
+        )
+        return Response({"expense_account": payload})
+
+
 class SuggestCategoryView(FinanceView):
-    """Rule-based category suggestion (no ML): history, then account, then default."""
+    """Suggerimento categoria: rete leggera, poi regola storica (IDEA-018).
+
+    La rete si attiva solo con abbastanza esempi e sopra la soglia di
+    confidenza; altrimenti il comportamento resta quello di DC-086
+    (descrizione → conto → “Altro”). La scelta manuale dell'utente, se
+    presente, non viene mai inviata a questo endpoint.
+    """
 
     def get(self, request):
         profile = self.get_profile(request)
         description = (request.query_params.get("description") or "").strip()
-        account_id = request.query_params.get("account")
+        try:
+            account_id = int(request.query_params.get("account") or 0) or None
+        except (TypeError, ValueError):
+            account_id = None
+        try:
+            amount = Decimal(request.query_params.get("amount") or "")
+        except (InvalidOperation, TypeError, ValueError):
+            amount = None
+        kind = request.query_params.get("kind") or Transaction.Kind.EXPENSE
         base = Transaction.objects.filter(profile=profile).exclude(
             kind__in=[
                 Transaction.Kind.TRANSFER,
@@ -1208,7 +1405,27 @@ class SuggestCategoryView(FinanceView):
         )
         category = None
         source = "default"
+        confidence = None
+        model_ready = False
+        auto_select = False
+
         if len(description) >= 3:
+            prediction = predict_category(
+                profile,
+                description,
+                account_id=account_id,
+                amount=amount,
+                kind=kind,
+            )
+            if prediction is not None:
+                model_ready = True
+                confidence = round(prediction.confidence, 4)
+                if prediction.confidence >= CONFIDENCE_THRESHOLD:
+                    category = prediction.category
+                    source = "ml"
+                    auto_select = True
+
+        if category is None:
             match = (
                 base.filter(description__icontains=description)
                 .exclude(category__isnull=True)
@@ -1235,7 +1452,13 @@ class SuggestCategoryView(FinanceView):
         if category is None:
             category = match_category(profile, "")
         return Response(
-            {"category": _category_payload(category), "source": source}
+            {
+                "category": CategorySerializer(category).data,
+                "source": source,
+                "confidence": confidence,
+                "model_ready": model_ready,
+                "auto_select": auto_select,
+            }
         )
 
 
@@ -1273,15 +1496,20 @@ class InvestmentListCreateView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
         positions = list(profile.investment_positions.all())
+        ledgers = {
+            position.pk: recalculate_position(position) for position in positions
+        }
         return Response(
             {
                 "investment_account": _account_payload(profile.investment_account),
                 "investment_savings": _savings_payload(profile.investment_savings),
                 "summary": InvestmentSummarySerializer(
-                    portfolio_summary(profile)
+                    portfolio_summary(profile, ledgers)
                 ).data,
                 "positions": InvestmentPositionSerializer(
-                    positions, many=True
+                    positions,
+                    many=True,
+                    context={"_ledger_cache": ledgers},
                 ).data,
             }
         )
@@ -1345,6 +1573,15 @@ class InvestmentDetailView(FinanceView):
 
 
 class InvestmentAccountView(FinanceView):
+    def get(self, request):
+        profile = self.get_profile(request)
+        return Response(
+            {
+                "investment_account": _account_payload(profile.investment_account),
+                "investment_savings": _savings_payload(profile.investment_savings),
+            }
+        )
+
     def put(self, request):
         profile = self.get_profile(request)
         data = request.data
@@ -1412,9 +1649,18 @@ class InvestmentOperationDetailView(FinanceView):
 class AutomationListCreateView(FinanceView):
     def get(self, request):
         profile = self.get_profile(request)
-        automations = Automation.objects.filter(
-            profile=profile
-        ).select_related("savings", "source_account")
+        automations = (
+            Automation.objects.filter(profile=profile)
+            .select_related("savings", "source_account")
+            .annotate(
+                pending_executions=Count(
+                    "executions",
+                    filter=Q(
+                        executions__status=AutomationExecution.Status.PENDING
+                    ),
+                )
+            )
+        )
         return Response(
             {
                 "automations": AutomationSerializer(
@@ -1473,12 +1719,7 @@ class AutomationDetailView(FinanceView):
             cancel_open_executions(
                 automation, AutomationExecution.FailureCode.RULE_DELETED
             )
-            Notification.objects.filter(
-                profile=automation.profile,
-                automation=automation,
-                kind=Notification.Kind.AUTOMATION_PENDING,
-                read_at__isnull=True,
-            ).update(read_at=timezone.now())
+            mark_pending_notifications_read(automation)
             automation.soft_delete(request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1674,6 +1915,7 @@ class SearchView(FinanceView):
             .distinct()
             .order_by("-date", "-time", "-id")[:limit]
         )
+        transaction_rows = list(transactions)
         accounts = Account.objects.filter(
             profile=profile, name__icontains=query
         ).order_by("name")[:limit]
@@ -1697,17 +1939,20 @@ class SearchView(FinanceView):
         return Response(
             {
                 "query": query,
-                "transactions": TransactionSerializer(transactions, many=True).data,
+                "transactions": TransactionSerializer(
+                    transaction_rows,
+                    many=True,
+                    context={
+                        "automation_names": _automation_context(transaction_rows)
+                    },
+                ).data,
                 "accounts": AccountSerializer(accounts, many=True).data,
                 "savings": SavingsAccountSerializer(savings, many=True).data,
                 "investments": InvestmentPositionSerializer(
                     investments, many=True
                 ).data,
-                "categories": [_category_payload(item) for item in categories],
-                "tags": [
-                    {"id": item.id, "uuid": str(item.uuid), "name": item.name}
-                    for item in tags
-                ],
+                "categories": CategorySerializer(categories, many=True).data,
+                "tags": TagSerializer(tags, many=True).data,
             }
         )
 

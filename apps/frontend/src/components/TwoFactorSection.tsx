@@ -7,28 +7,10 @@ import {
   type TwoFactorStatus,
 } from "../api";
 import { useAuth } from "../auth";
+import { formatDateTime, matchesQuery } from "../format";
 import { QR_INK, QR_SURFACE } from "../theme";
 import { InlineMessage } from "./InlineMessage";
 import { SkeletonLines } from "./SkeletonLines";
-
-function matches(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
-}
-
-function formatMoment(value: string | null): string {
-  if (!value) return "—";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString("it-IT", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 type PendingAction = "disable" | "regenerate" | null;
 
@@ -147,7 +129,7 @@ export function TwoFactorSection({ query }: { query: string }) {
     }
   }
 
-  if (!matches(query, "sicurezza 2fa due fattori autenticazione codice recupero")) {
+  if (!matchesQuery(query, "sicurezza 2fa due fattori autenticazione codice recupero")) {
     return null;
   }
 
@@ -281,7 +263,7 @@ export function TwoFactorSection({ query }: { query: string }) {
           {status?.enabled && (
             <div className="stack">
               <p className="muted small">
-                Attiva dal {formatMoment(status.confirmed_at)} · codici di
+                Attiva dal {formatDateTime(status.confirmed_at, "—")} · codici di
                 recupero rimasti: {status.recovery_codes_remaining}
               </p>
               <div className="pairing-actions">

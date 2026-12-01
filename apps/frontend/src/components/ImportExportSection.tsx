@@ -3,17 +3,17 @@ import { Link } from "react-router-dom";
 import { Download, FileSpreadsheet, PackageOpen, Upload } from "lucide-react";
 import {
   api,
-  ApiError,
+  errorText,
   type ArchiveAnalysis,
   type ArchiveRestoreResult,
 } from "../api";
-import { money } from "../format";
+import { matchesQuery, money } from "../format";
 
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
-  return err instanceof Error ? err.message : "Operazione non riuscita.";
-}
-
+/**
+ * Formato volutamente diverso da `formatDateTime`: nell'anteprima
+ * dell'archivio serve la forma breve `dateStyle: short` + `timeStyle: short`,
+ * quindi l'helper resta locale.
+ */
 function dateLabel(value: string | null): string {
   if (!value) return "nessuna data";
   const parsed = new Date(value);
@@ -22,12 +22,6 @@ function dateLabel(value: string | null): string {
     dateStyle: "short",
     timeStyle: "short",
   });
-}
-
-function visible(query: string, keywords: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return keywords.toLowerCase().includes(needle);
 }
 
 function BalanceList({
@@ -75,7 +69,7 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
     try {
       await api.exportArchive();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setExporting(false);
     }
@@ -87,7 +81,7 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
     try {
       await api.exportTransactions();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setExportingCsv(false);
     }
@@ -99,7 +93,7 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
     try {
       await api.exportInvestments();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setExportingInvestments(false);
     }
@@ -115,7 +109,7 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
     try {
       setAnalysis(await api.analyzeArchive(selected));
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
       setFile(null);
       if (input.current) input.current.value = "";
     } finally {
@@ -134,14 +128,14 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
       setFile(null);
       if (input.current) input.current.value = "";
     } catch (err) {
-      setError(errorMessage(err));
+      setError(errorText(err));
     } finally {
       setRestoring(false);
     }
   }
 
   if (
-    !visible(
+    !matchesQuery(
       query,
       "import export esporta ripristina archivio csv backup importa movimenti zip",
     )

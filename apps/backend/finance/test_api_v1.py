@@ -1,26 +1,17 @@
 from django.urls import reverse
-from django.utils import timezone
-from rest_framework.test import APITestCase
 
 from accounts.models import User
 
-from .models import Account, Category, Profile, Transaction
+from .models import Category, Profile, Transaction
+from .tests import FinanceTestBase
 
 
-class ApiV1Tests(APITestCase):
+class ApiV1Tests(FinanceTestBase):
     def setUp(self):
-        self.user = User.objects.create_user(
-            email="v1@example.com",
-            password="Spendy-Fondamenta-2026",
-            status=User.Status.ACTIVE,
-        )
-        self.client.force_authenticate(user=self.user)
-        self.today = timezone.localdate()
-        self.account = self.client.post(
-            reverse("v1-finance:finance-accounts"),
-            {"name": "Contanti", "type": "cash", "initial_balance": "500.00"},
-            format="json",
-        ).data
+        super().setUp()
+        response = super().create_account(initial="500.00")
+        self.assertEqual(response.status_code, 201)
+        self.account = response.data
 
     def transaction_payload(self, description="Spesa", amount="10.00"):
         return {
@@ -35,7 +26,7 @@ class ApiV1Tests(APITestCase):
         login = self.client.post(
             reverse("v1-auth:login"),
             {
-                "identifier": "v1@example.com",
+                "identifier": self.user.email,
                 "password": "Spendy-Fondamenta-2026",
                 "device_name": "Test",
             },

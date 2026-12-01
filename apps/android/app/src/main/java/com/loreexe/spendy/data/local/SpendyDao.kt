@@ -29,6 +29,16 @@ interface SpendyDao {
     )
     fun observeTransactions(): Flow<List<LocalTransactionEntity>>
 
+    @Query(
+        "SELECT accountUuid FROM local_transactions " +
+            "WHERE deletedAt IS NULL AND kind = 'expense' " +
+            "AND accountUuid IS NOT NULL AND savingsUuid IS NULL " +
+            "AND accountUuid IN (" +
+            "SELECT uuid FROM local_accounts WHERE archived = 0 AND deletedAt IS NULL" +
+            ") ORDER BY rowid DESC LIMIT 1",
+    )
+    suspend fun lastExpenseAccountUuid(): String?
+
     @Query("SELECT * FROM local_categories WHERE deletedAt IS NULL ORDER BY isDefault DESC, name")
     fun observeCategories(): Flow<List<LocalCategoryEntity>>
 

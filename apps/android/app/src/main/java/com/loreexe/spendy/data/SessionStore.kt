@@ -168,6 +168,11 @@ class SessionStore(context: Context) {
         get() = plain.getBoolean(KEY_BLOCK_SCREENSHOTS, false)
         set(value) = plain.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, value).apply()
 
+    /** Versione di aggiornamento che l'utente ha scelto di ignorare. */
+    var ignoredUpdateVersion: String?
+        get() = plain.getString(KEY_IGNORED_UPDATE, null)
+        set(value) = plain.edit().putString(KEY_IGNORED_UPDATE, value).apply()
+
     fun markLocalProfileCreated() {
         localProfileCreated = true
         lastMode = AppMode.LOCAL
@@ -229,6 +234,7 @@ class SessionStore(context: Context) {
         private const val KEY_LAST_MODE = "last_mode"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
+        private const val KEY_IGNORED_UPDATE = "ignored_update_version"
         private const val KEY_PROFILES = "server_profiles"
         private const val KEY_ACTIVE_PROFILE = "active_server_profile"
         private const val KEY_LAST_ORIGIN = "last_server_origin"

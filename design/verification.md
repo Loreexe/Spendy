@@ -9,6 +9,11 @@ dichiarati come tali. Lo stato riportato è l'ultima esecuzione conosciuta, non 
 > **Release 0.8.6 (2026-11-13, pubblicata):** nuovo flusso movimento verificato su web (browser,
 > creazione/eliminazione e modifica) e su Android (build, 31 test unitari, `lintDebug`, prova
 > visuale sul telefono RMX5061 per i quattro passi). Il backend non è stato modificato.
+>
+> **Rifiniture 2026-12-01 (DC-125…127, non rilasciate):** backend **453 test verdi**, web
+> `lint`/`build` verdi, Android `compileDebugKotlin`, **49 test unitari** e `lintDebug` verdi.
+> **Ispezione visiva web non eseguita** in questa sessione perché il browser in-app non era
+> collegato; nessuna baseline visiva aggiunta.
 
 
 ## Comandi
@@ -80,6 +85,21 @@ Critique Impeccable con due assessment isolati (design review + detector/evidenz
 | Android | device/emulatore | **non eseguito** (nessun device in sessione): le modifiche sono solo web; il client Android ha già importi firmati e stati dedicati (dedotto dal codice, non verificato a runtime) |
 
 Limiti dichiarati: nessuna prova con screen reader o tastiera reali (solo focus programmatico); `prefers-reduced-motion: reduce` forzato nelle catture; dataset demo unico (nessun importo negativo, conto archiviato o nome lungo); build di produzione non servita (Vite dev); nessuna baseline visiva. `design/components.md` e `DESIGN.md` sono in sola lettura nel workspace: l'aggiornamento del catalogo (`EmptyState` adottato in Home) e ogni ritocco identitario restano da fare quando i file saranno sbloccati; l'identità visiva non è cambiata.
+
+## Rifiniture 2026-12-01 — grafico, ultimo utilizzo e categoria (DC-125…127)
+
+| Controllo | Prova | Esito |
+| --- | --- | --- |
+| Backend — ultimo utilizzo | `python manage.py test finance.test_last_used` | **9 test verdi**: ordine conti/salvadanai, archiviati, mai usati, default ultima spesa da conto, spese da salvadanaio, conti archiviati/eliminati, isolamento profili |
+| Backend — modello categoria | `python manage.py test finance.test_category_model` | **5 test verdi**: modello pronto, predizione, «Altro» escluso, isolamento, fallback, invalidazione cache |
+| Backend — suite completa | `python manage.py test` | **453 test verdi** |
+| Benchmark modello (demo) | predizione su `demo/spendy-demo.sqlite3` | prima predizione ~**0,24 s**, cache ~**2 ms**; nessuna dipendenza |
+| Web | `cd apps/frontend && npm run lint && npm run build` | **verde** |
+| Android | `./gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` | **verde**: compilazione, 49 test unitari, lint 0 errori |
+| Visuale web 390/1440, temi e tastiera | browser in-app | **non eseguita**: browser non collegato alla sessione |
+| Android device/emulatore | — | **non eseguita** |
+
+Il grafico ha tooltip, crosshair, punto attivo, legenda con `aria-pressed`, tabella `visually-hidden`, frecce/Home/End/Esc e `touch-action: pan-y`. Il default spesa e l'ordine per ultimo utilizzo sono calcolati dal server; Android locale usa Room con `lastExpenseAccountUuid()` e l'ordine equivalente.
 
 ## Skeleton di pagina — web (2026-11-12, non rilasciati)
 
@@ -278,3 +298,14 @@ Nota: `design/components.md` è in sola lettura; `McpSection` è registrata qui 
 | Guida endpoint/token | URL derivato da `window.location.origin`, header Bearer, avviso esplicito “non usare un token Dispositivi” | implementato; verifica visiva nel browser **non eseguita** |
 | Matrice permessi | aree con icone, conteggi, ricerca, segmenti Off/Lettura o Off/Scrittura, azioni per area, salvataggio con password | implementata; verifica visiva e tastiera nel browser **non eseguite** |
 | MCP service — errori auth | `cd apps/mcp && python -m unittest -v test_server.py` | **verde**: 6 test su Bearer, 401, filtro tool e token non MCP |
+
+## Avviso di aggiornamento Android (2026-11-19, DC-124)
+
+| Controllo | Prova eseguita | Esito |
+| --- | --- | --- |
+| Build Android | `cd apps/android && source build/toolchain/env.sh && ./gradlew --console=plain --offline :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` | **verde**: BUILD SUCCESSFUL in 1m 28s, APK debug prodotto |
+| Test unitari | stessi task; report `app/build/test-results/testDebugUnitTest` | **verde**: **46 test** (31 precedenti + 15 nuovi: semver, policy, anteprima/parsing Markdown, parsing del DTO GitHub), 0 failure/error/skip |
+| Lint | `:app:lintDebug` | **0 errori**, 20 warning preesistenti (icona adattiva, offset Compose, ecc.) |
+| Prova su device | overlay, Markdown, apertura browser, Ignora/back | **non eseguita** (nessun device in sessione) |
+
+Limiti: l'overlay non è stato visto a runtime; la resa Markdown e il Dialog non sono verificati su schermo. Il codice non introduce dipendenze, permessi, migrazioni o modifiche al backend.

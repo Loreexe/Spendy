@@ -4,7 +4,6 @@ from unittest import mock
 from django.core.management import call_command
 from django.test import override_settings
 from django.urls import reverse
-from django.utils import timezone
 
 from .models import (
     Account,

@@ -55,7 +55,7 @@ Regole:
 - **Home (web)**: pill periodo → riepilogo con 4 metriche e portafoglio → card «Grafici del periodo» (andamento, entrate vs uscite e categorie) → elenchi Conti/Salvadanai → ultimi 4 movimenti compatti (icona categoria a sinistra, icona del tipo accanto all'importo, senza righe contabili). Su mobile la stessa sequenza in colonna. Modifica successiva alla `0.8.4` (non rilasciata): rimossi i tasti `+ Movimento`/`Trasferimento` e ripristinato il resto della Home precedente, mantenendo la prima card con il portafoglio.
 - **Skeleton di pagina (2026-11-12, non rilasciato)**: ogni route usa lo skeleton della propria forma (`components/PageSkeletons.tsx`, `RouteSkeleton` per il fallback setup/auth): heading reale, card e righe corrispondenti alla pagina; Home ha `HomeSkeleton` completa. La vecchia card centrata di `LoadingScreen` non è più usata dai guard né dalle pagine principali.
 - **Home — rifiniture 2026-11-12 (non rilasciate)**: a ≤760 px la toolbar va a capo (niente scroll orizzontale), i target salgono a ≥44 px; gli importi dei movimenti sono firmati e colorati per direzione (spese «−»/`--down`, entrate «+»/`--up`, trasferimenti neutri) come su Android; le righe compatte restano su una linea con titolo troncato; i grafici sono nascosti quando non hanno dati; le liste vuote usano `EmptyState` con CTA; caricamento con skeleton che riproduce la struttura delle card reali (hero, grafici, elenchi, movimenti) e `aria-busy`, mostrato **dalla prima pittura** anche durante setup/auth (fallback di route al posto della card centrata), aggiornamento con stato live, errore con `role="alert"`, «Riprova» e nota sui dati non aggiornati; etichette del grafico Andamento con corpo reso ≥11 px. La card Conti mostra la nota «Saldo del periodo; tra parentesi il saldo attuale con i salvadanai» e «Saldo conti» resta neutro.
-- **Impostazioni/Profilo**: blocchi `.settings-block` / sezioni `.profile-section` con
+- **Impostazioni/Profilo**: sezioni `.profile-section` con
   `.section-heading` e form `.stack`; nessuna didascalia esplicativa.
 - **Auth/setup**: `.card.narrow` (max 420 px) centrata con `AuthHero` e glow.
 
@@ -80,6 +80,22 @@ Andamento, Spese per categoria).
 elenca i conti con il saldo e la voce «Tutti i conti»; si chiude con `Esc`, click esterno o scelta;
 focus visibile e target ≥ 44 px; non è una pagina e non duplica la destinazione «Conti» della
 topbar. Su Android il portafoglio apre direttamente la **pagina Conti**.
+
+## Grafico Andamento e ultimo utilizzo (2026-12-01, DC-125/127)
+
+- **Tooltip web**: ancorato al punto selezionato, larghezza minima ~9,5 rem, superfici `--bg1`,
+  bordo `--line`, ombra `--shadow-soft`; si allinea a sinistra/destra agli estremi per non uscire
+  dalla card. Non intercetta il puntatore (`pointer-events: none`).
+- **Legenda web**: pulsanti con linea piena/tratteggiata, target ≥ 44 px e `aria-pressed`; cliccare
+  una serie non può nascondere entrambe. Il grafico ha `touch-action: pan-y` per non bloccare lo
+  scroll verticale su mobile.
+- **Tastiera/screen reader**: il grafico è focusabile, frecce/Home/End/Esc gestiscono il punto,
+  `role="status"` riporta la selezione e una tabella `visually-hidden` contiene tutti i valori.
+- **Android**: tap o trascinamento orizzontale selezionano il punto; guida verticale e cerchi sulle
+  due serie; sotto il grafico una riga con data, saldo e patrimonio (o l'hint iniziale).
+- **Conti e salvadanai**: ordine per `last_used_at` (ultima riga non tecnica), attivi prima,
+  archiviati e mai usati in fondo, nome come spareggio; lo stesso ordine in pagine, Home e
+  selettori. Il form spesa usa il conto dell'ultima spesa da conto, non il primo alfabetico.
 
 ## Adattamenti Android (intenzionali)
 

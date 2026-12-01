@@ -19,6 +19,10 @@ non usare per nuovo codice (serve approvazione per dichiararlo tale).
 | DC-096 | QA e PWA: manifest + icone, nessun service worker (solo online), `DESIGN.md` pubblico | `manifest.webmanifest`, limiti PWA |
 | DC-098 | topbar continua con avatar e menu, Profilo/Impostazioni separati, niente didascalie | `Layout.tsx`, `AccountPage`, `SettingsPage` |
 | DC-102 | Android Kotlin + Compose, Material 3 con token Spendy, bottom bar 5 voci, tema Sistema locale, solo italiano | `apps/android`, `platform-matrix.md` |
+| DC-124 | avviso di nuova versione Android in sovraimpressione: GitHub Releases, note Markdown, «Scarica» apre la release, «Ignora» per versione | `ui/update/`, `data/update/`, `platform-matrix.md`; solo Android, nessuna dipendenza nuova |
+| DC-125 | ultimo utilizzo: conti/salvadanai ordinati per ultima riga non tecnica; default spesa = ultima spesa da conto; calcolo server-side, nessuna migrazione | `REQ-CNT-10/11`, `services.py`, serializer, `movement-defaults`, `MovementsPage`, Room Android; pagine e selettori |
+| DC-126 | categoria automatica con rete leggera per profilo: Python puro, n-grammi+conto+importo, soglia 0,45, fallback rule-based/«Altro», cache invalidata; sostituisce il «no ML» di DC-086 per questa funzione | `REQ-CAT-03`, `category_model.py`, `suggest-category`, web e Android server; locale rule-based |
+| DC-127 | grafico Andamento esplorabile: tooltip, crosshair, legenda attiva, tastiera, tabella per screen reader, tap/drag Android | `REQ-DASH-13`, `Charts.tsx`, `MainScreen.kt`, `layout-rules.md`, `verification.md`; nessuna dipendenza |
 | DC-109 | navbar mobile Android «Minimal»: ancorata 60 dp, nessuna linea/indicatore, superficie piena con sfumatura di 16 dp in alto (niente blur, rivista su richiesta); Compose resta 1.7.6 | `ui/components/SpendyBottomBar.kt`, `MainScreen.kt`; `DESIGN.md` §06/§08 |
 | DC-114 | Home e navigazione: Home (icona `house`) al posto di Dashboard, topbar web a 6 voci, bottom bar Android a 5 voci senza «Altro», Conti dal portafoglio, Home con azioni rapide, popover conti, ultimi 3 movimenti e tre card separate, menu avatar con testata e voci | **implementato e verificato** (2026-11-11): web verificato con build, controlli e ispezione visiva 390/1440 px nei due temi; Android compilato e testato (31 test, lint), **senza prova su device**; `DESIGN.md` §05/§06/§08, catalogo e layout |
 | DC-115 | Profilo, avatar e foto: foto del profilo su web e Android con fallback iniziali, upload Android solo in modalità server, testata del menu con foto/nome/cognome/email | **implementato e verificato** (2026-11-11): web verificato (foto profilo e testata del menu); Android compilato e testato, upload/rimozione non provati su device |
@@ -106,7 +110,7 @@ Nessun elemento è stato approvato come deprecato. Candidati da valutare (richie
 
 ## Nota sul versionamento
 
-`DESIGN.md` **0.9.5** (2026-11-13), release di prodotto 0.8.6, descrive: il **flusso guidato dei movimenti** su web e Android
+`DESIGN.md` **0.9.6** (2026-11-19), release di prodotto 0.9.4, descrive: l'**avviso di aggiornamento Android** in sovraimpressione (DC-124), oltre al flusso guidato dei movimenti su web e Android
 (importo, conto/salvadanaio, categorie, data/ora, tag, riepilogo), i componenti app-style e le rifiniture Home/skeleton.
 Web verificato in browser; Android compilato, testato e provato sul telefono per il wizard. Le modifiche del
 livello operativo (catalogo, regole, controlli, consolidamenti di token senza cambio visivo) **non**

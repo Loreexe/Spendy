@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import json
-import time
 import tempfile
 from pathlib import Path
 
 from django.core.cache import cache
 from django.test import override_settings
-from django.urls import reverse
+from django.urls import NoReverseMatch, resolve, reverse
 from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase
 
-from finance.models import Profile, Tag, Transaction
+from finance.models import Transaction
 
+from .mcp import OPERATIONS
 from .models import AuditEvent, McpToken, User
 from .tests import VALID_PASSWORD, complete_setup
 
@@ -290,6 +290,37 @@ class McpServiceContractTests(APITestCase):
             reverse("mcp-public-catalog"), REMOTE_ADDR="8.8.8.8"
         )
         self.assertEqual(public.status_code, 403)
+
+    def test_catalog_operations_match_the_view_http_methods(self):
+        for operation in OPERATIONS:
+            with self.subTest(operation=operation.id):
+                path = None
+                for kwargs in ({}, {"pk": 1}):
+                    try:
+                        path = reverse(
+                            f"v1-finance:{operation.view_name}", kwargs=kwargs
+                        )
+                    except NoReverseMatch:
+                        continue
+                    break
+                if path is None:
+                    self.fail(
+                        f"Operazione {operation.id}: nessuna rotta risolve "
+                        f"{operation.view_name}."
+                    )
+                view_class = getattr(resolve(path).func, "cls", None)
+                if view_class is None:
+                    self.fail(
+                        f"Operazione {operation.id}: {operation.view_name} "
+                        "non punta a una view basata su classe."
+                    )
+                method = operation.method.lower()
+                self.assertTrue(
+                    hasattr(view_class, method),
+                    f"Operazione {operation.id}: il catalogo dichiara "
+                    f"{operation.method} ma {view_class.__name__} non "
+                    f"implementa {method}.",
+                )
 
     def test_context_returns_token_permissions_without_matrix(self):
         created = self.client.post(

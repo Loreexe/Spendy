@@ -1,3 +1,5 @@
+import type { Line } from "./api";
+
 const euroFormat = new Intl.NumberFormat("it-IT", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -28,6 +30,16 @@ export function todayISO(): string {
   return isoDate(new Date());
 }
 
+/**
+ * Filtro testuale delle sezioni: vero se `query` è vuota o se compare in
+ * `keywords`, senza distinzione tra maiuscole e minuscole.
+ */
+export function matchesQuery(query: string, keywords: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return keywords.toLowerCase().includes(needle);
+}
+
 /** Data `gg/mm/aaaa` a partire da una data ISO `aaaa-mm-gg`. */
 export function formatDate(iso: string): string {
   const date = new Date(`${iso}T12:00:00`);
@@ -49,6 +61,26 @@ export function normalizeTime(value?: string | null): string | null {
   return `${String(hours).padStart(2, "0")}:${match[2]}`;
 }
 
+/**
+ * Data e ora `gg/mm/aaaa, hh:mm` in italiano; `fallback` se il valore è
+ * assente. Un valore presente ma non valido resta com'è.
+ */
+export function formatDateTime(
+  value: string | null,
+  fallback: string,
+): string {
+  if (!value) return fallback;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 /** Ora corrente `HH:MM` nel fuso del browser (Europe/Rome per gli utenti Spendy). */
 export function currentTimeHM(): string {
   const now = new Date();
@@ -67,4 +99,21 @@ export function amountClass(value: string | number): string {
   if (number > 0) return "positive";
   if (number < 0) return "negative";
   return "";
+}
+
+/**
+ * Etichetta della riga contabile con il ruolo del conto o del salvadanaio.
+ */
+export function lineLabel(line: Line): string {
+  const target = line.account_name ?? line.savings_name ?? "—";
+  const role =
+    line.role === "technical"
+      ? "tecnico"
+      : line.role === "transfer_out"
+        ? "uscita"
+        : line.role === "transfer_in"
+          ? "entrata"
+          : null;
+  if (!role) return target;
+  return `${target} · ${role}`;
 }

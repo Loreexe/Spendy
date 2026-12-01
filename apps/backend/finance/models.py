@@ -311,17 +311,11 @@ def purge_trash() -> int:
         for entry in model.all_objects.filter(
             is_deleted=True, deleted_at__lt=cutoff
         ):
-            if isinstance(entry, Account) and (
-                Transaction.all_objects.filter(lines__account=entry).exists()
-                or Automation.all_objects.filter(
-                    source_account=entry
-                ).exists()
-            ):
+            if isinstance(entry, Account) and not account_can_be_purged(entry):
                 continue
             entry.delete()
             removed += 1
     return removed
-    return str(value or "").strip()
 
 
 def resolve_tags(profile: Profile, names: list) -> list[Tag]:
@@ -399,6 +393,17 @@ class Account(SoftDeleteModel):
             )["total"]
             or ZERO
         )
+
+
+def account_can_be_purged(account: Account) -> bool:
+    """Un conto si può eliminare definitivamente solo senza dipendenze.
+
+    Movimenti (anche nel cestino) e automazioni collegate impediscono la
+    cancellazione: i dati storici andrebbero persi.
+    """
+    if Transaction.all_objects.filter(lines__account=account).exists():
+        return False
+    return not Automation.all_objects.filter(source_account=account).exists()
 
 
 class SavingsAccount(SoftDeleteModel):

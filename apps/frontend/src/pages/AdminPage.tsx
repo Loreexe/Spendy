@@ -42,6 +42,11 @@ const STATUS_LABEL: Record<UserStatus, string> = {
   disabled: "Disabilitato",
 };
 
+/**
+ * Formato volutamente diverso da `formatDateTime`: qui serve la forma
+ * completa di `toLocaleString("it-IT")` (data e ora con i secondi), quindi
+ * l'helper resta locale.
+ */
 function formatDateTime(value: string | null): string {
   if (!value) return "mai";
   const date = new Date(value);

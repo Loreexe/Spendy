@@ -9,6 +9,7 @@ import com.loreexe.spendy.data.model.AccountDto
 import com.loreexe.spendy.data.model.AccountUpdateRequest
 import com.loreexe.spendy.data.model.AccountsResponse
 import com.loreexe.spendy.data.model.CategoryDto
+import com.loreexe.spendy.data.model.CategorySuggestionDto
 import com.loreexe.spendy.data.model.CategoryWriteRequest
 import com.loreexe.spendy.data.model.DashboardDto
 import com.loreexe.spendy.data.model.DeviceListDto
@@ -27,6 +28,7 @@ import com.loreexe.spendy.data.model.InvestmentSourceRequest
 import com.loreexe.spendy.data.model.LoginRequest
 import com.loreexe.spendy.data.model.LoginResponse
 import com.loreexe.spendy.data.model.MeResponse
+import com.loreexe.spendy.data.model.MovementDefaultsDto
 import com.loreexe.spendy.data.model.NotificationListDto
 import com.loreexe.spendy.data.model.NotificationReadRequest
 import com.loreexe.spendy.data.model.PairingClaimDto
@@ -99,6 +101,9 @@ interface SpendyApi {
     @GET("finance/accounts/")
     suspend fun accounts(): AccountsResponse
 
+    @GET("finance/movement-defaults/")
+    suspend fun movementDefaults(): MovementDefaultsDto
+
     @POST("finance/accounts/")
     suspend fun createAccount(@Body request: AccountCreateRequest): AccountDto
 
@@ -136,6 +141,14 @@ interface SpendyApi {
 
     @GET("finance/categories/")
     suspend fun categories(): List<CategoryDto>
+
+    @GET("finance/suggest-category/")
+    suspend fun suggestCategory(
+        @Query("description") description: String,
+        @Query("account") account: Int? = null,
+        @Query("amount") amount: String? = null,
+        @Query("kind") kind: String? = null,
+    ): CategorySuggestionDto
 
     @POST("finance/categories/")
     suspend fun createCategory(@Body request: CategoryWriteRequest): CategoryDto

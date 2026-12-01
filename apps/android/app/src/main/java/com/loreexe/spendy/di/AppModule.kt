@@ -8,6 +8,7 @@ import com.loreexe.spendy.data.RemoteFinanceRepository
 import com.loreexe.spendy.data.ServerRepository
 import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.data.SwitchingFinanceRepository
+import com.loreexe.spendy.data.update.UpdateChecker
 import com.loreexe.spendy.data.local.DatabaseKeyStore
 import com.loreexe.spendy.data.local.DatabaseMigrations
 import com.loreexe.spendy.data.local.SpendyDao
@@ -78,6 +79,10 @@ object AppModule {
         apiFactory: ApiFactory,
         sessionStore: SessionStore,
     ): AccountRepository = AccountRepository(apiFactory, sessionStore)
+
+    @Provides
+    @Singleton
+    fun provideUpdateChecker(): UpdateChecker = UpdateChecker()
 
     @Provides
     @Singleton

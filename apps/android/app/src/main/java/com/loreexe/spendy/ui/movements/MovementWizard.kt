@@ -76,6 +76,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.loreexe.spendy.R
 import com.loreexe.spendy.data.model.AccountData
 import com.loreexe.spendy.data.model.CategoryData
+import com.loreexe.spendy.data.model.CategorySuggestionData
 import com.loreexe.spendy.data.model.NewTransaction
 import com.loreexe.spendy.data.model.TagData
 import com.loreexe.spendy.data.model.SavingsData
@@ -111,11 +112,13 @@ private val isoDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("y
 @Composable
 internal fun MovementWizardDialog(
     accounts: List<AccountData>,
+    defaultAccountUuid: String? = null,
     savings: List<SavingsData>,
     categories: List<CategoryData>,
     existingTags: List<TagData>,
     recentCategoryUuids: List<String> = emptyList(),
     recentTagNames: List<String> = emptyList(),
+    onSuggestCategory: (suspend (String, String?, Long, String) -> CategorySuggestionData?)? = null,
     initial: TransactionData?,
     initialKind: String? = null,
     saving: Boolean,
@@ -144,7 +147,12 @@ internal fun MovementWizardDialog(
     var hour by remember(initial) { mutableIntStateOf(initialTime.firstOrNull()?.toIntOrNull() ?: 0) }
     var minute by remember(initial) { mutableIntStateOf(initialTime.getOrNull(1)?.toIntOrNull() ?: 0) }
     var accountUuid by remember(initial) {
-        mutableStateOf(initial?.accountUuid ?: accounts.firstOrNull()?.uuid ?: "")
+        mutableStateOf(
+            initial?.accountUuid
+                ?: defaultAccountUuid
+                ?: accounts.firstOrNull()?.uuid
+                ?: "",
+        )
     }
     var expenseSource by remember(initial) {
         mutableStateOf(if (initial?.savingsUuid != null) "savings" else "account")
@@ -163,6 +171,12 @@ internal fun MovementWizardDialog(
     var categoryUuid by remember(initial) {
         mutableStateOf(initial?.categoryUuid ?: categories.firstOrNull()?.uuid ?: "")
     }
+    var categoryManual by remember(initial) { mutableStateOf(initial != null) }
+    var categoryAuto by remember(initial) { mutableStateOf(false) }
+    var categorySuggestion by remember(initial) {
+        mutableStateOf<CategorySuggestionData?>(null)
+    }
+    var suggestionRequest by remember { mutableIntStateOf(0) }
     var tags by remember(initial) { mutableStateOf(initial?.tags ?: emptyList()) }
 
     var showKeypad by remember { mutableStateOf(false) }
@@ -186,16 +200,66 @@ internal fun MovementWizardDialog(
         }
     }
 
-    LaunchedEffect(accounts) {
-        if (accountUuid.isBlank()) accountUuid = accounts.firstOrNull()?.uuid.orEmpty()
-        if (fromUuid.isBlank()) fromUuid = accounts.firstOrNull()?.uuid.orEmpty()
-        if (toUuid.isBlank()) toUuid = accounts.getOrNull(1)?.uuid ?: accounts.firstOrNull()?.uuid.orEmpty()
+    LaunchedEffect(accounts, defaultAccountUuid) {
+        if (accounts.none { it.uuid == accountUuid }) {
+            accountUuid = defaultAccountUuid
+                ?.takeIf { uuid -> accounts.any { it.uuid == uuid } }
+                ?: accounts.firstOrNull()?.uuid.orEmpty()
+        }
+        if (accounts.none { it.uuid == fromUuid }) {
+            fromUuid = accounts.firstOrNull()?.uuid.orEmpty()
+        }
+        if (accounts.none { it.uuid == toUuid }) {
+            toUuid = accounts.getOrNull(1)?.uuid ?: accounts.firstOrNull()?.uuid.orEmpty()
+        }
     }
     LaunchedEffect(categories) {
         if (categoryUuid.isBlank()) categoryUuid = categories.firstOrNull()?.uuid.orEmpty()
     }
     LaunchedEffect(savings) {
         if (savingsUuid.isBlank()) savingsUuid = savings.firstOrNull()?.uuid.orEmpty()
+    }
+    LaunchedEffect(
+        description,
+        accountUuid,
+        amountCents,
+        kind,
+        expenseSource,
+        categoryManual,
+        onSuggestCategory,
+    ) {
+        if (onSuggestCategory == null || categoryManual) {
+            categorySuggestion = null
+            return@LaunchedEffect
+        }
+        val text = description.trim()
+        if (text.length < 3) {
+            categorySuggestion = null
+            if (categoryAuto) {
+                categoryUuid = categories.firstOrNull()?.uuid.orEmpty()
+                categoryAuto = false
+            }
+            return@LaunchedEffect
+        }
+        val request = suggestionRequest + 1
+        suggestionRequest = request
+        delay(450)
+        if (suggestionRequest != request) return@LaunchedEffect
+        val result = onSuggestCategory(
+            text,
+            accountUuid.takeIf { kind != "expense" || expenseSource == "account" },
+            amountCents,
+            kind,
+        )
+        if (suggestionRequest != request) return@LaunchedEffect
+        categorySuggestion = result
+        if (result?.autoSelect == true) {
+            categoryUuid = result.category.uuid
+            categoryAuto = true
+        } else if (categoryAuto) {
+            categoryUuid = categories.firstOrNull()?.uuid.orEmpty()
+            categoryAuto = false
+        }
     }
 
     val account = accounts.firstOrNull { it.uuid == accountUuid }
@@ -492,7 +556,12 @@ internal fun MovementWizardDialog(
                                         categories.forEach { item ->
                                             FilterChip(
                                                 selected = item.uuid == categoryUuid,
-                                                onClick = { categoryUuid = item.uuid },
+                                                onClick = {
+                                                    categoryUuid = item.uuid
+                                                    categoryManual = true
+                                                    categoryAuto = false
+                                                    categorySuggestion = null
+                                                },
                                                 label = { Text(item.name, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                                                 leadingIcon = {
                                                     CategoryIconBadge(
@@ -504,6 +573,20 @@ internal fun MovementWizardDialog(
                                                 },
                                             )
                                         }
+                                    }
+                                    categorySuggestion?.let { suggestion ->
+                                        Text(
+                                            text = stringResource(
+                                                if (suggestion.autoSelect) {
+                                                    R.string.wizard_category_auto
+                                                } else {
+                                                    R.string.wizard_category_suggested
+                                                },
+                                                suggestion.category.name,
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -809,6 +892,9 @@ internal fun MovementWizardDialog(
                         selectedUuid = categoryUuid,
                         onSelect = {
                             categoryUuid = it
+                            categoryManual = true
+                            categoryAuto = false
+                            categorySuggestion = null
                             showCategorySheet = false
                         },
                         onDismiss = { showCategorySheet = false },

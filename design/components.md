@@ -29,7 +29,7 @@ Legenda adozione: **condiviso** = usato da più schermate · **locale** = in una
 | `ToastProvider` / `useToast` | `Toast.tsx` | `notify(message, action?)`; max 3 visibili, 8 s, chiusura | azione, annulla, chiusura ×, `aria-live="polite"` | condiviso (7 pagine) |
 | `ConfirmModal` | `ConfirmModal.tsx` | `title`, `summary[]`, `confirmLabel`, `busy` | focus iniziale su Annulla, focus trap, `Esc`, busy | condiviso (8 usi in 5 pagine) |
 | `InlineMessage` | `InlineMessage.tsx` | `tone: success / warning / error` | notice successo/attenzione, errore di form | **parziale**: introdotto su Profilo (8 usi); il resto usa ancora markup ad hoc |
-| `TrendChart` | `Charts.tsx` | `points: SeriesPoint[]` | linea piena saldo, tratteggio patrimonio, legenda | Home web |
+| `TrendChart` | `Charts.tsx` | `points: SeriesPoint[]`; tooltip, crosshair, punto selezionato, legenda a pulsanti, tabella `visually-hidden`, tastiera (frecce/Home/End/Esc) | linea piena saldo, tratteggio patrimonio, serie attive/disattive, hover/focus/tap, `aria-pressed` | Home web |
 | `InOutBars` | `Charts.tsx` | `income`, `expense` (totali) | percentuali, barra segmentata `up`/`down`, totali a zero | Home web |
 | `CategoryBars` | `Charts.tsx` | `rows: CategoryTotal[]` con icona della categoria (0.8.4) | barre orizzontali, icone, etichette | Home web |
 | `TransactionIcon` | `TransactionIcon.tsx` | `transaction`, `size`; esporta `MovementKindIcon` | icona categoria (fallback icona del tipo) a sinistra della riga movimento; icona del tipo nelle righe compatte della Home | dashboard, Movimenti |
@@ -53,6 +53,23 @@ device/emulatore in questa sessione.
 | Avatar con foto | `data/AvatarRepository.kt`, top bar | foto da endpoint avatar con cache per `avatar_updated_at`, fallback iniziali; upload/rimozione in modalità server, solo iniziali in locale | compilato/testato, upload/rimozione non provati su device |
 | `DatabaseMigrations.kt` (Room 6→7) | `data/local/` | `local_transactions.time` default 12:00, `local_categories.icon` default `tag` | compilato/testato, migrazione non provata a runtime |
 
+## Avviso di aggiornamento Android (DC-124)
+
+| Componente | Percorso | Contenuto | Stato |
+| --- | --- | --- | --- |
+| `UpdateOverlay` | `apps/android/.../ui/update/UpdateOverlay.kt` | card modale in sovraimpressione sopra l'app: eyebrow «Nuova versione disponibile», titolo = versione, prima parte delle note in Markdown (titoli, grassetto/corsivo, codice, elenchi), azioni **Ignora** e **Scarica**; chiusura con back = Ignora | implementato; build, 46 test unitari e lint verdi (2026-11-19), prova su device non eseguita |
+| `UpdateViewModel` + `UpdateChecker` | `ui/update/`, `data/update/` | lettura anonima di GitHub Releases una volta per avvio, confronto semver, versione ignorata persistita; errori di rete silenziosi | implementato; nessuna dipendenza nuova |
+
+## Rifiniture 2026-12-01 (DC-125…127)
+
+| Componente | Percorso | Contenuto | Stato |
+| --- | --- | --- | --- |
+| `TrendChart` esplorabile | `apps/frontend/src/components/Charts.tsx` | tooltip con data/saldo/patrimonio, crosshair, punto attivo, legenda che mostra/nasconde le serie, tastiera, tabella per screen reader | web lint/build verdi; ispezione visiva non eseguita (browser non disponibile) |
+| `BalanceChart` esplorabile | `apps/android/.../ui/main/MainScreen.kt` | tap/drag orizzontale, guida e punto selezionato, riga con data/saldo/patrimonio, hint iniziale | Android compilato, 49 test unitari e `lintDebug` verdi; prova su device non eseguita |
+| Default conto spesa | `MovementsPage.tsx`, `MovementWizard.kt` | conto dell'ultima spesa da conto, fallback al primo attivo; scelta manuale prevalente | web lint/build; Android compilato/testato/lint; test backend |
+| Ordinamento per ultimo utilizzo | `AccountsPage`, `SavingsPage`, `AccountsMenu`, Android liste | `last_used_at` dal server/Room; attivi prima, mai usati in fondo | test backend; web lint/build; Android compilato/testato/lint |
+| Categoria automatica | `MovementsPage.tsx`, `MovementWizard.kt` | auto-selezione sopra soglia, indicatore «Categoria scelta automaticamente», scelta manuale bloccante, fallback rule-based/«Altro» | 453 test backend; web lint/build; Android compilato, 49 test e lint verdi |
+
 ## Primitive CSS (nessun componente React)
 
 Stanno in `apps/frontend/src/styles.css` e si usano con `className`; sono il livello più riusato.
@@ -60,11 +77,11 @@ Stanno in `apps/frontend/src/styles.css` e si usano con `className`; sono il liv
 | Primitive | Classi | Varianti / stati |
 | --- | --- | --- |
 | Bottoni | `button`, `.button`, `.secondary`, `.ghost`, `.danger`, `.small-button`, `.link-button`, `.icon-button` | default, hover, focus-visible, disabled, busy (testo «Salvataggio…») |
-| Campi | `input`, `select`, `label`, `.form-field`, `.field-row`, `.checkbox-row`, `.radio-group`, `.file-field`, `.search-clear` | focus/anello, errore, disabled |
+| Campi | `input`, `select`, `label`, `.stack`, `.form-grid`, `.checkbox-row`, `.radio-group`, `.file-field`, `.search-clear` | focus/anello, errore, disabled |
 | Card e contenitori | `.card`, `.card.narrow`, `.stack`, `.stack-page`, `.two-columns(.equal/.matched)`, `.grid` | densità/colonne responsive |
 | Badge e pillole | `.badge`, `.badge.pending`, `.badge.rejected/.disabled`, `.period-segmented`, `.dash-range`, `.theme-choice` | attivo, hover, stati semantici |
 | Modali | `.modal-backdrop`, `.modal`, `.modal-wide`, `.modal-close` | aperta, busy, focus trap |
-| Tabelle | `table`, `.table-wrap`, `.import-table`, `.position-table` | scroll orizzontale, righe |
+| Tabelle | `table`, `.table-wrap`, `.import-table` | scroll orizzontale, righe |
 | Feedback | `.toast`, `.toast-stack`, `.notice`, `.error`, `.error-text`, `.skeleton`, `.empty-state` | success/warning/errore/caricamento |
 
 Attenzione: `.notice`/`.error` **non** sono più definiti in `styles.css` ma in
