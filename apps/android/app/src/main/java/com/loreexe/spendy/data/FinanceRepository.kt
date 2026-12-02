@@ -62,6 +62,23 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Converte il conto del server nel modello di lettura comune. `last_used_at`
+ * arriva già ordinato dal backend; il client lo conserva così com'è e lo
+ * formatta in Europe/Rome solo in presentazione (DC-128).
+ */
+internal fun mapAccountDto(dto: com.loreexe.spendy.data.model.AccountDto): AccountData =
+    AccountData(
+        id = dto.id,
+        uuid = dto.uuid,
+        name = dto.name,
+        type = dto.type,
+        balanceCents = parseMoneyToCents(dto.balance),
+        archived = dto.archived,
+        color = dto.color,
+        lastUsedAt = dto.lastUsedAt,
+    )
+
 interface FinanceRepository {
     suspend fun dashboard(start: String? = null, end: String? = null): Result<DashboardData>
     suspend fun accounts(): Result<List<AccountData>>
@@ -78,8 +95,8 @@ interface FinanceRepository {
     suspend fun tags(): Result<List<TagData>>
     suspend fun series(start: String? = null, end: String? = null): Result<SeriesData>
     suspend fun search(query: String): Result<SearchResults>
-    suspend fun createAccount(name: String, type: String, initialBalanceCents: Long): Result<Unit>
-    suspend fun updateAccount(account: AccountData, name: String, type: String, archived: Boolean): Result<Unit>
+    suspend fun createAccount(name: String, type: String, color: String, initialBalanceCents: Long): Result<Unit>
+    suspend fun updateAccount(account: AccountData, name: String, type: String, color: String, archived: Boolean): Result<Unit>
     suspend fun deleteAccount(account: AccountData): Result<Unit>
     suspend fun createTransaction(transaction: NewTransaction): Result<Unit>
     suspend fun updateTransaction(original: TransactionData, transaction: NewTransaction): Result<Unit>
@@ -147,14 +164,19 @@ class SwitchingFinanceRepository(
     override suspend fun tags() = delegate().tags()
     override suspend fun series(start: String?, end: String?) = delegate().series(start, end)
     override suspend fun search(query: String) = delegate().search(query)
-    override suspend fun createAccount(name: String, type: String, initialBalanceCents: Long) =
-        delegate().createAccount(name, type, initialBalanceCents)
+    override suspend fun createAccount(
+        name: String,
+        type: String,
+        color: String,
+        initialBalanceCents: Long,
+    ) = delegate().createAccount(name, type, color, initialBalanceCents)
     override suspend fun updateAccount(
         account: AccountData,
         name: String,
         type: String,
+        color: String,
         archived: Boolean,
-    ) = delegate().updateAccount(account, name, type, archived)
+    ) = delegate().updateAccount(account, name, type, color, archived)
     override suspend fun deleteAccount(account: AccountData) = delegate().deleteAccount(account)
     override suspend fun createTransaction(transaction: NewTransaction) =
         delegate().createTransaction(transaction)
@@ -231,14 +253,7 @@ class RemoteFinanceRepository(
         api().accounts().accounts.associate { it.id to it.uuid }
 
     private fun mapAccount(dto: com.loreexe.spendy.data.model.AccountDto): AccountData =
-        AccountData(
-            id = dto.id,
-            uuid = dto.uuid,
-            name = dto.name,
-            type = dto.type,
-            balanceCents = parseMoneyToCents(dto.balance),
-            archived = dto.archived,
-        )
+        mapAccountDto(dto)
 
     private fun mapTransaction(
         dto: com.loreexe.spendy.data.model.TransactionDto,
@@ -446,6 +461,7 @@ class RemoteFinanceRepository(
     override suspend fun createAccount(
         name: String,
         type: String,
+        color: String,
         initialBalanceCents: Long,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -453,6 +469,7 @@ class RemoteFinanceRepository(
                 AccountCreateRequest(
                     name = name,
                     type = type,
+                    color = color,
                     initialBalance = String.format(Locale.US, "%.2f", initialBalanceCents / 100.0),
                 ),
             )
@@ -497,6 +514,7 @@ class RemoteFinanceRepository(
         account: AccountData,
         name: String,
         type: String,
+        color: String,
         archived: Boolean,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -505,6 +523,7 @@ class RemoteFinanceRepository(
                 com.loreexe.spendy.data.model.AccountUpdateRequest(
                     name = name,
                     type = type,
+                    color = color,
                     archived = archived,
                 ),
             )
@@ -1150,6 +1169,8 @@ class LocalFinanceRepository(
                         type = it.type,
                         balanceCents = balances[it.uuid] ?: it.initialBalanceCents,
                         archived = it.archived,
+                        color = it.color,
+                        lastUsedAt = lastUsed[it.uuid],
                     )
                 }
         }
@@ -1344,6 +1365,7 @@ class LocalFinanceRepository(
     override suspend fun createAccount(
         name: String,
         type: String,
+        color: String,
         initialBalanceCents: Long,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1353,6 +1375,7 @@ class LocalFinanceRepository(
                     name = name.trim(),
                     type = type,
                     initialBalanceCents = initialBalanceCents,
+                    color = color,
                 ),
             )
         }
@@ -1362,6 +1385,7 @@ class LocalFinanceRepository(
         account: AccountData,
         name: String,
         type: String,
+        color: String,
         archived: Boolean,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1373,6 +1397,7 @@ class LocalFinanceRepository(
                     type = type,
                     initialBalanceCents = existing?.initialBalanceCents ?: 0L,
                     archived = archived,
+                    color = color,
                 ),
             )
         }
@@ -2428,6 +2453,7 @@ class LocalFinanceRepository(
                     uuid = it.uuid,
                     name = it.name,
                     type = it.type,
+                    color = it.color,
                     initialBalanceCents = it.initialBalanceCents,
                     archived = it.archived,
                 )
@@ -2606,6 +2632,7 @@ class LocalFinanceRepository(
                             name = accountName,
                             type = "cash",
                             initialBalanceCents = 0,
+                            color = "clay",
                         )
                         dao.saveAccount(saved)
                         accounts[accountName.lowercase()] = saved
@@ -2728,6 +2755,7 @@ class LocalFinanceRepository(
                             type = it.type,
                             initialBalanceCents = it.initialBalanceCents,
                             archived = it.archived,
+                            color = it.color,
                         ),
                     )
                 }

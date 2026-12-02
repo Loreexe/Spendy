@@ -322,7 +322,7 @@ p {
     var(--bg1) 60%
   );
   background-size: 200% 100%;
-  animation: skeleton-shimmer var(--motion-base) linear infinite;
+  animation: skeleton-shimmer var(--motion-skeleton) linear infinite;
   min-height: 1rem;
 }
 
@@ -3632,6 +3632,21 @@ button.danger:hover {
   flex-direction: column;
   gap: 0.6rem;
   min-width: 0;
+}
+
+.sk-search {
+  display: block;
+  width: min(100%, 22rem);
+  height: 2.75rem;
+  border-radius: var(--radius-pill);
+}
+
+.sk-auth-logo {
+  display: block;
+  width: 7.5rem;
+  height: 2.4rem;
+  margin-bottom: 1rem;
+  border-radius: 0.5rem;
 }
 
 @media (max-width: 900px) {

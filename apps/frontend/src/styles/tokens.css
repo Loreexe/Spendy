@@ -74,6 +74,43 @@
   --warn-line: rgba(138, 90, 18, 0.2);
   --motion-fast: 150ms;
   --motion-base: 200ms;
+  --motion-skeleton: 1600ms;
+  /* Materiali decorativi della pagina Conti «Mazzo vivo» (DC-128).
+     Non sono colori semantici: rappresentano gli oggetti (portafoglio,
+     carte, chip) e restano identici nei due temi. */
+  --mat-green-1: #0a2a20;
+  --mat-green-2: #116b50;
+  --mat-green-3: #1db48b;
+  --mat-blue-1: #0b1721;
+  --mat-blue-2: #1e3d55;
+  --mat-blue-3: #5eb1ef;
+  --mat-clay-1: #28130e;
+  --mat-clay-2: #5a2b1d;
+  --mat-clay-3: #d08555;
+  --mat-plum-1: #241020;
+  --mat-plum-2: #4d2344;
+  --mat-plum-3: #c77bab;
+  --wallet-cognac-1: #4a2e1b;
+  --wallet-cognac-2: #2b190f;
+  --wallet-cognac-3: #160b06;
+  --wallet-forest-1: #1f3e2e;
+  --wallet-forest-2: #10261a;
+  --wallet-forest-3: #08140d;
+  --chip-1: #f3db9d;
+  --chip-2: #bd9147;
+  --chip-3: #7b571f;
+  --aura-clay: #c58a4a;
+  --aura-green: #1db48b;
+  --aura-blue: #5eb1ef;
+  --aura-plum: #c77bab;
+  /* Inchiostro fisso degli oggetti: testo chiaro su materiali scuri. */
+  --object-ink: #f7fbf8;
+  --object-ink-warm: #f8ecdc;
+  /* Coreografia del mazzo: eccezione approvata in DC-128;
+     i controlli restano 150/200 ms. */
+  --motion-scene: 560ms;
+  --motion-detail: 320ms;
+  --motion-aura: 520ms;
 }
 
 [data-theme="light"] {
@@ -109,6 +146,7 @@
   --warn-line: rgba(138, 90, 18, 0.2);
   --motion-fast: 150ms;
   --motion-base: 200ms;
+  --motion-skeleton: 1600ms;
 }
 
 /* Cifre tabulari per gli importi (Inter supporta tnum). */

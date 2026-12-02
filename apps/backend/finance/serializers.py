@@ -24,6 +24,8 @@ from .models import (
     Automation,
     Tag,
     Transaction,
+    allowed_account_colors,
+    default_account_color,
     match_category,
     resolve_tags,
 )
@@ -71,6 +73,7 @@ class AccountSerializer(serializers.ModelSerializer):
             "name",
             "type",
             "type_label",
+            "color",
             "initial_balance",
             "currency",
             "archived",
@@ -93,10 +96,35 @@ class AccountSerializer(serializers.ModelSerializer):
         return serializers.DateTimeField().to_representation(value)
 
 
-class AccountCreateSerializer(serializers.ModelSerializer):
+class AccountColorMixin:
+    """Valida il colore decorativo in base al tipo di conto (DC-128)."""
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        account_type = attrs.get(
+            "type", getattr(getattr(self, "instance", None), "type", Account.Type.OTHER)
+        )
+        allowed = allowed_account_colors(account_type)
+        if "color" not in attrs:
+            if getattr(self, "instance", None) is None:
+                attrs["color"] = default_account_color(account_type)
+            elif "type" in attrs and self.instance.color not in allowed:
+                attrs["color"] = default_account_color(account_type)
+            return attrs
+        color = attrs["color"]
+        if not color:
+            attrs["color"] = default_account_color(account_type)
+        elif color not in allowed:
+            raise serializers.ValidationError(
+                {"color": "Colore non valido per questo tipo di conto."}
+            )
+        return attrs
+
+
+class AccountCreateSerializer(AccountColorMixin, serializers.ModelSerializer):
     class Meta:
         model = Account
-        fields = ("name", "type", "initial_balance")
+        fields = ("name", "type", "color", "initial_balance")
 
     def validate_initial_balance(self, value: Decimal) -> Decimal:
         if value < ZERO:
@@ -127,10 +155,10 @@ class AccountCreateSerializer(serializers.ModelSerializer):
         return account
 
 
-class AccountUpdateSerializer(serializers.ModelSerializer):
+class AccountUpdateSerializer(AccountColorMixin, serializers.ModelSerializer):
     class Meta:
         model = Account
-        fields = ("name", "type", "archived")
+        fields = ("name", "type", "color", "archived")
 
 
 class SavingsAccountSerializer(serializers.ModelSerializer):

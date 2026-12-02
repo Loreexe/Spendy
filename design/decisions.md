@@ -11,6 +11,7 @@ non usare per nuovo codice (serve approvazione per dichiararlo tale).
 
 | Decisione | Contenuto | Impatto sul design system |
 | --- | --- | --- |
+| DC-128 | pagina Conti «Mazzo vivo»: showroom desktop, mazzo web mobile e Android, materiali decorativi, inchiostro oggetti, eccezione motion 520–560 ms, modale/dialog/foglio; **approvata, implementata e pubblicata nella 0.11.0 il 2026-12-02; web e Android verificati, prova device eseguita e approvata** | `DESIGN.md` §03/06/07/08/10/12, token `--mat-*`/`--wallet-*`/`--chip-*`/`--aura-*`/`--object-ink*` e motion in `tokens.css`/`Color.kt`/`Motion.kt`; componenti web e Android implementati; APK pubblicata |
 | DC-084 | identità visiva e logo Spendy (flat/mono, tre lockup, pacchetto asset) | logo, favicon/PWA/OG; `DESIGN.md` §01 |
 | DC-085 | design system, tema scuro di default, AA, forma 18–20 px, CSS puro + token, topbar desktop/bottom bar mobile, feedback, motion 150–200 ms, Lucide, line-art, empty state con azione (line-art **superata da DC-120** per gli stati vuoti) | fondamenta del sistema; `DESIGN.md` §02–11 |
 | DC-090 | Inter self-hosted, palette AA, `tokens.css` come unico file di token | fonte autorevole dei token |
@@ -31,6 +32,71 @@ non usare per nuovo codice (serve approvazione per dichiararlo tale).
 | DC-120 | Stati vuoti: sostituite le illustrazioni line art disegnate a mano con **un glifo Lucide per stato vuoto** (stesso soggetto dell'icona di navigazione: `wallet`, `receipt-text`, `piggy-bank`, `trending-up`, `clock`, `trash`), 96 px, tratto 1,5, accento con opacità 0,85; parità web ↔ Android | **implementato** (2026-11-12): web verificato con lint/build, controlli e ispezione visiva nei due temi; Android compilato e testato (`assembleDebug`, 31 test unitari, `lintDebug` 0 errori), resa non provata su device; `DESIGN.md` §05/§10, catalogo, matrice |
 | DC-103/104 | API v1 per il client nativo; archivio locale standalone e migrazione | differenza web/Android sulla modalità dati |
 | DC-105/106 | distribuzione APK, verifiche e fasi della Fase Q | stato «Android implementato con limiti» |
+
+## Pagina Conti «Mazzo vivo» (DC-128, approvata il 2026-12-02)
+
+- **Stato:** design **approvato dall'utente** con la preview del 2026-12-02 («Così è tutto
+  perfetto», quattro risposte). Al 2026-12-02 la UI è **implementata nel workspace**; il **web è
+  verificato** con lint/build, controlli design, ispezione 1440/390 px nei due temi, showroom
+  compatto 761–900 px, interazioni, tastiera/focus trap e reduced motion; **revisione 1 inclusa**
+  (sfondo continuo, barra per conto senza legenda, ventaglio ordinato). **Android** è
+  compilato e testato (`assembleDebug`, test unitari, `lintDebug` verdi); l'APK è
+  firmata con la chiave di release e **pubblicata**; la **prova visiva sul device è stata
+  eseguita e approvata dall'utente**. La versione di prodotto **0.11.0** è **rilasciata** il
+  2026-12-02 (stessa chiave release, `versionCode 18`, tag `v0.11.0`, push, GitHub release e
+  aggiornamento LXC).
+- **Layout:** showroom a tre colonne sul web desktop con **sfondo continuo** (niente pannello),
+  showroom compatto 761–900 px (rail e scena affiancati, dettaglio sotto la scena), mazzo verticale
+  su web mobile (≤760 px) e Android. Nessun nuovo breakpoint: si usano 760 e 900.
+- **Ventaglio e distribuzione (revisione 1, 2026-12-02):** sul web il ventaglio è **ordinato**
+  attorno al selezionato — conti precedenti a sinistra, successivi a destra, selezionato al centro
+  e sollevato; mostra tutti gli attivi. La barra sotto il totale ha **una sezione per conto**
+  (materiale del conto, proporzionale al saldo), **senza legenda**, su web e Android.
+- **Interazione:** la carta in cima è presa, sollevata, portata di lato e messa sotto; le carte
+  sotto salgono; nessun attraversamento. Sul desktop click su carta o rail; il ventaglio si
+  riordina con i precedenti a sinistra e i successivi a destra, selezionato al centro. Il foglio
+  **Tutti i conti** resta la via accessibile.
+- **Revisione 2 (collaudo Android, 2026-12-02):** gesto **bidirezionale** (si torna alla carta
+  precedente), **tipo e nome del conto** stampati sull'oggetto, **logo Spendy reale** al posto
+  della S stilizzata, barra Android a **6 dp** con traccia coerente. Web allineato per il nome.
+  Build/test/lint Android verdi (**65 test**); APK `versionCode 15`;
+  prova visiva sul device eseguita e approvata; release pubblicata con `versionCode 18`.
+- **Revisione 3 (2026-12-02):** **colore selezionabile** in creazione/modifica
+  (Cognac/Foresta per contanti; Verde/Blu/Prugna per carte e conti), salvato in `Account.color` e
+  sincronizzato web/Android; migrazione backend `0015`, Room 7→8, colore nell'archivio locale.
+  Web: **rotella/trackpad** sullo showroom con passi multipli e throttle breve; **skeleton**
+  coerenti su desktop, compatto e mobile (anche Android). Build/test/lint Android verdi
+  (**66 test**, 0 errori lint, 16 warning baseline); APK `versionCode 18` firmata e pubblicata.
+  Prova device eseguita e approvata.
+- **Materiali:** `--mat-*` (carte), `--wallet-*` (portafogli), `--chip-*` (chip), `--aura-*`
+  (aloni), `--object-ink`/`--object-ink-warm` (inchiostro fisso) sono **decorativi, non semantici**,
+  identici nei due temi e limitati alla pagina Conti. Gli aloni sono tinte autonome
+  (`--aura-clay` non coincide con `--mat-clay-3`). Il testo informativo piccolo usa l'inchiostro
+  dedicato a **0,90** (minimo 5,38:1 su `--mat-green-2`); il brand/watermark a **0,55** è
+  decorativo e non soggetto ad AA. Le basi dei materiali sono AA; gli accenti `--mat-*-3`,
+  `--chip-*`, `--aura-*` non sono fondi di testo. **Foresta è un token riservato**: il contante
+  singolo usa cognac su entrambi i client.
+- **Eccezione di movimento:** `--motion-scene` 560 ms, `--motion-detail` 320 ms,
+  `--motion-aura` 520 ms per mazzo, dettaglio e alone. Controlli, fogli, hover e pulsanti restano
+  150–200 ms; su Android i `ModalBottomSheet` usano l'animazione Material 3 di sistema (differenza
+  di piattaforma, non una nuova variante). Con reduced motion la coreografia salta allo stato
+  finale.
+- **Form e archiviati:** modale web per creazione/modifica, dialog Android, archiviati in modale
+  web e sezione del foglio Android. Restano le regole di eliminazione/archiviazione e i controlli
+  di saldo esistenti.
+- **Accessibilità:** carta e rail da tastiera, focus visibile, focus trap nelle modali/fogli,
+  `Esc`/back e ritorno del focus, etichette delle carte, foglio Tutti i conti come alternativa,
+  TalkBack e scala font da provare sul device.
+- **Perimetro:** l'eccezione materiali/inchiostro/motion vale solo per la pagina Conti e non
+  diventa standard; niente dipendenze, nuovi breakpoint, colori o durate fuori dai token. La
+  query per viewport bassi è geometria, non un breakpoint.
+
+## Eccezioni geometriche registrate
+
+- **Conti — viewport bassi (2026-12-02, DC-128):** la query
+  `@media (max-width: 760px) and (max-height: 740px)` riduce spaziature e altezze del mazzo sui
+  telefoni bassi. È un adattamento di **geometria** dentro il breakpoint mobile, **non** un nuovo
+  breakpoint di layout; la regola 760/900 resta invariata. Non è una nuova variante visiva.
 
 ## Convenzioni osservate (esistenti, non approvate)
 
@@ -68,6 +134,15 @@ non usare per nuovo codice (serve approvazione per dichiararlo tale).
 | 6 | spaziature non tokenizzate | valori `rem` letterali nel CSS | nessun controllo automatico sul ritmo 4/8/12/16/24/32 |
 | 7 | Home: importi dei movimenti firmati e colorati per direzione (spese «−»/`down`, entrate «+»/`up`, trasferimenti neutri), come sul client Android | `DashboardPage.tsx` (`compactAmount`), confronto con `RecentMovementsCard` Android | convenzione unica web↔Android per la direzione degli importi |
 | 8 | Home: la card Conti mostra il saldo del periodo e tra parentesi il saldo attuale con i salvadanai, con una nota esplicita | `DashboardPage.tsx`, nota `.dash-note` | evita di confondere i due importi; `/accounts` mantiene la parentesi con il saldo attuale (allineamento in P-11) |
+| 9 | Conti «Mazzo vivo»: riflessi e velature usano `--qr-surface`/`--overlay` sul web e `Color.White`/`Color.Black` con alpha in Compose | `accounts.css`, `AccountVisuals.kt` | decorazione non semantica; il controllo non rileva i colori Kotlin. Se serve parità formale, aggiungere token decorativi dedicati in U3, senza cambiarne il significato |
+
+## Chiusure QA (2026-12-02)
+
+- **Etichette degli oggetti (DC-128) — chiuso:** il testo informativo piccolo (tipo conto: CARTA,
+  CONTO CORRENTE, CONTANTI) usa `--object-ink`/`--object-ink-warm` a **alpha 0,90**. Il contrasto
+  effettivo minimo è **5,38:1** (`--object-ink` su `--mat-green-2`) e **8,52:1** per il caldo sul
+  portafoglio: resta AA. Il **brand/watermark SPENDY** a **0,55** è decorativo e **non è soggetto
+  ad AA**. `check_contrast.py` verifica il 90%; il residuo “etichette attenuate” non è più aperto.
 
 ## Proposte (in attesa di approvazione)
 
@@ -110,8 +185,10 @@ Nessun elemento è stato approvato come deprecato. Candidati da valutare (richie
 
 ## Nota sul versionamento
 
-`DESIGN.md` **0.9.6** (2026-11-19), release di prodotto 0.9.4, descrive: l'**avviso di aggiornamento Android** in sovraimpressione (DC-124), oltre al flusso guidato dei movimenti su web e Android
-(importo, conto/salvadanaio, categorie, data/ora, tag, riepilogo), i componenti app-style e le rifiniture Home/skeleton.
-Web verificato in browser; Android compilato, testato e provato sul telefono per il wizard. Le modifiche del
-livello operativo (catalogo, regole, controlli, consolidamenti di token senza cambio visivo) **non**
+`DESIGN.md` **0.10.0** (2026-12-02) è allineato alla release di prodotto **0.11.0** e descrive la
+pagina Conti «Mazzo vivo» **approvata, implementata e pubblicata; web e Android verificati**
+(DC-128), oltre a grafico esplorabile, ultimo utilizzo, categoria automatica (DC-125…127) e avviso
+di aggiornamento Android (DC-124).
+La release di prodotto **0.11.0** è **rilasciata** il 2026-12-02. Le modifiche del livello
+operativo (catalogo, regole, controlli, consolidamenti di token senza cambio visivo) **non**
 cambiano la versione dell'identità; cambiano solo quando cambia un valore visivo approvato.

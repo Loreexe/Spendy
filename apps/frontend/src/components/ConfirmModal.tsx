@@ -9,6 +9,7 @@ export function ConfirmModal({
   confirmLabel = "Elimina",
   busyLabel,
   busy = false,
+  error,
   onConfirm,
   onCancel,
 }: {
@@ -17,6 +18,8 @@ export function ConfirmModal({
   confirmLabel?: string;
   busyLabel?: string;
   busy?: boolean;
+  /** Errore dell'operazione: la finestra resta aperta e lo mostra. */
+  error?: string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -95,6 +98,11 @@ export function ConfirmModal({
             </li>
           ))}
         </ul>
+        {error && (
+          <p className="error accounts-confirm-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="actions">
           <button
             type="button"

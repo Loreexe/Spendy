@@ -99,6 +99,33 @@ class SpendyApiTest {
     }
 
     @Test
+    fun accountParsesLastUsedAt() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody(
+                    """
+                    {
+                      "accounts": [
+                        {"id": 1, "uuid": "a", "name": "Contanti", "type": "cash", "color": "forest", "balance": "86.40", "last_used_at": "2026-12-02T08:12:00+01:00"},
+                        {"id": 2, "uuid": "b", "name": "Mai usato", "type": "card", "color": "plum", "balance": "0.00", "last_used_at": null}
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val accounts = api.accounts().accounts
+
+        assertEquals("2026-12-02T08:12:00+01:00", accounts[0].lastUsedAt)
+        assertEquals("forest", accounts[0].color)
+        assertEquals("plum", accounts[1].color)
+        assertEquals(null, accounts[1].lastUsedAt)
+        assertEquals("/api/v1/finance/accounts/", server.takeRequest().path)
+    }
+
+    @Test
     fun transactionParsesTimeAndCategoryIcon() = runBlocking {
         server.enqueue(
             MockResponse()

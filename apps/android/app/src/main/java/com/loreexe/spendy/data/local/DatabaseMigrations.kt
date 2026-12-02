@@ -30,6 +30,15 @@ object DatabaseMigrations {
         }
     }
 
+    /** Room 7 → 8: colore decorativo del conto (DC-128). */
+    val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE local_accounts ADD COLUMN color TEXT NOT NULL DEFAULT ''",
+            )
+        }
+    }
+
     /** Mappatura nome → icona delle categorie predefinite (DC-117). */
     private val DEFAULT_CATEGORY_ICONS = listOf(
         "Altro" to "tag",

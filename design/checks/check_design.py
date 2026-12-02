@@ -9,7 +9,11 @@ Verifica:
   3. i valori JS/HTML che devono restare allineati ai token (theme.ts, index.html, manifest);
   4. parità web <-> proiezione Android dei colori mappati (con divergenze note esplicite);
   5. parità dei raggi web <-> Compose;
-  6. niente raggi in px o durate in ms scritti a mano nelle dichiarazioni CSS.
+  6. niente raggi in px o durate in ms scritti a mano nelle dichiarazioni CSS;
+  7. token condivisi dei materiali decorativi, dell'inchiostro degli oggetti e del
+     motion «Mazzo vivo» (DC-128) presenti nel blocco `:root`, identici nei due temi
+     e proiettati in Compose;
+  8. durate della coreografia allineate a `Motion.kt`.
 
 Esce con codice 1 se una regola è violata. Le divergenze note sono quelle documentate in
 design/platform-matrix.md e design/decisions.md: vengono stampate ma non fanno fallire il
@@ -35,6 +39,61 @@ REQUIRED_TOKENS = [
     "shadow-soft", "overlay", "scroll-shadow", "accent-glow", "warn-line",
     "motion-fast", "motion-base",
 ]
+
+# Token decorativi e di coreografia della pagina Conti «Mazzo vivo» (DC-128).
+# Vivono nel blocco condiviso `:root, [data-theme="dark"]`, quindi valgono in
+# entrambi i temi e non vanno duplicati nel blocco chiaro.
+SHARED_TOKENS = [
+    "mat-green-1", "mat-green-2", "mat-green-3",
+    "mat-blue-1", "mat-blue-2", "mat-blue-3",
+    "mat-clay-1", "mat-clay-2", "mat-clay-3",
+    "mat-plum-1", "mat-plum-2", "mat-plum-3",
+    "wallet-cognac-1", "wallet-cognac-2", "wallet-cognac-3",
+    "wallet-forest-1", "wallet-forest-2", "wallet-forest-3",
+    "chip-1", "chip-2", "chip-3",
+    "aura-clay", "aura-green", "aura-blue", "aura-plum",
+    "object-ink", "object-ink-warm",
+    "motion-scene", "motion-detail", "motion-aura",
+]
+
+MATERIAL_PAIRS = {
+    "mat-green-1": "SpendyMatGreen1",
+    "mat-green-2": "SpendyMatGreen2",
+    "mat-green-3": "SpendyMatGreen3",
+    "mat-blue-1": "SpendyMatBlue1",
+    "mat-blue-2": "SpendyMatBlue2",
+    "mat-blue-3": "SpendyMatBlue3",
+    "mat-clay-1": "SpendyMatClay1",
+    "mat-clay-2": "SpendyMatClay2",
+    "mat-clay-3": "SpendyMatClay3",
+    "mat-plum-1": "SpendyMatPlum1",
+    "mat-plum-2": "SpendyMatPlum2",
+    "mat-plum-3": "SpendyMatPlum3",
+    "wallet-cognac-1": "SpendyWalletCognac1",
+    "wallet-cognac-2": "SpendyWalletCognac2",
+    "wallet-cognac-3": "SpendyWalletCognac3",
+    "wallet-forest-1": "SpendyWalletForest1",
+    "wallet-forest-2": "SpendyWalletForest2",
+    "wallet-forest-3": "SpendyWalletForest3",
+    "chip-1": "SpendyChip1",
+    "chip-2": "SpendyChip2",
+    "chip-3": "SpendyChip3",
+    "aura-clay": "SpendyAuraClay",
+    "aura-green": "SpendyAuraGreen",
+    "aura-blue": "SpendyAuraBlue",
+    "aura-plum": "SpendyAuraPlum",
+    "object-ink": "SpendyObjectInk",
+    "object-ink-warm": "SpendyObjectInkWarm",
+}
+
+# Gli aloni sono tinte autonome, non copie del terzo tono: --aura-clay è più
+# caldo di --mat-clay-3 e resta un token distinto per ruolo (DC-128).
+
+MOTION_PAIRS = {
+    "motion-scene": "SceneMs",
+    "motion-detail": "DetailMs",
+    "motion-aura": "AuraMs",
+}
 
 COLOR_PAIRS = {
     "dark": {
@@ -99,6 +158,18 @@ def parse_tokens() -> dict[str, dict[str, str]]:
     return themes
 
 
+def parse_root_tokens() -> dict[str, str]:
+    """Token del blocco condiviso `:root, [data-theme="dark"]` (DC-128)."""
+    text = TOKENS.read_text()
+    match = re.search(r":root\s*,[^{]*\{(.*?)\}", text, re.S)
+    if not match:
+        return {}
+    return {
+        name: value.strip()
+        for name, value in re.findall(r"--([a-z0-9-]+):\s*([^;]+);", match.group(1))
+    }
+
+
 def normalize_hex(value: str) -> str:
     value = value.strip().lower()
     if len(value) == 4:  # #abc -> #aabbcc
@@ -121,6 +192,67 @@ def check_required(themes: dict[str, dict[str, str]]) -> list[str]:
         for name in REQUIRED_TOKENS:
             if name not in themes.get(theme, {}):
                 errors.append(f"token --{name} mancante nel tema {theme}")
+    return errors
+
+
+def check_shared_tokens(
+    root: dict[str, str], themes: dict[str, dict[str, str]]
+) -> list[str]:
+    errors = []
+    if not root:
+        return ["blocco condiviso :root non riconosciuto in tokens.css"]
+    for name in SHARED_TOKENS:
+        if name not in root:
+            errors.append(
+                f"token condiviso --{name} mancante nel blocco :root (DC-128)"
+            )
+        if name in themes.get("light", {}):
+            if themes["light"][name] != root[name]:
+                errors.append(
+                    f"token condiviso --{name} ridefinito nel tema chiaro con un valore diverso"
+                )
+    return errors
+
+
+def check_material_parity(root: dict[str, str], colors: dict[str, str]) -> list[str]:
+    errors = []
+    for token, constant in MATERIAL_PAIRS.items():
+        if token not in root:
+            continue  # già segnalato da check_shared_tokens
+        if constant not in colors:
+            errors.append(f"Android: costante {constant} mancante (DC-128)")
+            continue
+        expected = normalize_hex(root[token])
+        actual = colors[constant]
+        if expected != actual:
+            errors.append(
+                f"Android: {constant} = {actual} diverso da --{token} = {expected} (DC-128)"
+            )
+    return errors
+
+
+def check_motion_parity(root: dict[str, str]) -> list[str]:
+    errors = []
+    motion_file = ANDROID_THEME / "Motion.kt"
+    if not motion_file.exists():
+        return ["Android: Motion.kt mancante (DC-128)"]
+    text = motion_file.read_text()
+    values = {
+        name: int(value)
+        for name, value in re.findall(r"const\s+val\s+(\w+)\s*=\s*(\d+)", text)
+    }
+    for token, constant in MOTION_PAIRS.items():
+        if token not in root:
+            continue
+        if constant not in values:
+            errors.append(f"Android: SpendyMotion.{constant} mancante (DC-128)")
+            continue
+        expected = int(re.sub(r"ms$", "", root[token]))
+        if values[constant] != expected:
+            errors.append(
+                f"Android: SpendyMotion.{constant} = {values[constant]}ms "
+                f"diverso da --{token} = {expected}ms (DC-128)"
+            )
     return errors
 
 
@@ -279,11 +411,16 @@ def main() -> int:
         return 1
 
     themes = parse_tokens()
+    root = parse_root_tokens()
     values = color_tokens(themes)
+    android_colors = parse_android_colors()
     errors: list[str] = []
     known: list[str] = []
 
     errors += check_required(themes)
+    errors += check_shared_tokens(root, themes)
+    errors += check_material_parity(root, android_colors)
+    errors += check_motion_parity(root)
     errors += check_raw_css_colors()
     errors += check_raw_tsx_colors()
     errors += check_raw_css_geometry()
@@ -294,6 +431,7 @@ def main() -> int:
 
     print("Spendy — controlli design system")
     print(f"Token obbligatori: {len(REQUIRED_TOKENS)} x 2 temi")
+    print(f"Token condivisi DC-128: {len(SHARED_TOKENS)}")
     print(f"Divergenze note documentate: {len(known)}")
     for note in known:
         print(f"  [nota] {note}")

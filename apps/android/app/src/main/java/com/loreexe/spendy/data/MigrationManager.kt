@@ -50,6 +50,7 @@ class MigrationManager @Inject constructor(
             remote.createAccount(
                 account.name,
                 account.type,
+                account.color,
                 initialBalances[account.uuid] ?: 0L,
             ).getOrThrow()
         }
@@ -211,7 +212,7 @@ class MigrationManager @Inject constructor(
         val localAccountUuidByName = mutableMapOf<String, String>()
         serverAccounts.forEach { account ->
             val initial = account.balanceCents - (deltas[account.uuid] ?: 0L)
-            local.createAccount(account.name, account.type, initial).getOrThrow()
+            local.createAccount(account.name, account.type, account.color, initial).getOrThrow()
             val created = local.accounts().getOrThrow().firstOrNull { it.name == account.name }
                 ?: error("Conto ${account.name} non creato.")
             localAccountUuidByName[account.name.lowercase()] = created.uuid

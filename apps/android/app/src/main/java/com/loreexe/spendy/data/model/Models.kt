@@ -82,9 +82,11 @@ data class AccountDto(
     val uuid: String,
     val name: String,
     val type: String,
+    val color: String = "",
     val balance: String,
     val currency: String = "EUR",
     val archived: Boolean = false,
+    @SerialName("last_used_at") val lastUsedAt: String? = null,
 )
 
 @Serializable
@@ -164,6 +166,7 @@ data class TagDto(
 data class AccountUpdateRequest(
     val name: String? = null,
     val type: String? = null,
+    val color: String? = null,
     val archived: Boolean? = null,
 )
 
@@ -171,6 +174,7 @@ data class AccountUpdateRequest(
 data class AccountCreateRequest(
     val name: String,
     val type: String = "other",
+    val color: String = "",
     @SerialName("initial_balance") val initialBalance: String = "0.00",
 )
 
@@ -255,6 +259,10 @@ data class AccountData(
     val type: String,
     val balanceCents: Long,
     val archived: Boolean,
+    /** Colore decorativo scelto (DC-128); vuoto = fallback per tipo/ordine. */
+    val color: String = "",
+    /** Ultimo movimento non tecnico in ISO 8601; assente se il conto non è mai stato usato. */
+    val lastUsedAt: String? = null,
 )
 
 data class TransactionData(

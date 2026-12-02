@@ -23,7 +23,8 @@ Fonte normativa: `DESIGN.md` §06. Qui le regole operative verificate sul codice
 
 ## Breakpoint effettivi
 
-Nel CSS esistono **due** breakpoint, non una scala arbitraria:
+Nel CSS esistono **due breakpoint di larghezza**, non una scala arbitraria; la query su altezza
+≤740 px dei Conti è geometria, non un terzo breakpoint (vedi sotto):
 
 | Breakpoint | Uso |
 | --- | --- |
@@ -42,7 +43,8 @@ Regole:
 ## Pattern di pagina (approvati)
 
 - **Pagina** per flussi lunghi e liste principali; **modale** per conferme e dettagli brevi;
-  **CRUD inline** nella pagina per conti, salvadanai, automazioni, movimenti.
+  **CRUD inline** nella pagina per salvadanai, automazioni e movimenti. **Conti** fa eccezione
+  (DC-128): showroom desktop, mazzo mobile, modale web e dialog Android, non form inline.
 - **Wizard movimento (2026-11-13, approvato via preview e implementato web):** la pagina Movimenti apre un
   `+ Nuovo movimento` / modifica in una **modale a 3 passi** (Importo → Dettagli → Conferma) con
   **riepilogo laterale sempre visibile** su desktop; a ≤760 px la modale occupa la larghezza utile,
@@ -97,10 +99,78 @@ topbar. Su Android il portafoglio apre direttamente la **pagina Conti**.
   archiviati e mai usati in fondo, nome come spareggio; lo stesso ordine in pagine, Home e
   selettori. Il form spesa usa il conto dell'ultima spesa da conto, non il primo alfabetico.
 
+## Pagina Conti — «Mazzo vivo» (DC-128, approvata e implementata il 2026-12-02; web e Android verificati e pubblicati nella 0.11.0)
+
+Sostituisce la lista con form inline. Solo i conti **attivi** stanno nel mazzo e nel totale; gli
+archiviati sono separati con conteggio. Il breakpoint mobile resta **760 px** e il breakpoint
+intermedio **900 px**: non se ne introducono altri.
+
+### Web desktop (>900 px)
+
+- **Showroom a tre colonne** dentro `.app-main` (max 1080 px): **rail** a sinistra, **scena** al
+  centro, **dettaglio** a destra. Lo showroom usa lo **sfondo continuo** della pagina: niente
+  pannello con gradiente, pattern o bordo proprio.
+- Rail: eyebrow «Patrimonio», titolo «Conti», totale dei soli attivi, **barra di distribuzione con
+  una sezione per ogni conto attivo** (materiale del conto, proporzionale al saldo, **senza
+  legenda**), righe dei conti (materiale, nome, saldo), **Nuovo conto**, **Archiviati (n)**.
+- Scena: carta attiva davanti e **ventaglio ordinato di tutti i conti attivi**: i conti precedenti
+  al selezionato stanno a sinistra, i successivi a destra; il selezionato resta al centro, si
+  solleva ed è davanti. Alone del materiale e ombra di appoggio. Il ventaglio non deve nascondere
+  rail né dettaglio (restano sopra).
+- Dettaglio: tipo, nome, saldo, ultimo utilizzo relativo, stato, azioni Modifica/Archivia/Elimina,
+  conteggi attivi/archiviati.
+- Click su una carta visibile o su una riga del rail seleziona: il ventaglio si riordina attorno
+  al selezionato (precedenti a sinistra, successivi a destra), rail e dettaglio si aggiornano. La
+  **rotella/trackpad** sulla scena seleziona il conto precedente/successivo, anche più di uno con
+  un gesto veloce (passi in base al delta, throttle breve): non aspetta la fine della transizione.
+  La tastiera segue gli stessi elementi; il focus resta visibile.
+
+### Web 761–900 px
+
+- Stesso showroom in versione compatta: rail e scena restano affiancati; il dettaglio passa
+  **sotto la scena** (larghezza massima 420 px, centrato) con la stessa gerarchia. È
+  l'adattamento del breakpoint 900 già esistente, non un nuovo layout.
+- Il ventaglio resta dentro la colonna della scena: gli scostamenti laterali sono ridotti per non
+  finire sopra il rail o oltre il bordo. Le azioni restano raggiungibili senza scroll orizzontale.
+
+### Web mobile (≤760 px) e Android
+
+- **Mazzo verticale** con snap a una carta; la carta in cima è il conto attivo. Sopra restano
+  totale, **barra per conto senza legenda** e **Tutti i conti**; sotto la carta attiva nome, saldo,
+  ultimo utilizzo, azioni e puntini. Il FAB «Nuovo conto» è su Android; sul web mobile l'azione
+  sta nella testata o nel foglio, senza coprire la carta.
+- La carta viene **presa, sollevata, portata di lato e messa sotto**; le carte sotto salgono di un
+  livello; nessuna carta attraversa le altre. Il dettaglio cambia quando la carta è uscita dal
+  profilo ed è passata sotto.
+- Il foglio **Tutti i conti** è sempre disponibile e resta la via accessibile al cambio carta:
+  righe con materiale, nome, tipo, ultimo utilizzo, saldo e overflow; footer **Archiviati**.
+- Bottom bar e safe area: il contenuto riserva lo spazio della barra; il mazzo non nasconde il
+  foglio né i pulsanti. A 390 px nessuno scroll orizzontale.
+
+### Regole comuni
+
+- **Form**: modale web per creazione/modifica; dialog Android; archiviati in modale web e sezione
+  del foglio su Android. Focus trap, `Esc`/back, ritorno del focus; conferme distruttive esistenti.
+- **Dati**: totale dei soli attivi; `last_used_at` con `Oggi`/`Ieri`/data + ora, «Mai» se assente;
+  archiviati fuori dal totale e dal mazzo.
+- **Stati**: skeleton della forma della pagina, empty state con CTA, errore inline con «Riprova»,
+  busy/errore nelle modali. Niente didascalie.
+- **Movimento**: `--motion-scene`, `--motion-detail`, `--motion-aura`; controlli 150–200 ms;
+  reduced motion salta allo stato finale.
+- **Molti conti**: il ventaglio mostra **tutti** i conti attivi, ordinati; il rail e il foglio
+  Tutti i conti restano completi. Il mazzo non introduce un limite ai conti attivi.
+- **Skeleton Conti:** riproducono la forma reale: showroom a tre colonne con quattro carte nel
+  ventaglio e dettaglio a destra; showroom compatto con dettaglio sotto; mazzo mobile con summary,
+  barra segmentata, stack di carte, info/azioni e FAB.
+- **Eccezione geometrica (viewport bassi)**: a ≤760 px di larghezza e ≤740 px di altezza
+  `accounts.css` riduce spaziature e altezze del mazzo. È un adattamento di **geometria**, non un
+  nuovo breakpoint di layout: la regola 760/900 resta invariata.
+
 ## Adattamenti Android (intenzionali)
 
 - Bottom bar a 5 voci (Dashboard, Movimenti, Salvadanai, Investimenti, Altro); «Altro» apre il resto. Barra «Minimal» (DC-109): ancorata, 60 dp + inset, nessuna linea/indicatore, superficie piena con sfumatura di 16 dp in alto (niente blur); contenuti scrollabili riservano 72 dp e i FAB sono sollevati. **0.8.4 (DC-114):** voci **Home, Movimenti, Salvadanai, Investimenti, Automazioni**; «Altro» rimosso e Conti dal portafoglio.
 - FAB globale per aggiunta rapida; **top bar con avatar a destra e menu** (testata foto/nome/cognome/email; Profilo, Impostazioni, Import/Export, Cestino, Ricerca, Esci); swipe tra le tab; menu ⋮ per azioni.
+- **Conti (DC-128, implementata e pubblicata nella 0.11.0):** il portafoglio in Home apre il **mazzo**; foglio **Tutti i conti** con Archiviati, foglio azioni Modifica/Archivia/Elimina, dialog del conto e FAB. La carta è disegnata su Canvas; il mazzo non attraversa le altre carte e rispetta reduced motion. Build/test/lint Android verdi; prova visiva sul device eseguita e approvata.
 - Layout adattivo per smartphone/tablet/foldable e orizzontale; Material 3 è il contenitore.
 - Dettagli e limiti in `platform-matrix.md`; non replicare pattern desktop sul telefono.
 

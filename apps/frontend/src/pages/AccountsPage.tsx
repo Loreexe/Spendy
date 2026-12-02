@@ -1,323 +1,466 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
-  type FormEvent,
 } from "react";
-import { api, type Account, type AccountType } from "../api";
+import { Archive } from "lucide-react";
+import { api, type Account } from "../api";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
-import { AccountsSkeleton } from "../components/PageSkeletons";
+import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
-import { amountClass, money } from "../format";
+import { AccountFormModal, type AccountFormValues } from "../components/accounts/AccountFormModal";
+import { AccountActionsSheet, AccountListSheet } from "../components/accounts/AccountsSheets";
+import { AccountsDeck, type AccountsDeckHandle } from "../components/accounts/AccountsDeck";
+import { AccountsMazzoSkeleton } from "../components/accounts/AccountsMazzoSkeleton";
+import { AccountsShowroom } from "../components/accounts/AccountsShowroom";
+import { ArchivedAccountsModal } from "../components/accounts/ArchivedAccountsModal";
+import { activeTotal } from "../components/accounts/materials";
+import { money } from "../format";
 
-const TYPES: { value: AccountType; label: string }[] = [
-  { value: "cash", label: "Contanti" },
-  { value: "checking", label: "Conto corrente" },
-  { value: "card", label: "Carta" },
-  { value: "other", label: "Altro" },
-];
+type FormState = { mode: "create" } | { mode: "edit"; account: Account };
+type DeleteOrigin = "page" | "archived" | "actions";
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () => window.matchMedia(query).matches,
+  );
+
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+
+  return matches;
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 export function AccountsPage() {
   const { notify } = useToast();
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [name, setName] = useState("");
-  const [type, setType] = useState<AccountType>("cash");
-  const [initialBalance, setInitialBalance] = useState("0.00");
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<Account | null>(null);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editingName, setEditingName] = useState("");
-  const [editingType, setEditingType] = useState<AccountType>("cash");
-  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const isMobile = useMediaQuery("(max-width: 760px)");
+  const deckRef = useRef<AccountsDeckHandle | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await api.accounts();
-      setAccounts(data.accounts);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Caricamento non riuscito.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [form, setForm] = useState<FormState | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [listOpen, setListOpen] = useState(false);
+  const [actionsAccount, setActionsAccount] = useState<Account | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    account: Account;
+    origin: DeleteOrigin;
+  } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (options?: { silent?: boolean; preferredId?: number }) => {
+      if (!options?.silent) setLoading(true);
+      try {
+        const data = await api.accounts();
+        setAccounts(data.accounts);
+        const active = data.accounts.filter((account) => !account.archived);
+        setSelectedId((previous) => {
+          if (
+            options?.preferredId &&
+            active.some((account) => account.id === options.preferredId)
+          ) {
+            return options.preferredId;
+          }
+          if (previous && active.some((account) => account.id === previous)) {
+            return previous;
+          }
+          return active[0]?.id ?? null;
+        });
+        setError(null);
+        return data.accounts;
+      } catch (err) {
+        const message = messageOf(err, "Caricamento non riuscito.");
+        if (options?.silent) {
+          setActionError(message);
+        } else {
+          setError(message);
+        }
+        return null;
+      } finally {
+        if (!options?.silent) setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function handleCreate(event: FormEvent) {
-    event.preventDefault();
+  const activeAccounts = useMemo(
+    () => accounts.filter((account) => !account.archived),
+    [accounts],
+  );
+  const archivedAccounts = useMemo(
+    () => accounts.filter((account) => account.archived),
+    [accounts],
+  );
+  const total = useMemo(() => activeTotal(activeAccounts), [activeAccounts]);
+  const selected = useMemo(
+    () =>
+      activeAccounts.find((account) => account.id === selectedId) ??
+      activeAccounts[0] ??
+      null,
+    [activeAccounts, selectedId],
+  );
+  const editingAccount = form?.mode === "edit" ? form.account : null;
+
+  const handleSelect = useCallback((id: number) => {
+    setSelectedId(id);
+  }, []);
+
+  function openCreate() {
+    setActionError(null);
+    setFormError(null);
+    setForm({ mode: "create" });
+  }
+
+  function openEdit(account: Account) {
+    setActionError(null);
+    setFormError(null);
+    setActionsAccount(null);
+    setListOpen(false);
+    setForm({ mode: "edit", account });
+  }
+
+  function openArchived() {
+    setActionError(null);
+    setArchivedError(null);
+    setListOpen(false);
+    setActionsAccount(null);
+    setArchivedOpen(true);
+  }
+
+  function openList() {
+    setActionsAccount(null);
+    setListOpen(true);
+  }
+
+  async function handleFormSubmit(values: AccountFormValues) {
+    if (!form) return;
     setBusy(true);
-    setError(null);
-    setMessage(null);
+    setFormError(null);
+    setActionError(null);
     try {
-      await api.createAccount({ name, type, initial_balance: initialBalance });
-      setName("");
-      setType("cash");
-      setInitialBalance("0.00");
-      setMessage("Conto creato.");
-      await load();
+      if (form.mode === "create") {
+        const created = await api.createAccount({
+          name: values.name,
+          type: values.type,
+          color: values.color,
+          initial_balance: values.initial_balance,
+        });
+        await load({ silent: true, preferredId: created.id });
+        notify("Conto creato.");
+      } else {
+        const updated = await api.updateAccount(form.account.id, {
+          name: values.name,
+          type: values.type,
+          color: values.color,
+        });
+        await load({ silent: true, preferredId: updated.id });
+        notify("Conto aggiornato.");
+      }
+      setForm(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Creazione non riuscita.");
+      setFormError(messageOf(err, "Salvataggio non riuscito."));
     } finally {
       setBusy(false);
     }
   }
 
-  function startEdit(account: Account) {
-    setEditingId(account.id);
-    setEditingName(account.name);
-    setEditingType(account.type);
-    setError(null);
-    setMessage(null);
-  }
-
-  function cancelEdit() {
-    setEditingId(null);
-    setEditingName("");
-    setEditingType("cash");
-  }
-
-  async function handleUpdate(event: FormEvent) {
-    event.preventDefault();
-    if (editingId === null) return;
+  async function archiveAccount(account: Account, fromForm = false) {
     setBusy(true);
-    setError(null);
-    setMessage(null);
+    setActionError(null);
+    setFormError(null);
     try {
-      await api.updateAccount(editingId, {
-        name: editingName.trim(),
-        type: editingType,
-      });
-      setMessage("Conto aggiornato.");
-      cancelEdit();
-      await load();
+      await api.updateAccount(account.id, { archived: true });
+      await load({ silent: true });
+      notify("Conto archiviato.");
+      if (fromForm) setForm(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Aggiornamento non riuscito.");
+      const message = messageOf(err, "Archiviazione non riuscita.");
+      if (fromForm) {
+        setFormError(message);
+      } else {
+        setActionError(message);
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  async function toggleArchive(account: Account) {
+  async function reactivateAccount(account: Account) {
     setBusy(true);
-    setError(null);
-    setMessage(null);
+    setArchivedError(null);
+    setActionError(null);
     try {
-      await api.updateAccount(account.id, { archived: !account.archived });
-      setMessage(account.archived ? "Conto riattivato." : "Conto archiviato.");
-      await load();
+      await api.updateAccount(account.id, { archived: false });
+      await load({ silent: true, preferredId: selected?.id });
+      notify("Conto riattivato.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Operazione non riuscita.");
+      setArchivedError(messageOf(err, "Riattivazione non riuscita."));
     } finally {
       setBusy(false);
     }
   }
 
-  async function remove(account: Account) {
+  function requestDelete(account: Account, origin: DeleteOrigin) {
+    setDeleteError(null);
+    setConfirmDelete({ account, origin });
+    if (origin === "actions") setActionsAccount(null);
+    if (origin === "archived") setArchivedOpen(false);
+  }
+
+  function cancelDelete() {
+    const origin = confirmDelete?.origin;
+    setConfirmDelete(null);
+    setDeleteError(null);
+    if (origin === "archived") setArchivedOpen(true);
+  }
+
+  async function deleteAccount() {
+    if (!confirmDelete) return;
+    const account = confirmDelete.account;
+    const origin = confirmDelete.origin;
     setBusy(true);
-    setError(null);
-    setMessage(null);
+    setDeleteError(null);
     try {
       await api.deleteAccount(account.id);
+      setConfirmDelete(null);
       notify(`Conto «${account.name}» eliminato.`, {
         label: "Annulla",
         onClick: () => {
           api
             .restoreTrash("account", account.id)
-            .then(() => load())
+            .then(async () => {
+              await load({ silent: true, preferredId: account.id });
+              notify("Conto ripristinato.");
+            })
             .catch((err) =>
-              setError(err instanceof Error ? err.message : "Ripristino non riuscito."),
+              setActionError(messageOf(err, "Ripristino non riuscito.")),
             );
         },
       });
-      setConfirmDelete(null);
-      await load();
+      const list = await load({ silent: true });
+      if (origin === "archived" && list?.some((item) => item.archived)) {
+        setArchivedOpen(true);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Eliminazione non riuscita.");
+      setDeleteError(messageOf(err, "Eliminazione non riuscita."));
     } finally {
       setBusy(false);
     }
   }
 
-  if (loading) return <AccountsSkeleton />;
+  function handleChoose(account: Account, index: number) {
+    setListOpen(false);
+    setSelectedId(account.id);
+    deckRef.current?.goTo(index);
+  }
 
-  return (
-    <div className="stack-page">
-      <section className="page-heading">
-        <div>
-          <p className="eyebrow">Patrimonio</p>
-          <h1>Conti</h1>
-        </div>
-      </section>
+  const modals = (
+    <>
+      {form && (
+        <AccountFormModal
+          key={`${form.mode}-${editingAccount?.id ?? "new"}`}
+          mode={form.mode}
+          account={editingAccount ?? undefined}
+          busy={busy}
+          error={formError}
+          onClose={() => {
+            if (!busy) setForm(null);
+          }}
+          onSubmit={(values) => void handleFormSubmit(values)}
+          onArchive={
+            editingAccount
+              ? () => void archiveAccount(editingAccount, true)
+              : undefined
+          }
+        />
+      )}
 
-      {message && <p className="notice success">{message}</p>}
-      {error && <p className="error">{error}</p>}
+      {listOpen && (
+        <AccountListSheet
+          accounts={activeAccounts}
+          archivedCount={archivedAccounts.length}
+          selectedId={selected?.id ?? null}
+          onChoose={handleChoose}
+          onActions={(account) => {
+            setListOpen(false);
+            setActionsAccount(account);
+          }}
+          onOpenArchived={openArchived}
+          onClose={() => setListOpen(false)}
+        />
+      )}
 
-      <div className="two-columns matched">
-        <section className="card">
-          <h2>Nuovo conto</h2>
-          <form onSubmit={handleCreate} className="stack">
-            <label>
-              Nome
-              <input
-                ref={nameInputRef}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="Contanti, Carta 1, Banca…"
-                required
-              />
-            </label>
-            <label>
-              Tipo
-              <select
-                value={type}
-                onChange={(event) => setType(event.target.value as AccountType)}
-              >
-                {TYPES.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Saldo iniziale
-              <input
-                type="number"
-                step="0.01"
-                value={initialBalance}
-                onChange={(event) => setInitialBalance(event.target.value)}
-              />
-            </label>
-            <button type="submit" disabled={busy}>
-              {busy ? "Creazione…" : "Crea conto"}
-            </button>
-          </form>
-        </section>
+      {actionsAccount && (
+        <AccountActionsSheet
+          account={actionsAccount}
+          busy={busy}
+          onEdit={() => openEdit(actionsAccount)}
+          onArchive={() => {
+            setActionsAccount(null);
+            void archiveAccount(actionsAccount);
+          }}
+          onDelete={() => requestDelete(actionsAccount, "actions")}
+          onClose={() => setActionsAccount(null)}
+        />
+      )}
 
-        <section className="card scroll-list">
-          <h2>I tuoi conti ({accounts.length})</h2>
-          {accounts.length === 0 ? (
-            <EmptyState
-              illustration="accounts"
-              title="Nessun conto creato"
-              description="Aggiungi il primo conto per iniziare a tenere traccia di saldi e movimenti."
-              actionLabel="Crea conto"
-              onAction={() => nameInputRef.current?.focus()}
-            />
-          ) : (
-            <ul className="entity-list">
-              {accounts.map((account) => (
-                <li key={account.id} className={account.archived ? "archived account-row" : "account-row"}>
-                  {editingId === account.id ? (
-                    <form className="account-edit stack" onSubmit={handleUpdate}>
-                      <div className="form-grid">
-                        <label>
-                          Nome
-                          <input
-                            value={editingName}
-                            onChange={(event) => setEditingName(event.target.value)}
-                            maxLength={80}
-                            required
-                            autoFocus
-                          />
-                        </label>
-                        <label>
-                          Tipo
-                          <select
-                            value={editingType}
-                            onChange={(event) => setEditingType(event.target.value as AccountType)}
-                          >
-                            {TYPES.map((option) => (
-                              <option key={option.value} value={option.value}>
-                                {option.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      </div>
-                      <div className="actions">
-                        <button type="submit" disabled={busy}>
-                          {busy ? "Salvataggio…" : "Salva"}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary"
-                          onClick={cancelEdit}
-                          disabled={busy}
-                        >
-                          Annulla
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <>
-                      <div className="account-line">
-                        <span className="account-name">
-                          <strong>{account.name}</strong>
-                          <span className={`money tnum ${amountClass(account.balance)}`}>
-                            ({money(account.balance)})
-                          </span>
-                        </span>
-                        {account.archived && <span className="badge">Archiviato</span>}
-                      </div>
-                      <div className="account-line">
-                        <span className="muted small">{account.type_label}</span>
-                        <div className="actions">
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={() => startEdit(account)}
-                            disabled={busy}
-                          >
-                            Modifica
-                          </button>
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={() => void toggleArchive(account)}
-                            disabled={busy}
-                          >
-                            {account.archived ? "Riattiva" : "Archivia"}
-                          </button>
-                          <button
-                            type="button"
-                            className="danger"
-                            onClick={() => setConfirmDelete(account)}
-                            disabled={busy}
-                          >
-                            Elimina
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      {archivedOpen && (
+        <ArchivedAccountsModal
+          accounts={archivedAccounts}
+          busy={busy}
+          error={archivedError}
+          onClose={() => {
+            if (!busy) setArchivedOpen(false);
+          }}
+          onReactivate={(account) => void reactivateAccount(account)}
+          onDelete={(account) => requestDelete(account, "archived")}
+        />
+      )}
+
       {confirmDelete && (
         <ConfirmModal
-          title={`Eliminare il conto «${confirmDelete.name}»?`}
+          title={`Eliminare il conto «${confirmDelete.account.name}»?`}
           summary={[
-            `Saldo attuale: ${money(confirmDelete.balance)}.`,
+            `Saldo attuale: ${money(confirmDelete.account.balance)}.`,
             "Possibile solo senza movimenti (altrimenti archivia).",
             "Il conto finisce nel cestino per 30 giorni e non incide più sui saldi.",
           ]}
+          error={deleteError}
           busy={busy}
-          onConfirm={() => void remove(confirmDelete)}
-          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => void deleteAccount()}
+          onCancel={cancelDelete}
         />
       )}
+    </>
+  );
+
+  if (loading) return <AccountsMazzoSkeleton />;
+
+  if (error) {
+    return (
+      <div className="stack-page">
+        <section className="page-heading">
+          <div>
+            <p className="eyebrow">Patrimonio</p>
+            <h1>Conti</h1>
+          </div>
+        </section>
+        <section className="card accounts-state-card">
+          <InlineMessage tone="error">{error}</InlineMessage>
+          <button type="button" onClick={() => void load()}>
+            Riprova
+          </button>
+        </section>
+      </div>
+    );
+  }
+
+  if (!selected) {
+    return (
+      <>
+        <div className="stack-page">
+          <section className="page-heading">
+            <div>
+              <p className="eyebrow">Patrimonio</p>
+              <h1>Conti</h1>
+            </div>
+          </section>
+          {actionError && (
+            <div className="accounts-page-alert">
+              <InlineMessage tone="error">{actionError}</InlineMessage>
+            </div>
+          )}
+          <section className="card accounts-empty-card">
+            <EmptyState
+              illustration="accounts"
+              title="Nessun conto attivo"
+              description="Crea il primo conto per iniziare a tenere traccia di saldi e movimenti."
+              actionLabel="Crea conto"
+              onAction={openCreate}
+            />
+            <div className="accounts-empty-actions">
+              <button type="button" className="secondary" onClick={openArchived}>
+                <Archive size={16} aria-hidden="true" />
+                Archiviati ({archivedAccounts.length})
+              </button>
+            </div>
+          </section>
+        </div>
+        {modals}
+      </>
+    );
+  }
+
+  if (isMobile) {
+    return (
+      <div className="accounts-page accounts-page--mobile">
+        {actionError && (
+          <div className="accounts-page-alert">
+            <InlineMessage tone="error">{actionError}</InlineMessage>
+          </div>
+        )}
+        <AccountsDeck
+          ref={deckRef}
+          accounts={activeAccounts}
+          selectedId={selected.id}
+          total={total}
+          busy={busy}
+          onSelect={handleSelect}
+          onNew={openCreate}
+          onOpenList={openList}
+          onEdit={openEdit}
+          onActions={setActionsAccount}
+        />
+        {modals}
+      </div>
+    );
+  }
+
+  return (
+    <div className="accounts-page accounts-page--desktop">
+      {actionError && (
+        <div className="accounts-page-alert">
+          <InlineMessage tone="error">{actionError}</InlineMessage>
+        </div>
+      )}
+      <AccountsShowroom
+        accounts={activeAccounts}
+        archivedCount={archivedAccounts.length}
+        selected={selected}
+        total={total}
+        busy={busy}
+        onSelect={handleSelect}
+        onNew={openCreate}
+        onOpenArchived={openArchived}
+        onEdit={() => openEdit(selected)}
+        onArchive={() => void archiveAccount(selected)}
+        onDelete={() => requestDelete(selected, "page")}
+      />
+      {modals}
     </div>
   );
 }

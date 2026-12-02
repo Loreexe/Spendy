@@ -20,6 +20,7 @@ data class LocalAccountEntity(
     val type: String,
     val initialBalanceCents: Long,
     val archived: Boolean = false,
+    val color: String = "",
     val deletedAt: String? = null,
 )
 

@@ -11,6 +11,13 @@ Legenda adozione: **condiviso** = usato da più schermate · **locale** = in una
 > nei due temi) e **compilati/testati su Android** (`assembleDebug`, 31 test unitari, `lintDebug`).
 > Non c'è stata una prova Android su device/emulatore: gli stati nativi non sono verificati a runtime.
 
+> **Stato 2026-12-02 (DC-128, revisione 1 inclusa):** i componenti della pagina Conti «Mazzo
+> vivo» sono **implementati e pubblicati** nel web e in Android nella `0.11.0`. Il **web è verificato** (lint/build, controlli,
+> ispezione 1440/390 px nei due temi, 761–900 px, interazioni, tastiera/focus, reduced motion;
+> sfondo continuo, barra per conto senza legenda, ventaglio ordinato); Android è **compilato,
+> testato** (`assembleDebug`, test unitari, lint) e **provato sul device dall'utente**.
+> Release 0.11.0 pubblicata.
+
 ## Componenti React (`apps/frontend/src/components/`)
 
 | Componente | Percorso | Varianti / props | Stati | Adozione |
@@ -69,6 +76,49 @@ device/emulatore in questa sessione.
 | Default conto spesa | `MovementsPage.tsx`, `MovementWizard.kt` | conto dell'ultima spesa da conto, fallback al primo attivo; scelta manuale prevalente | web lint/build; Android compilato/testato/lint; test backend |
 | Ordinamento per ultimo utilizzo | `AccountsPage`, `SavingsPage`, `AccountsMenu`, Android liste | `last_used_at` dal server/Room; attivi prima, mai usati in fondo | test backend; web lint/build; Android compilato/testato/lint |
 | Categoria automatica | `MovementsPage.tsx`, `MovementWizard.kt` | auto-selezione sopra soglia, indicatore «Categoria scelta automaticamente», scelta manuale bloccante, fallback rule-based/«Altro» | 453 test backend; web lint/build; Android compilato, 49 test e lint verdi |
+
+## Conti «Mazzo vivo» (DC-128, approvati, implementati e pubblicati il 2026-12-02; web e Android verificati)
+
+Il codice è **implementato e rilasciato** in entrambi i client (`0.11.0`). Il **web è verificato** con build, controlli e
+ispezione visiva; Android è **compilato, testato e provato su device dall'utente**. La tabella mappa i
+**nomi di design** ai file effettivamente presenti.
+
+### Web (`apps/frontend/src/components/accounts/`)
+
+| Nome di design / componente | Percorso effettivo | Varianti / stati | Adozione |
+| --- | --- | --- | --- |
+| `WalletCard` / `AccountCard` → `AccountArt` | `AccountArt.tsx` | portafoglio cognac (foresta token riservato) o carta verde/blu/prugna; testo informativo a 0,90 (`--object-ink-warm`/`--object-ink`), brand/watermark 0,55 decorativo; con contenuto o solo oggetto; decorativo `aria-hidden` | pagina Conti: showroom, mazzo, ventaglio |
+| `AccountShowroom` → `AccountsShowroom` | `AccountsShowroom.tsx` | rail + scena + dettaglio; **barra per conto senza legenda**; **ventaglio ordinato** (precedenti a sinistra, successivi a destra, selezionato al centro); sfondo continuo; selezione da carta/rail e **rotella/trackpad** (passi multipli, throttle breve); compatto 761–900 px con dettaglio sotto la scena; focus visibile | web desktop; pagina Conti |
+| `AccountDeck` → `AccountsDeck` | `AccountsDeck.tsx` | mazzo verticale con snap; riposo, trascinamento, assestato; carta presa e messa sotto; **barra per conto senza legenda**; reduced motion | web mobile ≤760 px; pagina Conti |
+| `AccountListSheet` | `AccountsSheets.tsx` (`AccountListSheet`) | foglio «Tutti i conti»; riga attiva, overflow azioni, footer Archiviati, focus trap, `Esc` | web mobile; pagina Conti |
+| `AccountActionSheet` | `AccountsSheets.tsx` (`AccountActionsSheet`) | Modifica / Archivia / Elimina; conferma distruttiva | web mobile; pagina Conti |
+| `AccountFormModal` | `AccountFormModal.tsx` | creazione/modifica; nome, tipo, **colore** (scelte per tipo), saldo iniziale solo in creazione; busy, errore, focus trap | pagina Conti (web) |
+| `ArchivedAccountsModal` | `ArchivedAccountsModal.tsx` | elenco archiviati, vuoto, riattivazione, eliminazione quando consentita, busy/errore | pagina Conti (web) |
+| supporto | `ModalFrame.tsx`, `materials.ts`, `AccountsMazzoSkeleton.tsx` | focus trap/`Esc`/ritorno del focus; materiali, colori e tipi; skeleton coerente (showroom desktop, compatto, mazzo mobile) | modali, fogli, pagina Conti |
+
+### Android (`apps/android/.../ui/accounts/`)
+
+| Nome di design / componente | Percorso effettivo | Varianti / stati | Adozione |
+| --- | --- | --- | --- |
+| `WalletCard` / `AccountCard` → `AccountObject` | `AccountVisuals.kt` | portafoglio cognac (foresta token riservato) o carta; materiali come web; **logo Spendy reale**; **tipo e nome del conto**; testo informativo a 0,90, brand/watermark 0,55 decorativo; oggetti disegnati su Canvas; contenuto o solo oggetto | pagina Conti: mazzo, dettaglio |
+| `AccountDeck` → `AccountMazzo` + `DeckMotion` | `AccountsScreen.kt`, `DeckMotion.kt` | pager verticale con snap; presa/sollevamento/lato/sotto; carte sotto che salgono; **gesto bidirezionale**; alone; **barra per conto senza legenda**; **scheletro della scena**; reduced motion | pagina Conti (Android) |
+| `AccountListSheet` → `AllAccountsSheet` | `AccountsScreen.kt` | foglio «Tutti i conti» con sezione **Archiviati**; riga attiva, overflow, back, safe area | pagina Conti (Android); via accessibile al cambio carta |
+| `AccountActionSheet` → `AccountActionsSheet` | `AccountsScreen.kt` | Modifica / Archivia / Elimina; conferma distruttiva | pagina Conti (Android) |
+| `AccountFormDialog` → `AccountDialog` | `AccountsScreen.kt` | creazione/modifica; busy, errore, back, focus | pagina Conti (Android) |
+| `ArchivedAccountsSection` | `AccountsScreen.kt` (`AllAccountsSheet`) | sezione del foglio; vuoto, riattivazione, eliminazione quando consentita | pagina Conti (Android) |
+| dati | `Models.kt` (`lastUsedAt`), `FinanceRepository.kt`, `util/LastUsed.kt` | server e archivio locale; formattazione relativa, «Mai» | pagina Conti (Android) |
+| test | `src/test/.../ui/accounts/DeckMotionTest.kt` | path del mazzo e indice attivo | verifica unitaria, non prova su device |
+
+Note di riuso:
+
+- Sono componenti **locali alla pagina Conti**: non c'è adozione prevista altrove. Non usare i
+  materiali per altre card o stati.
+- Il foglio Tutti i conti è la via accessibile per cambiare carta; il mazzo non è l'unico modo.
+- Web e Android condividono token, testi e formati; la resa nativa è Compose, non pixel del
+  browser. Le differenze intenzionali sono in [`platform-matrix.md`](./platform-matrix.md).
+- Nessun nuovo colore, raggio o durata fuori da `tokens.css`/`Color.kt`/`Motion.kt`.
+- **Stato:** web e Android verificati e pubblicati nella `0.11.0`; prova visiva sul device eseguita e approvata;
+  APK firmata e pubblicata.
 
 ## Primitive CSS (nessun componente React)
 

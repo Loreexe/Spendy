@@ -1,0 +1,2036 @@
+/* Pagina Conti «Mazzo vivo» (DC-128). Materiali e movimento sono quelli
+   approvati in tokens.css; qui non si introducono colori nuovi. */
+
+.accounts-page {
+  /* Larghezza fluida: al desktop resta 380 px, sopra i 900 px si adatta
+     allo spazio del centro senza introdurre un altro breakpoint. */
+  --acc-card-w: min(380px, calc(100vw - 36.5rem));
+  --acc-fan-step: 0.3;
+}
+
+.accounts-page--desktop {
+  margin: calc(-1 * clamp(1.5rem, 4vw, 3rem))
+    calc(-1 * clamp(1rem, 4vw, 2rem));
+}
+
+.accounts-page--desktop .accounts-page-alert {
+  margin: 0;
+  padding: 0.75rem clamp(1rem, 4vw, 2rem) 0;
+}
+
+.accounts-page--desktop .accounts-showroom {
+  border: 0;
+  border-radius: 0;
+}
+
+.accounts-page-alert {
+  margin-bottom: 0.75rem;
+}
+
+.accounts-state-card,
+.accounts-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.accounts-empty-card {
+  align-items: stretch;
+}
+
+.accounts-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.accounts-empty-actions button {
+  border-radius: var(--radius-pill);
+}
+
+.accounts-confirm-error {
+  margin-top: 0.75rem;
+}
+
+/* Materiali decorativi: identici nei due temi, non semantici. */
+.acc-mat-clay {
+  --acc-mat-1: var(--mat-clay-1);
+  --acc-mat-2: var(--mat-clay-2);
+  --acc-mat-3: var(--mat-clay-3);
+  --acc-wallet-1: var(--wallet-cognac-1);
+  --acc-wallet-2: var(--wallet-cognac-2);
+  --acc-wallet-3: var(--wallet-cognac-3);
+  --acc-aura: var(--aura-clay);
+}
+
+.acc-mat-forest {
+  --acc-wallet-1: var(--wallet-forest-1);
+  --acc-wallet-2: var(--wallet-forest-2);
+  --acc-wallet-3: var(--wallet-forest-3);
+  --acc-aura: var(--aura-green);
+}
+
+.acc-mat-green {
+  --acc-mat-1: var(--mat-green-1);
+  --acc-mat-2: var(--mat-green-2);
+  --acc-mat-3: var(--mat-green-3);
+  --acc-aura: var(--aura-green);
+}
+
+.acc-mat-blue {
+  --acc-mat-1: var(--mat-blue-1);
+  --acc-mat-2: var(--mat-blue-2);
+  --acc-mat-3: var(--mat-blue-3);
+  --acc-aura: var(--aura-blue);
+}
+
+.acc-mat-plum {
+  --acc-mat-1: var(--mat-plum-1);
+  --acc-mat-2: var(--mat-plum-2);
+  --acc-mat-3: var(--mat-plum-3);
+  --acc-aura: var(--aura-plum);
+}
+
+/* ------------------------------------------------------------------
+   Oggetti: portafoglio e carte
+   ------------------------------------------------------------------ */
+
+.accounts-art {
+  width: 100%;
+  /* Inchiostro fisso per il testo chiaro sui materiali scuri (DC-128). */
+  color: var(--object-ink);
+}
+
+.accounts-wallet { color: var(--object-ink-warm); }
+
+.accounts-obj-type {
+  font-size: 8.5px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.accounts-obj-name {
+  display: block;
+  font-size: 15px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accounts-obj-amount {
+  display: block;
+  font-size: 19px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.accounts-wallet {
+  position: relative;
+  width: 100%;
+  padding-top: 11px;
+}
+
+.accounts-wallet-notes {
+  position: absolute;
+  left: 19%;
+  right: 14%;
+  top: 0;
+  height: 22px;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.accounts-wallet-notes i {
+  position: absolute;
+  bottom: -10px;
+  width: 62%;
+  height: 28px;
+  border-radius: calc(var(--radius) - 12px) calc(var(--radius) - 12px)
+    calc(var(--radius) - 15px) calc(var(--radius) - 15px);
+  border: 1px solid color-mix(in srgb, var(--qr-surface) 14%, transparent);
+  box-shadow: 0 2px 5px var(--scroll-shadow);
+}
+
+.accounts-wallet-notes i:nth-child(1) {
+  left: 0;
+  transform: rotate(-6deg);
+  background: linear-gradient(180deg, var(--chip-1), var(--chip-2));
+}
+
+.accounts-wallet-notes i:nth-child(2) {
+  left: 17%;
+  transform: rotate(2deg);
+  background: linear-gradient(180deg, var(--chip-2), var(--chip-3));
+}
+
+.accounts-wallet-notes i:nth-child(3) {
+  left: 35%;
+  transform: rotate(9deg);
+  background: linear-gradient(180deg, var(--chip-1), var(--chip-3));
+}
+
+.accounts-wallet-body {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  aspect-ratio: 1.78;
+  border-radius: calc(var(--radius) + 4px);
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(
+      120% 90% at 18% 0%,
+      color-mix(in srgb, var(--qr-surface) 12%, transparent),
+      transparent 56%
+    ),
+    linear-gradient(
+      155deg,
+      var(--acc-wallet-1) 0%,
+      var(--acc-wallet-2) 52%,
+      var(--acc-wallet-3) 100%
+    );
+  box-shadow:
+    0 30px 50px -26px var(--scroll-shadow),
+    inset 0 1px 0 color-mix(in srgb, var(--qr-surface) 10%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--overlay) 55%, transparent);
+}
+
+.accounts-wallet-body::after {
+  content: "";
+  position: absolute;
+  inset: 9px;
+  z-index: 1;
+  border-radius: calc(var(--radius) - 3px);
+  border: 1px dashed color-mix(in srgb, var(--chip-1) 22%, transparent);
+  pointer-events: none;
+}
+
+.accounts-wallet-pocket {
+  position: absolute;
+  left: 11px;
+  top: 11px;
+  bottom: 11px;
+  width: 58%;
+  z-index: 2;
+  padding: 12px 13px 11px;
+  border-radius: calc(var(--radius) - 4px);
+  border: 1px solid color-mix(in srgb, var(--chip-1) 13%, transparent);
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--qr-surface) 6%, transparent),
+    color-mix(in srgb, var(--overlay) 10%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--overlay) 18%, transparent);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.accounts-wallet-pocket .accounts-obj-name {
+  margin-top: 4px;
+  font-size: 16px;
+}
+
+.accounts-wallet-pocket .accounts-obj-amount {
+  margin-top: 10px;
+  font-size: 28px;
+  letter-spacing: -0.035em;
+}
+
+.accounts-wallet-pocket::after {
+  content: "";
+  margin-top: auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--chip-1) 22%, transparent),
+    transparent
+  );
+}
+
+.accounts-wallet-body--bare .accounts-wallet-pocket::after {
+  margin-top: 16px;
+}
+
+.accounts-wallet-seam {
+  position: absolute;
+  left: 58%;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  z-index: 2;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--overlay) 38%, transparent) 18%,
+    color-mix(in srgb, var(--overlay) 38%, transparent) 82%,
+    transparent
+  );
+}
+
+.accounts-wallet-strap {
+  position: absolute;
+  top: -2px;
+  left: 66%;
+  width: 60px;
+  height: 47px;
+  z-index: 3;
+  border-radius: 0 0 calc(var(--radius) - 4px) calc(var(--radius) - 4px);
+  background: linear-gradient(
+    180deg,
+    var(--acc-wallet-2),
+    var(--acc-wallet-3)
+  );
+  box-shadow:
+    0 5px 12px var(--scroll-shadow),
+    inset 0 -1px 0 color-mix(in srgb, var(--qr-surface) 6%, transparent);
+}
+
+.accounts-wallet-snap {
+  position: absolute;
+  top: 33px;
+  left: calc(66% + 23px);
+  width: 14px;
+  height: 14px;
+  z-index: 4;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 34% 28%,
+    var(--chip-1),
+    var(--chip-2) 58%,
+    var(--chip-3)
+  );
+  box-shadow:
+    0 1px 3px var(--scroll-shadow),
+    inset 0 1px 1px color-mix(in srgb, var(--qr-surface) 35%, transparent);
+}
+
+.accounts-wallet-mark {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  width: 19px;
+  height: 29px;
+  z-index: 3;
+  opacity: 0.34;
+}
+
+.accounts-bankcard {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1.586;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  padding: 14px 15px 13px;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  color: var(--object-ink);
+  border: 1px solid color-mix(in srgb, var(--qr-surface) 10%, transparent);
+  background:
+    radial-gradient(
+      130% 120% at 100% 0%,
+      color-mix(in srgb, var(--qr-surface) 17%, transparent),
+      transparent 46%
+    ),
+    linear-gradient(135deg, var(--acc-mat-1), var(--acc-mat-2));
+  box-shadow:
+    0 30px 50px -26px var(--scroll-shadow),
+    inset 0 1px 0 color-mix(in srgb, var(--qr-surface) 17%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--overlay) 28%, transparent);
+}
+
+.accounts-bankcard::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0.85;
+  pointer-events: none;
+  background:
+    repeating-radial-gradient(
+      circle at 104% -6%,
+      transparent 0 21px,
+      color-mix(in srgb, var(--qr-surface) 3.5%, transparent) 21px 22px
+    ),
+    repeating-linear-gradient(
+      118deg,
+      transparent 0 15px,
+      color-mix(in srgb, var(--qr-surface) 2.2%, transparent) 15px 16px
+    );
+}
+
+.accounts-bankcard::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      90% 60% at 100% 0%,
+      color-mix(in srgb, var(--acc-mat-3) 22%, transparent),
+      transparent 55%
+    ),
+    linear-gradient(
+      115deg,
+      transparent 34%,
+      color-mix(in srgb, var(--qr-surface) 9%, transparent) 46%,
+      transparent 58%
+    );
+}
+
+.accounts-bankcard > * {
+  position: relative;
+  z-index: 2;
+}
+
+.accounts-bankcard-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.accounts-bankcard-brand {
+  font-size: 8.5px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+
+.accounts-bankcard-id {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 9px;
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.accounts-bankcard-id .accounts-obj-name {
+  font-size: 14.5px;
+}
+
+.accounts-bankcard-id .accounts-obj-amount {
+  font-size: 18px;
+}
+
+.accounts-bankcard-art {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.accounts-chip {
+  position: relative;
+  width: 29px;
+  height: 21px;
+  border-radius: calc(var(--radius) - 12px);
+  overflow: hidden;
+  background: linear-gradient(
+    135deg,
+    var(--chip-1),
+    var(--chip-2) 54%,
+    var(--chip-3)
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--qr-surface) 40%, transparent),
+    0 1px 2px var(--scroll-shadow);
+}
+
+.accounts-chip::before,
+.accounts-chip::after {
+  content: "";
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--chip-3) 42%, transparent);
+  border-radius: calc(var(--radius) - 16px);
+}
+
+.accounts-chip::before {
+  left: 8px;
+  right: 8px;
+  top: -1px;
+  bottom: -1px;
+  border-top: 0;
+  border-bottom: 0;
+}
+
+.accounts-chip::after {
+  left: -1px;
+  right: -1px;
+  top: 6px;
+  bottom: 6px;
+  border-left: 0;
+  border-right: 0;
+}
+
+.accounts-contactless {
+  transform: rotate(90deg);
+  opacity: 0.8;
+}
+
+.accounts-bankcard-mark {
+  margin-left: auto;
+  width: 17px;
+  height: 26px;
+  opacity: 0.5;
+}
+
+.accounts-bankcard-watermark {
+  position: absolute;
+  right: 20px;
+  bottom: 46px;
+  width: 64px;
+  height: 97px;
+  opacity: 0.055;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.accounts-bankcard-stripe {
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  border-radius: 0 calc(var(--radius) - 16px) calc(var(--radius) - 16px) 0;
+  background: var(--acc-mat-3);
+  opacity: 0.8;
+  z-index: 3;
+}
+
+/* ------------------------------------------------------------------
+   Desktop: showroom
+   ------------------------------------------------------------------ */
+
+.accounts-showroom {
+  position: relative;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 280px;
+  height: clamp(600px, calc(100dvh - 13rem), 720px);
+  min-height: 600px;
+  overflow: hidden;
+  color: var(--text);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.accounts-showroom::before {
+  display: none;
+}
+
+.accounts-rail {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 30px 24px;
+}
+
+.accounts-eyebrow {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.accounts-title {
+  margin: 2px 0 0;
+  font-size: 34px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-weight: 600;
+}
+
+.accounts-total {
+  margin: 26px 0 0;
+  font-size: 29px;
+  line-height: 1;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+}
+
+.accounts-total-label {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.accounts-distribution {
+  display: flex;
+  height: 6px;
+  gap: 3px;
+  margin-top: 14px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.accounts-seg {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  min-width: 0;
+  background: var(--acc-aura);
+}
+
+.accounts-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--acc-aura);
+}
+
+.accounts-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 18px 0 0;
+  padding: 0;
+  max-height: 228px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.accounts-rail-row {
+  display: grid;
+  min-height: 2.5rem;
+  grid-template-columns: 8px minmax(0, 1fr);
+  grid-template-areas:
+    "dot name"
+    "dot balance";
+  column-gap: 8px;
+  row-gap: 1px;
+  align-items: center;
+  width: 100%;
+  padding: 9px 8px;
+  border: 0;
+  border-radius: calc(var(--radius) - 7px);
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  font-size: 11.5px;
+  transition:
+    background var(--motion-base) ease,
+    color var(--motion-base) ease;
+}
+
+.accounts-rail-row:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+}
+
+.accounts-rail-row.is-active {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--text);
+}
+
+.accounts-rail-row .accounts-dot {
+  grid-area: dot;
+  align-self: center;
+}
+
+.accounts-rail-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.accounts-rail-balance {
+  grid-area: balance;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.accounts-rail-row.is-active .accounts-rail-balance {
+  color: var(--accent);
+}
+
+.accounts-rail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 18px;
+}
+
+.accounts-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 14px;
+  min-height: 2.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  transition:
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.accounts-pill:hover {
+  background: var(--accent-soft);
+}
+
+.accounts-pill--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.accounts-pill--primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.accounts-pill--ghost {
+  color: var(--muted);
+}
+
+.accounts-pill--danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
+
+.accounts-pill--danger:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.accounts-stage {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+}
+
+.accounts-halo {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 650px;
+  height: 470px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--acc-aura) 19%, transparent),
+    transparent 66%
+  );
+  filter: blur(16px);
+  opacity: 0.95;
+  pointer-events: none;
+}
+
+.accounts-aura {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 640px;
+  height: 470px;
+  border-radius: 50%;
+  background-color: var(--acc-aura);
+  filter: blur(38px);
+  opacity: 0.26;
+  z-index: 1;
+  pointer-events: none;
+  transition: background-color var(--motion-aura) ease;
+}
+
+.accounts-fan {
+  position: absolute;
+  inset: 0;
+  perspective: 1300px;
+  z-index: 3;
+}
+
+.accounts-showcard {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--acc-card-w);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transform-style: preserve-3d;
+  transform-origin: 50% 50%;
+  transition:
+    transform var(--motion-scene) cubic-bezier(0.2, 0.8, 0.2, 1),
+    filter var(--motion-scene) ease;
+  will-change: transform;
+}
+
+.accounts-showcard:hover {
+  background: transparent;
+}
+
+.accounts-showcard:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 6px;
+}
+
+.accounts-floor {
+  position: absolute;
+  left: 50%;
+  bottom: 94px;
+  width: 460px;
+  height: 48px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--scroll-shadow), transparent 70%);
+  filter: blur(11px);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.accounts-detail {
+  position: relative;
+  z-index: 4;
+  align-self: center;
+  margin: 26px;
+  padding: 20px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg1) 82%, transparent);
+  box-shadow: var(--shadow-soft);
+  backdrop-filter: blur(16px);
+}
+
+.accounts-detail-body {
+  animation: accounts-detail-in var(--motion-detail) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.accounts-detail-type {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.accounts-detail-name {
+  margin: 6px 0 0;
+  font-size: 22px;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+
+.accounts-detail-amount {
+  margin: 2px 0 0;
+  font-size: 32px;
+  line-height: 1.05;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+}
+
+.accounts-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.accounts-facts div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.accounts-facts dt {
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.accounts-facts dd {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
+}
+
+.accounts-detail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.accounts-detail-action {
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 11px;
+}
+
+.accounts-detail-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+@keyframes accounts-detail-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ------------------------------------------------------------------
+   Mobile: il mazzo è il pager
+   ------------------------------------------------------------------ */
+
+.accounts-page--mobile {
+  margin: calc(-1 * clamp(1.5rem, 4vw, 3rem))
+    calc(-1 * clamp(1rem, 4vw, 2rem)) 0;
+}
+
+.accounts-page--mobile .accounts-page-alert {
+  margin: 0 1rem 0.75rem;
+}
+
+.accounts-deck {
+  position: relative;
+  height: calc(100dvh - 3.4rem - 4.5rem - env(safe-area-inset-bottom));
+  min-height: 480px;
+  overflow: hidden;
+  background: var(--page-background);
+  background-attachment: fixed;
+}
+
+.accounts-deck-scroller {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.accounts-deck-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.accounts-deck-scroller:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.accounts-deck-step {
+  height: 300px;
+  scroll-snap-align: start;
+}
+
+.accounts-deck-tail {
+  /* Porta l'ultima tappa esattamente in cima alla viewport del mazzo. */
+  height: calc(100% - 300px);
+}
+
+.accounts-deck-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--page-background);
+  background-attachment: fixed;
+}
+
+.accounts-deck-summary {
+  flex: 0 0 auto;
+  padding: 9px 18px 8px;
+  background: var(--bg0);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--line) 62%, transparent);
+}
+
+.accounts-deck-summary-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.accounts-deck-eyebrow {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.accounts-deck-label {
+  margin: 1px 0 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.accounts-deck-total {
+  margin: 3px 0 0;
+  font-size: 29px;
+  line-height: 1;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+}
+
+.accounts-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  min-height: 2.75rem;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.accounts-all:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.accounts-deck-bar {
+  display: flex;
+  height: 4px;
+  gap: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.accounts-deck-aura {
+  position: absolute;
+  top: 150px;
+  left: 50%;
+  width: 360px;
+  height: 320px;
+  margin-left: -180px;
+  border-radius: 50%;
+  background-color: var(--acc-aura);
+  filter: blur(40px);
+  opacity: 0.34;
+  pointer-events: none;
+  z-index: 0;
+  transition: background-color var(--motion-aura) ease;
+}
+
+.accounts-deck-cards {
+  position: relative;
+  z-index: 1;
+  width: 300px;
+  height: 280px;
+  margin: 18px auto 0;
+  flex: 0 0 280px;
+  perspective: 1000px;
+}
+
+.accounts-deck-card {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 300px;
+  margin-left: -150px;
+  transform-origin: 50% 0;
+  transform-style: preserve-3d;
+  will-change: transform, filter;
+}
+
+.accounts-deck-card .accounts-wallet,
+.accounts-deck-card .accounts-bankcard {
+  width: 300px;
+}
+
+.accounts-deck-info-wrap {
+  position: relative;
+  z-index: 1;
+  margin-top: 18px;
+  height: 174px;
+  flex: 0 0 174px;
+}
+
+.accounts-deck-info {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 20px;
+  pointer-events: none;
+  animation: accounts-info-in var(--motion-detail) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.accounts-deck-name {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.accounts-deck-amount {
+  margin: 1px 0 0;
+  font-size: 40px;
+  line-height: 1.02;
+  letter-spacing: -0.05em;
+  font-weight: 600;
+}
+
+.accounts-deck-last {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.accounts-deck-actions {
+  display: flex;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.accounts-deck-action {
+  min-height: 2.75rem;
+  padding: 9px 12px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--bg0) 30%, transparent);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+
+@keyframes accounts-info-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.accounts-deck-dots {
+  position: absolute;
+  top: 250px;
+  right: 10px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.accounts-deck-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+  transition:
+    height var(--motion-base) ease,
+    background var(--motion-base) ease;
+}
+
+.accounts-deck-dots i.is-active {
+  height: 17px;
+  background: var(--accent);
+}
+
+.accounts-deck-fab {
+  position: absolute;
+  right: 19px;
+  bottom: 16px;
+  z-index: 14;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow:
+    0 16px 30px -10px var(--accent-glow),
+    inset 0 2px 0 color-mix(in srgb, var(--qr-surface) 20%, transparent);
+  pointer-events: auto;
+}
+
+.accounts-deck-fab:hover {
+  background: var(--accent-hover);
+}
+
+/* ------------------------------------------------------------------
+   Modali, fogli e form
+   ------------------------------------------------------------------ */
+
+.accounts-backdrop {
+  z-index: 45;
+}
+
+.accounts-backdrop--sheet {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.accounts-modal {
+  position: relative;
+  animation: accounts-modal-in var(--motion-fast) ease-out;
+}
+
+.accounts-sheet {
+  max-width: 34rem;
+  max-height: 85dvh;
+  overflow-y: auto;
+  padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  animation: accounts-sheet-in var(--motion-base) ease-out;
+}
+
+.accounts-sheet-grab {
+  display: block;
+  width: 2.5rem;
+  height: 0.25rem;
+  margin: 0.25rem auto 0.75rem;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.accounts-modal-close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 2;
+}
+
+.accounts-modal-title {
+  margin: 0 2.5rem 0 0;
+  font-size: 1.25rem;
+  line-height: 1.2;
+}
+
+.accounts-modal-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 0.75rem;
+}
+
+.accounts-modal-count {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.accounts-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.accounts-form-actions {
+  margin-top: 0.25rem;
+}
+
+.accounts-form-actions button {
+  flex: 1 1 auto;
+}
+
+.accounts-form-archive {
+  align-self: flex-start;
+}
+
+.accounts-color-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.accounts-color-field legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.accounts-color-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.accounts-color-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 2.75rem;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.accounts-color-option:hover {
+  background: var(--accent-soft);
+}
+
+.accounts-color-option[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.accounts-color-swatch {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--acc-aura);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--qr-surface) 24%, transparent);
+}
+
+.accounts-archived-modal {
+  max-width: 34rem;
+  max-height: 85dvh;
+  overflow-y: auto;
+}
+
+.accounts-empty-inline {
+  margin: 0.5rem 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.accounts-archived-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts-archived-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.accounts-archived-row:last-child {
+  border-bottom: 0;
+}
+
+.accounts-archived-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.accounts-archived-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.accounts-archived-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.accounts-small-pill {
+  border-radius: var(--radius-pill);
+}
+
+.accounts-sheet-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2.5rem 8px 4px;
+}
+
+.accounts-sheet-heading h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.accounts-sheet-heading span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.accounts-sheet-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  border-radius: calc(var(--radius) - 8px);
+}
+
+.accounts-sheet-row:last-child {
+  border-bottom: 0;
+}
+
+.accounts-sheet-row.is-active {
+  background: color-mix(in srgb, var(--accent-soft) 62%, transparent);
+}
+
+.accounts-sheet-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 2px;
+  border: 0;
+  border-radius: calc(var(--radius) - 8px);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.accounts-sheet-main:hover {
+  background: var(--accent-soft);
+}
+
+.accounts-sheet-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.accounts-sheet-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accounts-sheet-text small {
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accounts-sheet-row.is-active .accounts-sheet-text strong,
+.accounts-sheet-row.is-active .accounts-sheet-text small {
+  color: var(--accent);
+}
+
+.accounts-sheet-balance {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.accounts-sheet-more {
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+}
+
+.accounts-sheet-more:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.accounts-sheet-archived {
+  width: 100%;
+  margin-top: 10px;
+  border-radius: var(--radius-pill);
+}
+
+.accounts-sheet-cancel {
+  width: 100%;
+  margin-top: 8px;
+  border-radius: var(--radius-pill);
+}
+
+.accounts-sheet-account {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2.5rem 10px 4px;
+}
+
+.accounts-sheet-account div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.accounts-sheet-account strong {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+
+.accounts-sheet-type {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.accounts-sheet-actions {
+  display: flex;
+  flex-direction: column;
+}
+
+.accounts-sheet-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 10px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: calc(var(--radius) - 8px);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+.accounts-sheet-action:hover {
+  background: var(--accent-soft);
+}
+
+.accounts-sheet-action--danger {
+  color: var(--danger);
+  border-bottom: 0;
+}
+
+.accounts-sheet-action--danger:hover {
+  background: var(--danger-soft);
+}
+
+.accounts-sheet-action svg {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.accounts-sheet-action--danger svg {
+  color: var(--danger);
+}
+
+@keyframes accounts-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes accounts-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+/* Reduced motion: lo showroom, l'alone, il dettaglio e i fogli arrivano
+   allo stato finale senza transizioni; il deck gestisce il salto in JS. */
+@media (prefers-reduced-motion: reduce) {
+  .accounts-showcard,
+  .accounts-aura,
+  .accounts-detail-body,
+  .accounts-modal,
+  .accounts-sheet,
+  .accounts-deck-aura,
+  .accounts-deck-info,
+  .accounts-deck-card,
+  .accounts-deck-dots i {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .accounts-deck-scroller {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Skeleton
+   ------------------------------------------------------------------ */
+
+.accounts-skeleton {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 280px;
+  min-height: 600px;
+  margin: calc(-1 * clamp(1.5rem, 4vw, 3rem))
+    calc(-1 * clamp(1rem, 4vw, 2rem)) 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.accounts-skeleton-summary {
+  display: none;
+}
+
+.accounts-skeleton-rail,
+.accounts-skeleton-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 30px 24px;
+}
+
+.accounts-sk-line {
+  display: block;
+  height: 0.9rem;
+}
+
+.accounts-sk-title {
+  height: 1.9rem;
+}
+
+.accounts-sk-total {
+  display: block;
+  width: 72%;
+  height: 2rem;
+}
+
+.accounts-sk-bar {
+  display: block;
+  width: 100%;
+  height: 0.4rem;
+  border-radius: var(--radius-pill);
+}
+
+.accounts-sk-bar--segments {
+  display: flex;
+  gap: 3px;
+  overflow: hidden;
+  background: transparent;
+}
+
+.accounts-sk-bar--segments i {
+  flex: 1;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+
+.accounts-sk-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.accounts-sk-pill {
+  display: block;
+  width: 6.5rem;
+  height: 2.5rem;
+  border-radius: var(--radius-pill);
+}
+
+.accounts-sk-actions {
+  display: flex;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.accounts-sk-card-stack {
+  position: relative;
+  width: 300px;
+  height: 214px;
+  margin: 0.7rem auto 0;
+}
+
+.accounts-sk-card-stack .accounts-sk-card {
+  position: absolute;
+  inset: 0 auto auto 0;
+  margin: 0;
+}
+
+.accounts-sk-card--back {
+  transform: translate(8px, 18px) scale(0.9);
+  opacity: 0.55;
+}
+
+.accounts-sk-card--mid {
+  transform: translate(4px, 9px) scale(0.95);
+  opacity: 0.75;
+}
+
+.accounts-sk-card--top {
+  z-index: 2;
+}
+
+.accounts-sk-deck-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.accounts-sk-fab {
+  display: block;
+  width: 3.5rem;
+  height: 3.5rem;
+  margin-left: auto;
+  border-radius: var(--radius);
+}
+
+.accounts-skeleton-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-top: 0.5rem;
+}
+
+.accounts-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.accounts-sk-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+}
+
+.accounts-sk-button {
+  display: block;
+  width: 9rem;
+  height: 2.5rem;
+  border-radius: var(--radius-pill);
+}
+
+.accounts-skeleton-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.accounts-sk-card-lg {
+  width: min(380px, calc(100vw - 36.5rem));
+  height: 236px;
+  border-radius: calc(var(--radius) + 4px);
+}
+
+.accounts-sk-card-back {
+  position: absolute;
+  opacity: 0.55;
+}
+
+.accounts-sk-card-back--a {
+  transform: rotate(-7deg) translate(-120px, 24px) scale(0.9);
+}
+
+.accounts-sk-card-back--b {
+  transform: rotate(7deg) translate(120px, 18px) scale(0.9);
+}
+
+.accounts-sk-card-back--c {
+  transform: rotate(12deg) translate(180px, 78px) scale(0.84);
+}
+
+.accounts-skeleton-detail {
+  border-left: 1px solid var(--line);
+}
+
+.accounts-skeleton-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.accounts-skeleton-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.accounts-sk-card {
+  display: block;
+  width: 300px;
+  height: 190px;
+  margin: 1.5rem auto 0;
+  border-radius: calc(var(--radius) + 4px);
+}
+
+/* ------------------------------------------------------------------
+   Adattamenti fluidi
+   ------------------------------------------------------------------ */
+
+@media (max-width: 900px) {
+  .accounts-page {
+    --acc-card-w: min(320px, calc(100vw - 31rem));
+    --acc-fan-step: 0.18;
+  }
+
+  /* Showroom compatto: rail e scena restano affiancati; il dettaglio passa
+     sotto la scena per non sovrapporsi al ventaglio. */
+  .accounts-showroom {
+    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-rows: minmax(400px, auto) auto;
+    height: auto;
+    min-height: 600px;
+  }
+
+  .accounts-skeleton {
+    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-rows: minmax(400px, auto) auto;
+    height: auto;
+  }
+
+  .accounts-skeleton-rail {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  .accounts-skeleton-stage {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 400px;
+  }
+
+  .accounts-skeleton-detail {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: center;
+    width: min(420px, calc(100% - 32px));
+    margin: 0 0 16px;
+    border-left: 0;
+  }
+
+  .accounts-rail {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  .accounts-stage {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 400px;
+  }
+
+  .accounts-detail {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: center;
+    width: min(420px, calc(100% - 32px));
+    margin: 0 0 16px;
+    align-self: start;
+  }
+
+  .accounts-title {
+    font-size: 30px;
+  }
+
+  .accounts-total {
+    font-size: 26px;
+  }
+
+  .accounts-rail {
+    padding: 24px 18px;
+  }
+
+  .accounts-detail {
+    margin: 16px;
+    padding: 16px;
+  }
+
+  .accounts-detail-name {
+    font-size: 20px;
+  }
+
+  .accounts-detail-amount {
+    font-size: 28px;
+  }
+
+  .accounts-detail-action {
+    font-size: 10px;
+  }
+
+  .accounts-detail-foot {
+    font-size: 9px;
+  }
+
+  .accounts-sk-card-lg {
+    width: min(320px, calc(100vw - 31rem));
+    height: 200px;
+  }
+}
+
+/* Solo geometria, non un cambio di layout: sotto 760 px il mazzo resta lo
+   stesso; su viewport bassi si riduce la scena per non tagliare dettaglio,
+   azioni e FAB. */
+@media (max-width: 760px) and (max-height: 740px) {
+  .accounts-deck-summary {
+    padding: 7px 16px 6px;
+  }
+
+  .accounts-deck-total {
+    font-size: 25px;
+  }
+
+  .accounts-deck-cards {
+    height: 232px;
+    flex-basis: 232px;
+    transform: scale(0.87);
+    transform-origin: top center;
+  }
+
+  .accounts-deck-aura {
+    top: 130px;
+  }
+
+  .accounts-deck-info-wrap {
+    height: 152px;
+    flex-basis: 152px;
+    margin-top: 10px;
+  }
+
+  .accounts-deck-info {
+    bottom: 10px;
+  }
+
+  .accounts-deck-amount {
+    font-size: 34px;
+  }
+
+  .accounts-deck-dots {
+    top: 220px;
+  }
+}
+
+@media (max-width: 760px) {
+  .accounts-skeleton {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - 8rem);
+    border: 0;
+    border-radius: 0;
+  }
+
+  .accounts-skeleton-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem;
+  }
+
+  .accounts-skeleton-rail,
+  .accounts-skeleton-stage,
+  .accounts-skeleton-detail {
+    display: none;
+  }
+
+  .accounts-sk-card {
+    width: 300px;
+    max-width: 100%;
+  }
+
+  .accounts-sk-card-stack {
+    width: min(300px, 100%);
+    height: 214px;
+  }
+}

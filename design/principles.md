@@ -13,6 +13,8 @@ solo i princìpi **operativi** che guidano le decisioni quotidiane, con lo stato
 - **AA come soglia minima** su superfici e fondi soft; focus sempre visibile; tastiera e touch
   fanno parte del componente.
 - **Gli importi sono neutri**: il colore compare solo su negativi, variazioni e stati.
+- **Materiali decorativi** (DC-128, solo pagina Conti): portafogli, carte, chip e aloni sono
+  oggetti, non semantica; restano identici nei due temi e non si usano altrove.
 - **CSS puro + design token** sul web, nessun framework UI. Il tema Compose è una proiezione dei
   token, non un documento parallelo.
 - **Solo italiano**, EUR, `Europe/Rome`, nessuna libreria i18n finché non serve una seconda lingua.
@@ -27,7 +29,9 @@ solo i princìpi **operativi** che guidano le decisioni quotidiane, con lo stato
   disabilitato, caricamento, errore, vuoto, successo.
 - **Caricamento con skeleton** che mantengono il layout (`aria-busy`), non «Caricamento…» come unico
   segnale; **empty state** con icona Lucide, titolo, spiegazione e azione quando esiste.
-- **Movimento 150–200 ms**, nessuna transizione più lunga, `prefers-reduced-motion` rispettato.
+- **Movimento 150–200 ms**; unica eccezione approvata (DC-128) la coreografia della pagina Conti
+  (`--motion-scene` 560 ms, `--motion-detail` 320 ms, `--motion-aura` 520 ms). `prefers-reduced-motion`
+  rispettato: il mazzo salta allo stato finale.
 - **Niente didascalie o spiegazioni di regole nelle pagine** (DC-098): restano avvisi, errori e
   stati vuoti.
 

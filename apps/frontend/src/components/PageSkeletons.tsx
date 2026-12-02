@@ -1,4 +1,5 @@
 import { useLocation } from "react-router-dom";
+import { AccountsMazzoSkeleton } from "./accounts/AccountsMazzoSkeleton";
 import { HomeSkeleton } from "./HomeSkeleton";
 
 /**
@@ -10,9 +11,11 @@ import { HomeSkeleton } from "./HomeSkeleton";
 function SkeletonHeading({
   title,
   eyebrow,
+  action = false,
 }: {
   title: string;
   eyebrow?: string;
+  action?: boolean;
 }) {
   return (
     <section className="page-heading">
@@ -20,6 +23,9 @@ function SkeletonHeading({
         {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
         <h1>{title}</h1>
       </div>
+      {action ? (
+        <span className="skeleton sk-button" aria-hidden="true" />
+      ) : null}
     </section>
   );
 }
@@ -93,91 +99,30 @@ function SkeletonFields({ fields = 3 }: { fields?: number }) {
   );
 }
 
-/** Pagine con form inline + elenco (Conti, Salvadanai). */
-function FormListSkeleton({
-  title,
-  eyebrow,
-}: {
-  title: string;
-  eyebrow: string;
-}) {
-  return (
-    <div className="stack-page" aria-busy="true">
-      <SkeletonHeading title={title} eyebrow={eyebrow} />
-      <section className="card">
-        <SkeletonFields fields={3} />
-        <div className="sk-actions">
-          <span className="skeleton sk-button" aria-hidden="true" />
-        </div>
-      </section>
-      <SkeletonCard rows={4} avatar />
-    </div>
-  );
-}
-
-/** Pagine con filtri + elenco (Movimenti, Cestino). */
-function FilterListSkeleton({
-  title,
-  eyebrow,
-  rows = 5,
-}: {
-  title: string;
-  eyebrow: string;
-  rows?: number;
-}) {
-  return (
-    <div className="stack-page" aria-busy="true">
-      <SkeletonHeading title={title} eyebrow={eyebrow} />
-      <section className="card">
-        <div className="sk-filters">
-          <span className="skeleton sk-pill" aria-hidden="true" />
-          <span className="skeleton sk-pill" aria-hidden="true" />
-          <span className="skeleton sk-field" aria-hidden="true" />
-          <span className="skeleton sk-field" aria-hidden="true" />
-        </div>
-      </section>
-      <SkeletonCard rows={rows} avatar />
-    </div>
-  );
-}
-
-/** Lista semplice (Automazioni). */
-function ListSkeleton({
-  title,
-  eyebrow,
-  cards = 1,
-}: {
-  title: string;
-  eyebrow: string;
-  cards?: number;
-}) {
-  return (
-    <div className="stack-page" aria-busy="true">
-      <SkeletonHeading title={title} eyebrow={eyebrow} />
-      {Array.from({ length: cards }, (_, index) => (
-        <SkeletonCard key={index} rows={index === 0 ? 4 : 3} avatar />
-      ))}
-    </div>
-  );
-}
-
-/** Investimenti: card riepilogo + elenco posizioni. */
+/** Investimenti: riepilogo a due colonne + elenco posizioni. */
 function InvestmentsSkeleton() {
   return (
     <div className="stack-page" aria-busy="true">
-      <SkeletonHeading title="Investimenti" eyebrow="Patrimonio" />
-      <section className="sk-stat-grid">
-        {[0, 1, 2, 3].map((index) => (
-          <div className="card" key={index}>
-            <SkeletonLine width={55} />
-            <span
-              className="skeleton sk-line tall sk-stat-value"
-              aria-hidden="true"
-            />
-          </div>
-        ))}
+      <SkeletonHeading title="Investimenti" eyebrow="Patrimonio" action />
+      <section className="card invest-summary">
+        <div className="invest-summary-main">
+          <SkeletonLine width={35} />
+          <span
+            className="skeleton sk-line tall sk-stat-value"
+            aria-hidden="true"
+          />
+          <SkeletonLine width={52} />
+        </div>
+        <div className="invest-summary-side">
+          {[0, 1, 2, 3].map((index) => (
+            <div key={index}>
+              <SkeletonLine width={62} />
+              <SkeletonLine width={38} />
+            </div>
+          ))}
+        </div>
       </section>
-      <SkeletonCard rows={4} avatar />
+      <SkeletonCard rows={3} avatar />
     </div>
   );
 }
@@ -186,18 +131,19 @@ function InvestmentsSkeleton() {
 function SettingsSkeleton({ title = "Impostazioni" }: { title?: string }) {
   return (
     <div className="stack-page profile-page" aria-busy="true">
-      <SkeletonHeading title={title} />
-      <section className="card">
-        <div className="sk-filters">
-          <span className="skeleton sk-field" aria-hidden="true" />
+      <section className="settings-intro">
+        <div className="settings-intro-text">
+          <p className="eyebrow">Account</p>
+          <h1>{title}</h1>
         </div>
+        <span className="skeleton sk-search" aria-hidden="true" />
       </section>
-      {[0, 1].map((index) => (
+      {[0, 1, 2].map((index) => (
         <section className="card" key={index}>
           <div className="card-heading">
             <SkeletonLine width={24} tall />
           </div>
-          <SkeletonFields fields={2} />
+          <SkeletonFields fields={index === 0 ? 3 : 2} />
         </section>
       ))}
     </div>
@@ -234,26 +180,37 @@ function SectionHeroSkeleton() {
   );
 }
 
-/** Amministrazione: card con tabelle/righe. */
+/** Amministrazione: prima card con titolo, poi sezioni. */
 function AdminSkeleton() {
   return (
     <div className="stack-page" aria-busy="true">
-      <SkeletonHeading title="Impostazioni globali" />
-      {[0, 1, 2].map((index) => (
-        <SkeletonCard key={index} rows={index === 0 ? 3 : 2} />
+      <section className="card">
+        <SkeletonLine width={22} />
+        <span className="skeleton sk-line tall" style={{ width: "58%" }} aria-hidden="true" />
+        <SkeletonFields fields={2} />
+      </section>
+      {[0, 1, 2, 3].map((index) => (
+        <SkeletonCard key={index} rows={index < 2 ? 2 : 3} />
       ))}
     </div>
   );
 }
 
-/** Import: area di caricamento + anteprima. */
+/** Import: modello, caricamento e anteprima in tre card. */
 function ImportSkeleton() {
   return (
     <div className="stack-page" aria-busy="true">
       <SkeletonHeading title="Importa movimenti" eyebrow="Movimenti" />
       <section className="card">
+        <SkeletonLine width={32} tall />
+        <SkeletonLine width={64} />
+        <div className="sk-actions">
+          <span className="skeleton sk-button" aria-hidden="true" />
+        </div>
+      </section>
+      <section className="card">
+        <SkeletonLine width={32} tall />
         <span className="skeleton sk-dropzone" aria-hidden="true" />
-        <SkeletonFields fields={2} />
         <div className="sk-actions">
           <span className="skeleton sk-button" aria-hidden="true" />
         </div>
@@ -263,22 +220,19 @@ function ImportSkeleton() {
   );
 }
 
-/** Accesso/setup/pending: card stretta centrata. */
+/** Accesso/setup/pending: logo, titolo e form nella card stretta. */
 function AuthSkeleton() {
   return (
     <div className="sk-auth" aria-busy="true">
       <div className="card narrow">
-        <div className="sk-profile-head">
-          <span className="skeleton sk-avatar large" aria-hidden="true" />
-          <div className="sk-profile-lines">
-            <SkeletonLine width={60} tall />
-            <SkeletonLine width={80} />
-          </div>
-        </div>
+        <span className="skeleton sk-auth-logo" aria-hidden="true" />
+        <span className="skeleton sk-line tall" style={{ width: "48%" }} aria-hidden="true" />
+        <SkeletonLine width={82} />
         <SkeletonFields fields={2} />
         <div className="sk-actions">
           <span className="skeleton sk-button" aria-hidden="true" />
         </div>
+        <SkeletonLine width={55} />
       </div>
     </div>
   );
@@ -294,20 +248,73 @@ function NotFoundSkeleton() {
 }
 
 export function MovementsSkeleton() {
-  return <FilterListSkeleton title="Movimenti" eyebrow="Registro" rows={5} />;
+  return (
+    <div className="stack-page" aria-busy="true">
+      <SkeletonHeading title="Movimenti" eyebrow="Registro" />
+      <div className="movement-composer-launch" aria-hidden="true">
+        <span className="skeleton sk-button" />
+        <span className="skeleton sk-button" />
+      </div>
+      <section className="card">
+        <div className="sk-filters">
+          <span className="skeleton sk-pill" aria-hidden="true" />
+          <span className="skeleton sk-pill" aria-hidden="true" />
+          <span className="skeleton sk-field" aria-hidden="true" />
+          <span className="skeleton sk-field" aria-hidden="true" />
+        </div>
+      </section>
+      <SkeletonCard rows={5} avatar />
+    </div>
+  );
 }
 
 export function AccountsSkeleton() {
-  return <FormListSkeleton title="Conti" eyebrow="Patrimonio" />;
+  return <AccountsMazzoSkeleton />;
 }
 
 export function SavingsSkeleton() {
-  return <FormListSkeleton title="Salvadanai" eyebrow="Accantonamenti" />;
+  return (
+    <div className="stack-page" aria-busy="true">
+      <SkeletonHeading title="Salvadanai" eyebrow="Accantonamenti" />
+      <div className="two-columns matched">
+        <section className="card">
+          <SkeletonLine width={34} tall />
+          <SkeletonFields fields={2} />
+          <div className="sk-actions">
+            <span className="skeleton sk-button" aria-hidden="true" />
+          </div>
+        </section>
+        <section className="card">
+          <SkeletonLine width={40} tall />
+          <SkeletonRows rows={3} avatar />
+        </section>
+      </div>
+    </div>
+  );
 }
 
 export function AutomationsSkeleton() {
   return (
-    <ListSkeleton title="Automazioni" eyebrow="Accantonamenti ricorrenti" cards={2} />
+    <div className="stack-page" aria-busy="true">
+      <SkeletonHeading
+        title="Automazioni"
+        eyebrow="Accantonamenti ricorrenti"
+        action
+      />
+      <div className="two-columns fill-row">
+        <section className="card">
+          <SkeletonLine width={38} tall />
+          <SkeletonFields fields={4} />
+          <div className="sk-actions">
+            <span className="skeleton sk-button" aria-hidden="true" />
+          </div>
+        </section>
+        <section className="card">
+          <SkeletonLine width={44} tall />
+          <SkeletonRows rows={2} avatar />
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -317,7 +324,17 @@ export function InvestmentsPageSkeleton() {
 
 export function TrashSkeleton() {
   return (
-    <FilterListSkeleton title="Elementi eliminati" eyebrow="Cestino" rows={4} />
+    <div className="stack-page" aria-busy="true">
+      <SkeletonHeading title="Elementi eliminati" eyebrow="Cestino" />
+      <section className="card">
+        <div className="sk-filters">
+          <span className="skeleton sk-field" aria-hidden="true" />
+          <span className="skeleton sk-field" aria-hidden="true" />
+          <span className="skeleton sk-field" aria-hidden="true" />
+        </div>
+      </section>
+      <SkeletonCard rows={4} avatar />
+    </div>
   );
 }
 

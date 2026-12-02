@@ -67,7 +67,7 @@ Le incoerenze attuali **non sono standard**: sono elencate come esistenti o prop
 5. Aggiorna nella stessa modifica i documenti di `design/` interessati.
 6. Esegui i controlli di [`verification.md`](./verification.md) e dichiara quelli non eseguiti.
 
-## Comandi verificati (stato: 2026-11-11, release `0.8.4`)
+## Comandi verificati (stato web/Android: 2026-11-11, release `0.8.4`; controlli design: 2026-12-02)
 
 ```bash
 # Web: typecheck + build (verdi, 0.8.4)
@@ -79,9 +79,15 @@ python3 docs/design/build/check_contrast.py
 # Controlli statici del design system (token, valori grezzi, parità web↔Android)
 python3 design/checks/check_design.py
 
-# Android (verde: assembleDebug, 31 test unitari, lint 0 errori; nessuna prova su device/emulatore)
+# Android (verde: assembleDebug, 66 test unitari, lint 0 errori; nessuna prova su device/emulatore)
 cd apps/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
+
+> **Aggiornamento 2026-12-02 (DC-128):** `check_design.py` e `check_contrast.py` sono verdi dopo
+> l'aggiunta dei token materiali, inchiostro e motion. Build/lint web e Android (`assembleDebug`,
+> `testDebugUnitTest`, `lintDebug`, `assembleRelease`) rieseguiti e verdi; la pagina Conti è
+> implementata e rilasciata nella `0.11.0`. L'APK è firmata con la chiave di release e
+> **pubblicata**; la prova visiva Android sul device è stata **eseguita e approvata**. Le verifiche 0.8.4 restano storiche.
 
 ## Come viene caricata la procedura
 

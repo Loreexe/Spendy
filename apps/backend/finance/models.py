@@ -366,11 +366,21 @@ class Account(SoftDeleteModel):
         CARD = "card", "Carta"
         OTHER = "other", "Altro"
 
+    class Color(models.TextChoices):
+        GREEN = "green", "Verde"
+        BLUE = "blue", "Blu"
+        PLUM = "plum", "Prugna"
+        CLAY = "clay", "Cognac"
+        FOREST = "forest", "Foresta"
+
     profile = models.ForeignKey(
         Profile, on_delete=models.CASCADE, related_name="accounts"
     )
     name = models.CharField(max_length=100)
     type = models.CharField(max_length=16, choices=Type.choices, default=Type.OTHER)
+    color = models.CharField(
+        max_length=16, choices=Color.choices, blank=True, default=""
+    )
     initial_balance = models.DecimalField(
         max_digits=12, decimal_places=2, default=ZERO
     )
@@ -393,6 +403,29 @@ class Account(SoftDeleteModel):
             )["total"]
             or ZERO
         )
+
+
+# Colori decorativi selezionabili per conto (DC-128, revisione 3).
+ACCOUNT_COLORS_BY_TYPE: dict[str, tuple[str, ...]] = {
+    Account.Type.CASH: ("clay", "forest"),
+    Account.Type.CHECKING: ("green", "blue", "plum"),
+    Account.Type.CARD: ("green", "blue", "plum"),
+    Account.Type.OTHER: ("green", "blue", "plum"),
+}
+DEFAULT_ACCOUNT_COLOR: dict[str, str] = {
+    Account.Type.CASH: "clay",
+    Account.Type.CHECKING: "green",
+    Account.Type.CARD: "green",
+    Account.Type.OTHER: "green",
+}
+
+
+def allowed_account_colors(account_type: str) -> tuple[str, ...]:
+    return ACCOUNT_COLORS_BY_TYPE.get(account_type, ACCOUNT_COLORS_BY_TYPE[Account.Type.OTHER])
+
+
+def default_account_color(account_type: str) -> str:
+    return DEFAULT_ACCOUNT_COLOR.get(account_type, "green")
 
 
 def account_can_be_purged(account: Account) -> bool:

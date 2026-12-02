@@ -7,14 +7,18 @@
 | Web (CSS) | [`apps/frontend/src/styles/tokens.css`](../apps/frontend/src/styles/tokens.css) | **fonte autorevole** di colori, raggi, ombre, movimento, font |
 | Web (consumo) | `apps/frontend/src/styles.css` e `apps/frontend/src/styles/*.css` | usano solo `var(--…)`; nessun valore di colore grezzo |
 | Android (proiezione) | `apps/android/app/src/main/java/com/loreexe/spendy/ui/theme/Color.kt`, `Theme.kt`, `Type.kt` | proiezione degli stessi token in Compose, con i nomi `Spendy*` |
+| Android (movimento) | `apps/android/app/src/main/java/com/loreexe/spendy/ui/theme/Motion.kt` | durate della coreografia in `SpendyMotion` |
 
 Non esiste `design/tokens/` perché lo stack ha già un tema centralizzato valido: creare una seconda
 sede di token sarebbe un sistema parallelo. `DESIGN.md` §03 riporta i valori e i contrasti; questo
 file descrive dove vivono, come si consumano e come si cambiano.
 
-## Categorie e nomi (non valori)
+## Categorie, nomi e ruoli
 
-I valori stanno in `tokens.css` e in `DESIGN.md` §03: qui non vengono ricopiati.
+I valori autorevoli stanno in `tokens.css` e nelle costanti Compose; `DESIGN.md` §03 li riporta
+per la normativa. La tabella dei materiali qui sotto è un **mirror di revisione** dei token
+appena approvati (DC-128), non una seconda fonte: se un valore cambia, cambia prima nel codice e
+poi qui e in `DESIGN.md`.
 
 - **Superfici**: `--bg0`, `--bg1`, `--bg2`, `--line`; sfondo composto `--page-background` (definito
   in `styles.css` a partire da `--glow1`, `--glow2`, `--bg0`).
@@ -25,7 +29,11 @@ I valori stanno in `tokens.css` e in `DESIGN.md` §03: qui non vengono ricopiati
 - **Forma**: `--radius` (18 px), `--radius-lg` (20 px), `--radius-pill` (999 px).
 - **Ombre e superfici fisse**: `--shadow-soft`, `--overlay`, `--scroll-shadow`, `--accent-glow`,
   `--warn-line`, `--qr-surface`.
-- **Movimento**: `--motion-fast` (150 ms), `--motion-base` (200 ms).
+- **Movimento**: `--motion-fast` (150 ms), `--motion-base` (200 ms), `--motion-skeleton`
+  (1600 ms, shimmer ambientale degli skeleton); eccezione DC-128 `--motion-scene`,
+  `--motion-detail`, `--motion-aura` (solo pagina Conti).
+- **Materiali decorativi** (DC-128, solo pagina Conti): `--mat-*`, `--wallet-*`, `--chip-*`,
+  `--aura-*`; non semantici, identici nei due temi.
 - **Tipografia**: famiglie e pesi in `@font-face` (`tokens.css`) e in `Type.kt`; la scala non è
   tokenizzata (vedi sotto).
 
@@ -66,13 +74,88 @@ Non sono violazioni: geometria specifica che non ha senso tokenizzare.
 - QR 190 px, avatar 44/96 px, logo e icone: taglie del componente.
 - `--page-background` usa due radial-gradient con dimensioni in px: geometria dell'alone.
 
+## Materiali decorativi, inchiostro e motion «Mazzo vivo» (DC-128, approvati il 2026-12-02)
+
+Approvati con la preview della pagina Conti. Sono **decorativi, non semantici**: non indicano
+entrate, uscite, stati o priorità. Web e Android usano gli stessi valori; gli oggetti restano
+scuri anche nel tema chiaro.
+
+### Materiali
+
+| Gruppo | Token | Valori | Ruolo |
+| --- | --- | --- | --- |
+| Carta verde | `--mat-green-1/2/3` | `#0a2a20` · `#116b50` · `#1db48b` | base scura · corpo · luce/bordo |
+| Carta blu | `--mat-blue-1/2/3` | `#0b1721` · `#1e3d55` · `#5eb1ef` | base scura · corpo · luce/bordo |
+| Argilla (contanti) | `--mat-clay-1/2/3` | `#28130e` · `#5a2b1d` · `#d08555` | tinta del gruppo contanti |
+| Carta prugna | `--mat-plum-1/2/3` | `#241020` · `#4d2344` · `#c77bab` | base scura · corpo · luce/bordo |
+| Portafoglio cognac | `--wallet-cognac-1/2/3` | `#4a2e1b` · `#2b190f` · `#160b06` | pelle chiara → scura |
+| Portafoglio foresta | `--wallet-forest-1/2/3` | `#1f3e2e` · `#10261a` · `#08140d` | pelle chiara → scura |
+| Chip oro | `--chip-1/2/3` | `#f3db9d` · `#bd9147` · `#7b571f` | luce · corpo · ombra |
+| Aloni | `--aura-green/blue/clay/plum` | `#1db48b` · `#5eb1ef` · `#c58a4a` · `#c77bab` | tinta dell'alone dietro il mazzo |
+| Inchiostro oggetti | `--object-ink` | `#f7fbf8` | testo su carte e oggetti scuri |
+| Inchiostro caldo | `--object-ink-warm` | `#f8ecdc` | testo sul portafoglio in pelle |
+
+- **Dove vivono**: nel blocco condiviso `:root, [data-theme="dark"]` di `tokens.css`, così valgono
+  anche nel tema chiaro senza essere duplicati; `Color.kt` li proietta in `SpendyMat*`,
+  `SpendyWallet*`, `SpendyChip*`, `SpendyAura*`, `SpendyObjectInk*`. Il blocco chiaro non li
+  ridefinisce.
+- **Aloni**: sono tinte autonome, non copie del terzo tono. `--aura-clay` è più caldo di
+  `--mat-clay-3`; gli altri tre coincidono. Opacità e blur sono geometria del componente.
+- **Inchiostro degli oggetti**: `--object-ink` `#f7fbf8` per carte e superfici,
+  `--object-ink-warm` `#f8ecdc` per il portafoglio in pelle. Sono fissi nei due temi. A piena
+  opacità, come riferimento, il contrasto è 6,20:1 (`--object-ink` su `--mat-green-2`) e
+  10,09–16,62:1 per il caldo sul portafoglio. Il **testo informativo piccolo** (tipo conto) usa
+  **alpha 0,90**: minimo effettivo **5,38:1** su `--mat-green-2` e ≥ **8,52:1** per il caldo sul
+  portafoglio. Il **brand/watermark SPENDY** resta a **0,55** ed è **decorativo, non soggetto ad
+  AA**. `--mat-*-3`, `--chip-*` e `--aura-*` **non sono fondi di testo**.
+- **Nessun colore grezzo**: il testo degli oggetti usa i due token; riflessi e velature usano
+  comunque valori derivati/token, non nuovi colori semantici.
+- **Uso**: solo pagina Conti (portafogli, carte, chip, aloni). Non si usano per importi, stati,
+  grafici o altre pagine; l'assegnazione del materiale è visiva e deterministica e il suo
+  allineamento tra web e Android è tracciato in [`platform-matrix.md`](./platform-matrix.md).
+  **Foresta è un token riservato**: il conto contanti singolo usa cognac su entrambi i client.
+
+### Motion
+
+| Token web | Costante Android | Valore | Uso |
+| --- | --- | --- | --- |
+| `--motion-fast` | durate standard | 150 ms | hover, focus, micro-stati |
+| `--motion-base` | durate standard | 200 ms | modali, fogli, pannelli |
+| `--motion-skeleton` | durate standard | **1600 ms** | shimmer ambientale degli skeleton |
+| `--motion-scene` | `SpendyMotion.SceneMs` | **560 ms** | mazzo, selezione carta, ventaglio |
+| `--motion-detail` | `SpendyMotion.DetailMs` | **320 ms** | cambio del dettaglio |
+| `--motion-aura` | `SpendyMotion.AuraMs` | **520 ms** | cambio di colore dell'alone |
+
+- **Eccezione approvata** alla regola 150–200 ms: vale solo per mazzo, dettaglio e alone della
+  pagina Conti. Controlli, hover, fogli, pulsanti e ogni altra pagina restano 150–200 ms.
+- Con `prefers-reduced-motion` o animazioni di sistema disattivate la coreografia e lo scroll
+  morbido si annullano: il mazzo salta allo stato finale, il dettaglio si aggiorna subito e la
+  lista resta accessibile.
+- Web: usare `var(--motion-scene)` ecc.; Android: `SpendyMotion`. Il controllo statico rifiuta
+  durate in ms scritte a mano nei CSS.
+- La preview usa un micro-fade del pannello di 160/180 ms: rientra nei controlli 150–200 ms. Il
+  cambio del **contenuto** del dettaglio usa `--motion-detail` 320 ms; non sono la stessa
+  transizione.
+
+### Verifiche collegate
+
+`python3 design/checks/check_design.py` verifica che i **30** token condivisi esistano, non siano
+ridefiniti nel tema chiaro, che materiali e inchiostro coincidano con `Color.kt` e che le durate
+coincidano con `Motion.kt`. `python3 docs/design/build/check_contrast.py` verifica `--object-ink`
+e `--object-ink-warm` sulle rispettive basi **al 90%**, il brand al 55% è escluso perché decorativo.
+Nessuno dei due controlla la composizione visiva o la posizione del testo: la regola «niente testo
+su `--mat-*-3`, `--chip-*`, `--aura-*`» resta una verifica manuale.
+
 ## Regole per modificare un token
 
-1. Modifica `tokens.css` (tema scuro e chiaro).
-2. Aggiorna la proiezione Android **nello stesso commit**; se la divergenza è intenzionale,
-   documentala in [`platform-matrix.md`](./platform-matrix.md) e in [`decisions.md`](./decisions.md)
-   (serve approvazione).
+1. Modifica `tokens.css` (tema scuro e chiaro); materiali e inchiostro DC-128 stanno nel blocco
+   condiviso `:root` e non vanno duplicati nel blocco chiaro.
+2. Aggiorna la proiezione Android **nello stesso commit** (`Color.kt`; per il motion `Motion.kt`);
+   se la divergenza è intenzionale, documentala in [`platform-matrix.md`](./platform-matrix.md) e
+   in [`decisions.md`](./decisions.md) (serve approvazione).
 3. Esegui `python3 docs/design/build/check_contrast.py` e `python3 design/checks/check_design.py`.
+   Per i materiali DC-128 il primo verifica l'inchiostro sulle basi; il secondo presenza, parità e
+   durate. Se aggiungi token, aggiorna le liste del controllo senza allentarlo.
 4. Aggiorna `DESIGN.md` §03 (tabella e contrasti) e, se cambia l'identità, proponi la decisione
    all'utente prima di procedere.
 5. Rigenera la tavola in `docs/design/` quando il valore è mostrato nella tavola (`build_html.py` +

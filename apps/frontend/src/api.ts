@@ -186,6 +186,7 @@ export interface SystemInfo {
 }
 
 export type AccountType = "cash" | "checking" | "card" | "other";
+export type AccountColor = "green" | "blue" | "plum" | "clay" | "forest";
 export type TransactionKind = "opening" | "income" | "expense" | "transfer";
 export type AutomationKind = "transfer" | "expense";
 export type AutomationIntervalUnit = "day" | "week" | "month" | "year";
@@ -203,6 +204,7 @@ export interface Account {
   name: string;
   type: AccountType;
   type_label: string;
+  color?: AccountColor | "";
   initial_balance: string;
   currency: string;
   archived: boolean;
@@ -1073,6 +1075,7 @@ export const api = {
   createAccount: (data: {
     name: string;
     type: AccountType;
+    color: AccountColor;
     initial_balance: string;
   }) =>
     request<Account>("/api/finance/accounts/", {
@@ -1082,7 +1085,12 @@ export const api = {
 
   updateAccount: (
     id: number,
-    data: Partial<{ name: string; type: AccountType; archived: boolean }>,
+    data: Partial<{
+      name: string;
+      type: AccountType;
+      color: AccountColor;
+      archived: boolean;
+    }>,
   ) =>
     request<Account>(`/api/finance/accounts/${id}/`, {
       method: "PATCH",

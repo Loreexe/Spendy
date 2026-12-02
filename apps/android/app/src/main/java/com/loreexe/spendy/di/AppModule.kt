@@ -59,7 +59,10 @@ object AppModule {
         val passphrase = keyStore.passphrase()
         return Room.databaseBuilder(context, SpendyDatabase::class.java, "spendy-local.db")
             .openHelperFactory(SupportFactory(passphrase))
-            .addMigrations(DatabaseMigrations.MIGRATION_6_7)
+            .addMigrations(
+                DatabaseMigrations.MIGRATION_6_7,
+                DatabaseMigrations.MIGRATION_7_8,
+            )
             .fallbackToDestructiveMigration()
             .build()
     }

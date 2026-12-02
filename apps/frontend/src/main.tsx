@@ -5,6 +5,7 @@ import "./styles.css";
 import "./styles/empty-state.css";
 import "./styles/inline-message.css";
 import "./styles/mcp.css";
+import "./styles/accounts.css";
 import { applyTheme, getInitialTheme, watchSystemTheme } from "./theme";
 
 applyTheme(getInitialTheme());

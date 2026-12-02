@@ -8,7 +8,7 @@ senza integrazioni bancarie.
 
 ![CI](https://github.com/Loreexe/Spendy/actions/workflows/ci.yml/badge.svg)![Release](https://img.shields.io/github/v/release/Loreexe/Spendy?label=release)![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
-> **Stato:** release `v0.10.0`. Livello
+> **Stato:** release `v0.11.0`. Livello
 > operativo del **design system** in `design/` (catalogo componenti, token, layout,
 > matrice piattaforme, verifiche) e controlli automatici in CI. La **Dashboard**
 > diventa **Home**: portafoglio nella card saldo, grafici, elenchi di conti e salvadanai
@@ -17,6 +17,7 @@ senza integrazioni bancarie.
 > un catalogo Lucide. Su Android la barra ha **Home, Movimenti, Salvadanai,
 > Investimenti, Automazioni**, l'avatar è in alto a destra e i Conti si aprono dal
 > portafoglio; l'archivio personale passa allo **schema 5** con ora e icone.
+> La **0.11.0** trasforma la pagina **Conti** in un **mazzo vivo**: portafogli e carte da sfogliare, con il mazzo verticale su telefono e web mobile e lo **showroom** con ventaglio ordinato sul web desktop; il **colore del conto** è selezionabile e sincronizzato tra web e telefono, gli skeleton seguono la forma reale e le banconote non sporgono più dal portafoglio. Backend con migrazione `finance.0015_account_color`, Android con archivio Room 8 e APK aggiornabile in place dalla `0.10.0`.
 > La **0.10.0** rende il grafico della Home **esplorabile** (tooltip, crosshair, legenda attiva e tastiera sul web; tap/drag su Android), usa il **conto dell’ultima spesa** come default e ordina conti e salvadanai per **ultimo utilizzo**. La categoria può essere scelta **automaticamente** da una piccola rete neurale per profilo, con fallback alle regole e ad «Altro»; la scelta manuale resta sempre rispettata. Include inoltre l’**avviso di nuova versione** su Android, le correzioni della revisione (catalogo MCP, prestazioni dashboard, pulizia di CSS e codice) e una **nuova chiave di firma Android**: chi ha l’app installata deve esportare l’archivio locale e reinstallare l’APK, perché l’aggiornamento in place non è possibile.
 > La **0.9.4** aggiunge su Android l’**avviso di nuova versione** in sovraimpressione: versione, prima parte delle note in Markdown, «Scarica» che apre la release e «Ignora» per versione. Raccoglie inoltre le correzioni della revisione: catalogo MCP allineato, prestazioni della dashboard, pulizia di CSS e codice e coerenza dell’interfaccia. Nessun cambio di dati o di comportamento contabile.
 > La **0.9.3** introduce una **nuova chiave di firma Android**: se hai l’app installata con un archivio locale, esportalo prima di installare la nuova APK; la firma è cambiata e l’aggiornamento in place non è possibile. I dati sul server restano. La nuova chiave è documentata in [apps/android/README.md](apps/android/README.md#firma-release) e va salvata nel password manager. La **0.9.2** corregge l’health check dell’aggiornamento quando il frontend è pubblicato su un IP LAN. La **0.9.1** corregge e rifinisce la sezione MCP: guida a endpoint e token con copia dell’header completo, matrice dei permessi ridisegnata per area, messaggi di errore più chiari e rifiuto esplicito dei token non MCP. La **0.9.0** aveva aggiunto il **server MCP opzionale** (token per client, permessi per operazione, tag AI, audit e toggle dal pannello admin), la **2FA TOTP dell'admin**, il registro attività, le sessioni a 12 ore/2 ore, gli alert operativi e il backup esteso. La **0.8.6** aveva introdotto il **nuovo flusso guidato per registrare i movimenti** su web e
@@ -361,8 +362,8 @@ verifica il tag, crea un backup locale, attiva la pagina di manutenzione,
 ricostruisce lo stack e fa rollback in caso di errore:
 
 ```bash
-./scripts/update.sh --dry-run v0.10.0
-./scripts/update.sh v0.10.0
+./scripts/update.sh --dry-run v0.11.0
+./scripts/update.sh v0.11.0
 ```
 
 Dettagli e limiti in [deploy/README.md](deploy/README.md#aggiornamento-a-una-release).

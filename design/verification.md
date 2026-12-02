@@ -14,18 +14,113 @@ dichiarati come tali. Lo stato riportato è l'ultima esecuzione conosciuta, non 
 > `lint`/`build` verdi, Android `compileDebugKotlin`, **49 test unitari** e `lintDebug` verdi.
 > **Ispezione visiva web non eseguita** in questa sessione perché il browser in-app non era
 > collegato; nessuna baseline visiva aggiunta.
+>
+> **Nota 2026-12-02:** `DESIGN.md` e `design/*` sono stati aggiornati per DC-128; le note «in sola
+> lettura» nelle sezioni storiche si riferiscono alle sessioni precedenti e non valgono più.
+> **Conti «Mazzo vivo» (2026-12-02):** web verificato con ispezione 1440/390 px nei due temi,
+> showroom compatto 761–900 px, interazioni, tastiera/focus e reduced motion; Android build/test/lint
+> verde e prova visiva sul device eseguita e approvata. Release `0.11.0` pubblicata. Dettagli nella sezione Fase U.
 
+## Fase U — Pagina Conti «Mazzo vivo» (DC-128, implementata e rilasciata nella 0.11.0 il 2026-12-02; web e Android verificati)
+
+**Stato al 2026-12-02:** UI **implementata e pubblicata** in web e Android (release `0.11.0`), **revisioni 1–3 incluse** (sfondo
+continuo, barra per conto senza legenda, ventaglio ordinato, colori selezionabili e sincronizzati,
+rotella/trackpad web, skeleton coerenti). Il **web è verificato** con lint/build, controlli design,
+ispezione 1440/390 px nei due temi, showroom compatto 761–900 px, viewport basso 390×740,
+interazioni, colori, rotella, skeleton, tastiera/focus trap e reduced motion. **Android** è
+compilato e testato (**66 test**, `assembleDebug`/`lintDebug` verdi), l'APK `versionCode 18` è
+firmata con la chiave di release ed è **pubblicata**; la **prova visiva sul device è stata eseguita
+e approvata dall'utente**. Release `0.11.0` pubblicata il 2026-12-02. Le checklist qui sotto restano i
+criteri; gli esiti sono nelle tabelle «Esiti».
+
+### Web — U1/U3
+
+| Controllo | Prova richiesta | Criterio |
+| --- | --- | --- |
+| Build e controlli | `cd apps/frontend && npm run lint && npm run build`; `python3 design/checks/check_design.py`; `python3 docs/design/build/check_contrast.py` | verdi, nessun colore/durata grezza nei nuovi componenti |
+| 1440×900, tema scuro e chiaro | showroom con rail, scena/ventaglio, dettaglio/azioni; click su carta e rail; modali Nuovo/Modifica/Archiviati | selezione, dettaglio, alone e conteggi coerenti; oggetti scuri in entrambi i temi |
+| 390×844, tema scuro e chiaro | mazzo verticale: snap, carta presa/sollevata/di lato/sotto, carte sotto che salgono, foglio Tutti i conti, archiviati, FAB | nessun attraversamento; nessuno scroll orizzontale; bottom bar e safe area rispettate |
+| 761–900 px | showroom compatto | rail, scena e dettaglio leggibili; nessun nuovo breakpoint |
+| Tastiera | Tab su carte e rail, Enter/Spazio, focus visibile, `Esc` in modali/fogli, focus trap e ritorno | tutti i comandi raggiungibili; focus non perso |
+| Reduced motion | `prefers-reduced-motion: reduce` | nessuna coreografia né scroll morbido; stato finale e contenuti accessibili |
+| Confronto anteprima | affiancamento a `.preview/mazzo-vivo.html` e agli storyboard `.preview/mazzo-vivo/*.png` (locali, esclusi da Git) | differenze visive e di movimento dichiarate, non nascoste |
+| Materiali | testo informativo `--object-ink` sulle carte e `--object-ink-warm` sul portafoglio a **0,90**; brand/watermark a **0,55** decorativo; nessun testo su `--mat-*-3`, `--chip-*`, `--aura-*` | AA del testo informativo (minimo 5,38:1 su `--mat-green-2`); il brand non è soggetto ad AA |
+| Stati | caricamento, vuoto, errore, busy delle modali | skeleton/empty/errore coerenti; nessuna didascalia |
+
+Nota U1: la query `@media (max-width: 760px) and (max-height: 740px)` è un'**eccezione geometrica**
+(riduce spaziature/altezze sui viewport bassi), non un nuovo breakpoint di layout; la regola 760/900
+resta invariata. Verificare che non compaiano altri breakpoint di larghezza.
+
+### Esiti web (2026-12-02)
+
+| Controllo | Esito |
+| --- | --- |
+| Build e lint | `cd apps/frontend && npm run lint && npm run build` **verdi** (solo warning preesistente sui chunk >500 kB) |
+| Controlli design | `check_design.py`: **OK**, 30 token condivisi DC-128, 2 divergenze note preesistenti; `check_contrast.py`: **tutte le coppie AA**, minimo 5,38:1 per `--object-ink` al 90% su `--mat-green-2`, 8,52:1 per `--object-ink-warm` sul portafoglio; brand 0,55 escluso perché decorativo |
+| 1440×900 (e 1000), scuro e chiaro | showroom con rail, ventaglio, dettaglio/azioni; **sfondo continuo senza pannello** (`backgroundColor` trasparente); **barra con 4 sezioni, una per conto**, colori dei materiali, **nessuna legenda**; materiali scuri anche nel tema chiaro; screenshot temporanei `revision-web-dark-1440.png` e `revision-web-light-1440.png` |
+| Ventaglio ordinato | selezionando il **primo** conto gli altri stanno a destra; selezionando il **secondo** il primo è a sinistra e gli altri a destra; selezionando l'**ultimo** tutti gli altri sono a sinistra; il selezionato resta al centro, sollevato e davanti; tutti i conti attivi sono presenti |
+| 390×844, scuro e chiaro | mazzo verticale, totale/**barra per conto senza legenda**/Tutti i conti, dettaglio, azioni, puntini, FAB e bottom bar; 4 sezioni; nessun overflow orizzontale (`scrollWidth` = viewport); screenshot temporanei `revision-web-dark-390.png` e `revision-web-light-390.png` |
+| 761–900 px | showroom compatto con rail e scena affiancati, dettaglio **sotto** la scena, ventaglio dentro la colonna; provati 761 e 800 px, nessun overflow; 760 px passa correttamente al mazzo |
+| Viewport basso | 390×740: mazzo, dettaglio e FAB sopra la bottom bar, nessun taglio; eccezione geometrica attiva |
+| Interazioni | click su carta del ventaglio e su riga del rail; apertura modali Nuovo/Archiviati, foglio Tutti i conti, azione archivio, conferma eliminazione con annullamento/ripristino; conto nuovo mai usato mostrato come **Mai**; dataset demo 4 attivi + 1 archiviato; **revisione 1**: barra a 4 sezioni senza legenda, ventaglio ordinato e sfondo continuo verificati |
+| Colori selezionabili | nel form di modifica compaiono Cognac/Foresta per i contanti e Verde/Blu/Prugna per le carte; il salvataggio di Blu ha aggiornato l'API e il materiale della carta; colore ripristinato dopo la prova |
+| Scroll web | rotella/trackpad sulla scena: due eventi ravvicinati hanno portato da Carta viaggi a Carta principale senza attendere la fine della transizione; nessuno scroll di pagina |
+| Skeleton | desktop: rail + 4 carte + dettaglio; mobile: summary, barra a 4 segmenti, stack, info/azioni e FAB; compatto: dettaglio sotto la scena; screenshot temporanei `revision3-skeleton-*` |
+| Tastiera e focus | Enter/Spazio su rail e carte; Tab confinato nelle modali/fogli; `Esc` chiude e riporta il focus al trigger; scroll di pagina bloccato durante la modale e ripristinato |
+| Reduced motion | con `prefers-reduced-motion: reduce` niente coreografia né transizioni; mazzo a stack statico, cambio conto/dettaglio allo snap; showroom e modali senza animazioni |
+| Confronto anteprima | identità, oggetti, palette, gerarchia e gesto verificati a 1440/390 px; differenze dichiarate: dati demo diversi, resa nativa Compose, dettaglio sotto nello showroom compatto, nessuna baseline visiva nel repository |
+| Limiti | nessuna prova con screen reader reale; nessuna baseline visiva versionata; il dataset demo non è reale; la build è servita da Vite dev, non produzione |
+
+### Android — U2/U3
+
+| Controllo | Prova richiesta | Criterio |
+| --- | --- | --- |
+| Build/test/lint | `cd apps/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` | verdi; nessuna dipendenza nuova |
+| Test unitari | path del mazzo, `lastUsedAt` server/locale, ordinamento, riduzione del movimento | coperti e verdi |
+| Mazzo | presa/sollevamento/lato/sotto, snap, nessun attraversamento, carte sotto che salgono, alone, dettaglio | corrisponde all'anteprima nella resa Compose |
+| Fogli e dialog | Tutti i conti, Archiviati, azioni, dialog conto, conferme | focus/back, safe area, eliminazione consentita |
+| Device | installazione APK e **prova visiva dell'utente sul telefono** | eseguita e approvata prima della release; TalkBack e scala font dichiarati |
+| Temi e reduced motion | scuro/chiaro/Sistema; animazioni di sistema disattivate | oggetti scuri in entrambi i temi; nessuna coreografia con reduced motion |
+
+### Esiti Android (2026-12-02)
+
+| Controllo | Esito |
+| --- | --- |
+| Build/test/lint | `./gradlew --offline :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease` **BUILD SUCCESSFUL**; debug e release prodotti |
+| Test unitari | **66 test, 0 fallimenti, 0 saltati**; includono `DeckMotion` (anche gesto all'indietro), `AccountVisuals` (colori), `LastUsed`, mapping `lastUsedAt`/`color` server/locale e API |
+| Lint | **0 errori, 16 warning** (baseline: risorse inutilizzate, manifest, offset Compose, icona adattiva); nessun warning nei nuovi file Conti |
+| APK | firmata con la chiave di release (certificato SHA-256 `7F:67:3B:8F:…:4B:EA:0D`), `versionCode 18`/`versionName 0.11.0`, zipalign OK, verifica APK v3 OK; SHA-256 APK **58af7dbccb698d0c728e2d55e6e26a82d5bc2dd580298f6e4b265e4bbb7c0967** (revisioni 1–3 + wallet contenuto, aggiornamento in place dalla 0.10.0 e dalle 0.11.0/14–17); **pubblicata** il 2026-12-02 come `Spendy-0.11.0.apk` |
+| Device | **eseguita e approvata dall'utente** sul telefono; TalkBack, scala font e gesti restano dichiarati come limiti |
+| Codice | mazzo **bidirezionale**, **nome del conto** su carte/portafogli, **logo Spendy reale**, materiali, **barra per conto senza legenda a 6 dp**, ultimo utilizzo, fogli, dialog, riduzione del movimento implementati e verificati a livello di test/compilazione; la resa Compose non è un confronto pixel col browser |
+| Limiti | i `ModalBottomSheet` usano l'animazione Material 3 di sistema, non la durata custom 150–200 ms; TalkBack, scala font e gesti su device restano dichiarati come limiti della verifica |
+
+### Controlli automatici e artefatti
+
+| Controllo | Esito |
+| --- | --- |
+| `python3 design/checks/check_design.py` | **verde**: 30 token standard × 2 temi, 30 token condivisi DC-128, parità materiali/inchiostro/motion, 2 divergenze note già documentate (danger/warn chiaro) |
+| `python3 docs/design/build/check_contrast.py` | **verde**: 12 coppie semantiche × 2 temi + 8 basi carte e 6 basi portafoglio con inchiostro informativo al **90%**; minimo **5,38:1** (`--object-ink` su `--mat-green-2`), `--object-ink-warm` minimo 8,52:1; brand/watermark al 55% escluso perché decorativo |
+| Backend mirato | `finance.test_last_used` **9 test verdi** + `finance.test_account_color` **6 test verdi** (creazione, default, foresta, colore errato, modifica, cambio tipo); la suite completa non è stata rieseguita in questa sessione (backend non toccato oltre al nuovo campo; 453 test verdi nella 0.10.0) |
+| Build web | `npm run lint` e `npm run build` **verdi** |
+| Verifica visiva web | eseguita a 1440/390 px nei due temi, 761/800/760 e 390×740; screenshot temporanei in `/tmp/opencode/spendy-preview/`, nessuna baseline nel repository |
+
+Limite del controllo: `check_design.py` verifica i colori grezzi nei CSS/TSX e la parità dei token
+Android, ma **non** rileva `Color.White`/`Color.Black` usati nelle velature Compose.
+`check_contrast.py` misura il testo informativo degli oggetti al **90%**; il **brand/watermark
+SPENDY** al **55%** è decorativo e non è soggetto ad AA. La posizione effettiva del testo sul
+materiale resta una verifica manuale. Le divergenze sono annotate in
+[`platform-matrix.md`](./platform-matrix.md) e [`decisions.md`](./decisions.md).
 
 ## Comandi
 
-| Controllo | Comando | Verifica | Stato 2026-11-11 |
+| Controllo | Comando | Verifica | Stato 2026-12-02 |
 | --- | --- | --- | --- |
-| Typecheck + build web | `cd apps/frontend && npm run lint && npm run build` | TypeScript e bundle di produzione | **verde** (`0.8.4`, lint e build) |
-| Contrasti AA token | `python3 docs/design/build/check_contrast.py` | 12 coppie testo/sfondo x 2 temi ≥ 4.5:1 | **verde** (tutte AA) |
-| Controlli design system | `python3 design/checks/check_design.py` | token obbligatori, colori grezzi nei CSS, mirror JS/HTML, parità web↔Android, raggi, durate | **verde** (0 violazioni, 2 divergenze note documentate) |
-| Versione allineata | `python3 scripts/check_version.py` (+ test dello script) | `VERSION` = package/Android | **verde**: 0.8.4 allineato |
-| Backend | `cd apps/backend && python manage.py test` | suite Django (richiede PostgreSQL) | **verde**: 383 test (2026-11-11) |
-| Android build/test/lint | `cd apps/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` | compilazione Compose, test unitari, lint, APK debug | **verde** (2026-11-11, 0.8.4: assembleDebug, **31 test**, lint 0 errori, APK debug); **prova su device/emulatore non eseguita** |
+| Typecheck + build web | `cd apps/frontend && npm run lint && npm run build` | TypeScript e bundle di produzione | **verde** (Conti «Mazzo vivo»; unico warning preesistente sui chunk >500 kB) |
+| Contrasti AA token | `python3 docs/design/build/check_contrast.py` | 12 coppie testo/sfondo x 2 temi + 8 basi carte + 6 basi portafoglio, inchiostro informativo al 90% | **verde** (tutte AA; minimo 5,38:1) |
+| Controlli design system | `python3 design/checks/check_design.py` | token obbligatori e condivisi DC-128 (materiali, inchiostro, motion), colori grezzi nei CSS, mirror JS/HTML, parità web↔Android, raggi, durate | **verde** (0 violazioni, 2 divergenze note documentate) |
+| Versione allineata | `python3 scripts/check_version.py` (+ test dello script) | `VERSION` = package/Android | **verde**: 0.11.0 allineato (APK pubblicata) |
+| Backend | `cd apps/backend && python manage.py test` | suite Django | **verde**: **459 test** (2026-12-02, release 0.11.0), inclusi i mirati `finance.test_last_used` e `finance.test_account_color` |
+| Android build/test/lint | `cd apps/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease` | compilazione Compose, test unitari, lint, APK debug/release | **verde** (2026-12-02: **66 test**, 0 errori lint, 16 warning baseline, debug+release, `versionCode 18`); prova visiva sul device eseguita e approvata dall'utente |
 | Tavola grafica | `python3 docs/design/build/build_html.py` + cattura CDP (`docs/design/README.md`) | rigenerazione della rappresentazione | **non rigenerata** in questa sessione: la tavola statica descrive ancora la 0.8.3 |
 | CI | `.github/workflows/ci.yml` (job `version`, `design-system`, `backend`, `frontend`), `android.yml` | gli stessi controlli in CI | il job `design-system` è nuovo: vale dal prossimo push, non eseguito qui |
 

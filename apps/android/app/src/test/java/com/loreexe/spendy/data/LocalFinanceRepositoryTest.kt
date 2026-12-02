@@ -286,10 +286,14 @@ class LocalFinanceRepositoryTest {
             FakeDao(accounts, transactions, savings = savings),
         )
 
+        val mappedAccounts = repository.accounts().getOrThrow()
         assertEquals(
             listOf("b", "a", "c"),
-            repository.accounts().getOrThrow().map { it.uuid },
+            mappedAccounts.map { it.uuid },
         )
+        assertEquals("2026-11-02T12:00", mappedAccounts[0].lastUsedAt)
+        assertEquals("2026-11-01T12:00", mappedAccounts[1].lastUsedAt)
+        assertEquals(null, mappedAccounts[2].lastUsedAt)
         assertEquals(
             listOf("s2", "s1"),
             repository.savings().getOrThrow().map { it.uuid },

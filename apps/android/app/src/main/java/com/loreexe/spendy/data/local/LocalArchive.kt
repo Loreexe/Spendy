@@ -28,6 +28,7 @@ data class ArchiveAccount(
     val uuid: String,
     val name: String,
     val type: String = "cash",
+    val color: String = "",
     val initialBalanceCents: Long = 0,
     val archived: Boolean = false,
 )
