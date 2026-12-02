@@ -43,8 +43,8 @@ non usare per nuovo codice (serve approvazione per dichiararlo tale).
   compilato e testato (`assembleDebug`, test unitari, `lintDebug` verdi); l'APK è
   firmata con la chiave di release e **pubblicata**; la **prova visiva sul device è stata
   eseguita e approvata dall'utente**. La versione di prodotto **0.11.0** è **rilasciata** il
-  2026-12-02 (stessa chiave release, `versionCode 18`, tag `v0.11.0`, push, GitHub release e
-  aggiornamento LXC).
+  2026-12-02 (stessa chiave release, `versionCode 18`, tag `v0.11.0`, push e GitHub release);
+  LXC di produzione da aggiornare.
 - **Layout:** showroom a tre colonne sul web desktop con **sfondo continuo** (niente pannello),
   showroom compatto 761–900 px (rail e scena affiancati, dettaglio sotto la scena), mazzo verticale
   su web mobile (≤760 px) e Android. Nessun nuovo breakpoint: si usano 760 e 900.
