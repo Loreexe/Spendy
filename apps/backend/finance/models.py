@@ -298,11 +298,14 @@ def purge_trash() -> int:
 
     cutoff = timezone.now() - timedelta(days=TRASH_RETENTION_DAYS)
     removed = 0
+    # Prima le operazioni di investimento (che proteggono il movimento) e le
+    # posizioni (che proteggono le operazioni), poi i movimenti: altrimenti la
+    # cancellazione fisica incontra i vincoli PROTECT (BUG-048).
     for model in (
-        Transaction,
-        Automation,
         InvestmentOperation,
         InvestmentPosition,
+        Transaction,
+        Automation,
         SavingsAccount,
         Account,
         Category,
@@ -312,6 +315,10 @@ def purge_trash() -> int:
             is_deleted=True, deleted_at__lt=cutoff
         ):
             if isinstance(entry, Account) and not account_can_be_purged(entry):
+                continue
+            if isinstance(entry, SavingsAccount) and not savings_can_be_purged(
+                entry
+            ):
                 continue
             entry.delete()
             removed += 1
@@ -431,12 +438,25 @@ def default_account_color(account_type: str) -> str:
 def account_can_be_purged(account: Account) -> bool:
     """Un conto si può eliminare definitivamente solo senza dipendenze.
 
-    Movimenti (anche nel cestino) e automazioni collegate impediscono la
-    cancellazione: i dati storici andrebbero persi.
+    Movimenti (anche nel cestino), salvadanai e automazioni collegate
+    impediscono la cancellazione: i dati storici andrebbero persi.
     """
     if Transaction.all_objects.filter(lines__account=account).exists():
         return False
+    if account.savings_accounts.exists():
+        return False
     return not Automation.all_objects.filter(source_account=account).exists()
+
+
+def savings_can_be_purged(savings: "SavingsAccount") -> bool:
+    """Un salvadanaio con storico non si elimina definitivamente.
+
+    Le righe dei movimenti puntano al salvadanaio in CASCADE: cancellarlo
+    fisicamente toglierebbe anche lo storico dei movimenti collegati.
+    """
+    if Transaction.all_objects.filter(lines__savings=savings).exists():
+        return False
+    return not Automation.all_objects.filter(savings=savings).exists()
 
 
 class SavingsAccount(SoftDeleteModel):
@@ -448,6 +468,16 @@ class SavingsAccount(SoftDeleteModel):
     name = models.CharField(max_length=100)
     backing_account = models.ForeignKey(
         Account, on_delete=models.PROTECT, related_name="savings_accounts"
+    )
+    # Movimento tecnico creato all'eliminazione per riportare il saldo residuo
+    # sul conto di appoggio. Serve al ripristino dal cestino per rimuoverlo ed
+    # evitare che lo stesso denaro risulti due volte (BUG-044).
+    closing_transaction = models.OneToOneField(
+        "Transaction",
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

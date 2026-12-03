@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 import javax.inject.Inject
 import androidx.compose.ui.res.painterResource
 
@@ -81,6 +82,7 @@ data class InvestmentsUiState(
     val retryDetail: InvestmentPositionData? = null,
     val saving: Boolean = false,
     val dialog: String? = null,
+    val editingOperation: InvestmentOperationData? = null,
 )
 
 @HiltViewModel
@@ -154,9 +156,16 @@ class InvestmentsViewModel @Inject constructor(
                 }
         }
     }
-    fun openOperation(kind: String) = _state.update { it.copy(dialog = "operation-$kind") }
-    fun closeDialog() = _state.update { it.copy(dialog = null) }
-    fun closeDetail() = _state.update { it.copy(detail = null, dialog = null) }
+    fun openOperation(kind: String) = _state.update {
+        it.copy(dialog = "operation-$kind", editingOperation = null)
+    }
+    fun editOperation(operation: InvestmentOperationData) = _state.update {
+        it.copy(dialog = "operation-${operation.kind}", editingOperation = operation)
+    }
+    fun closeDialog() = _state.update { it.copy(dialog = null, editingOperation = null) }
+    fun closeDetail() = _state.update {
+        it.copy(detail = null, dialog = null, editingOperation = null)
+    }
 
     fun createPosition(position: NewInvestmentPosition) {
         viewModelScope.launch {
@@ -171,16 +180,29 @@ class InvestmentsViewModel @Inject constructor(
 
     fun addOperation(operation: NewInvestmentOperation) {
         val detail = _state.value.detail ?: return
+        val editing = _state.value.editingOperation
         viewModelScope.launch {
             _state.update { it.copy(saving = true, error = null) }
-            repository.addInvestmentOperation(detail.position, operation)
+            val result = if (editing != null) {
+                repository.updateInvestmentOperation(editing, operation)
+            } else {
+                repository.addInvestmentOperation(detail.position, operation)
+            }
+            result
                 .onSuccess {
-                    _state.update { it.copy(saving = false, dialog = null) }
+                    _state.update {
+                        it.copy(saving = false, dialog = null, editingOperation = null)
+                    }
                     load()
                     openDetail(detail.position)
                 }
                 .onFailure {
-                    _state.update { it.copy(saving = false, error = "Impossibile salvare l'operazione.") }
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            error = "Impossibile salvare l'operazione.",
+                        )
+                    }
                 }
         }
     }
@@ -355,6 +377,7 @@ fun InvestmentsScreen(
                 saving = state.saving,
                 onDismiss = viewModel::closeDetail,
                 onAddOperation = viewModel::openOperation,
+                onEditOperation = viewModel::editOperation,
                 onDeleteOperation = viewModel::deleteOperation,
                 onArchive = { viewModel.archive(detail.position, !detail.position.archived) },
             )
@@ -364,6 +387,7 @@ fun InvestmentsScreen(
             val kind = dialog.removePrefix("operation-")
             AddOperationDialog(
                 kind = kind,
+                editing = state.editingOperation,
                 saving = state.saving,
                 onDismiss = viewModel::closeDialog,
                 onSave = viewModel::addOperation,
@@ -505,6 +529,7 @@ private fun PositionDetailDialog(
     saving: Boolean,
     onDismiss: () -> Unit,
     onAddOperation: (String) -> Unit,
+    onEditOperation: (InvestmentOperationData) -> Unit,
     onDeleteOperation: (InvestmentOperationData) -> Unit,
     onArchive: () -> Unit,
 ) {
@@ -547,6 +572,7 @@ private fun PositionDetailDialog(
                                 )
                             }
                             OverflowMenu(
+                                onEdit = { onEditOperation(operation) },
                                 onDelete = { onDeleteOperation(operation) },
                                 deleteLabel = "Elimina operazione",
                             )
@@ -567,27 +593,55 @@ private fun PositionDetailDialog(
 @Composable
 private fun AddOperationDialog(
     kind: String,
+    editing: InvestmentOperationData?,
     saving: Boolean,
     onDismiss: () -> Unit,
     onSave: (NewInvestmentOperation) -> Unit,
 ) {
-    var date by remember { mutableStateOf(LocalDate.now().toString()) }
-    var quantity by remember { mutableStateOf("") }
-    var unitPrice by remember { mutableStateOf("") }
-    var total by remember { mutableStateOf("") }
-    var commission by remember { mutableStateOf("0.00") }
-    var amount by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
+    fun decimalText(value: String?): String {
+        val number = value?.toBigDecimalOrNull() ?: return ""
+        return number.stripTrailingZeros().toPlainString()
+    }
+    fun moneyText(cents: Long?): String =
+        cents?.let { String.format(Locale.US, "%.2f", it / 100.0) } ?: ""
+
+    var date by remember(editing?.uuid) {
+        mutableStateOf(editing?.date ?: LocalDate.now().toString())
+    }
+    var quantity by remember(editing?.uuid) {
+        mutableStateOf(if (kind == "dividend") "" else decimalText(editing?.quantity))
+    }
+    var unitPrice by remember(editing?.uuid) {
+        mutableStateOf(if (kind == "dividend") "" else decimalText(editing?.unitPrice))
+    }
+    var total by remember(editing?.uuid) { mutableStateOf("") }
+    var commission by remember(editing?.uuid) {
+        mutableStateOf(
+            if (kind == "dividend" || kind == "opening") "0.00"
+            else moneyText(editing?.commissionCents).ifBlank { "0.00" },
+        )
+    }
+    var amount by remember(editing?.uuid) {
+        mutableStateOf(if (kind == "dividend") moneyText(editing?.cashCents) else "")
+    }
+    var description by remember(editing?.uuid) {
+        mutableStateOf(editing?.description ?: "")
+    }
     val provided = listOf(quantity, unitPrice, total).count { it.isNotBlank() }
     val valid = if (kind == "dividend") amount.isNotBlank() else provided == 2
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                when (kind) {
-                    "buy" -> stringResource(R.string.investments_buy)
-                    "sell" -> stringResource(R.string.investments_sell)
-                    else -> stringResource(R.string.investments_dividend)
+                if (editing != null) {
+                    "Modifica operazione"
+                } else {
+                    when (kind) {
+                        "opening" -> "Apertura"
+                        "buy" -> stringResource(R.string.investments_buy)
+                        "sell" -> stringResource(R.string.investments_sell)
+                        else -> stringResource(R.string.investments_dividend)
+                    }
                 },
             )
         },
@@ -601,7 +655,9 @@ private fun AddOperationDialog(
                     OutlinedTextField(quantity, { quantity = it }, label = { Text(stringResource(R.string.investments_quantity)) }, singleLine = true)
                     OutlinedTextField(unitPrice, { unitPrice = it }, label = { Text(stringResource(R.string.investments_unit_price)) }, singleLine = true)
                     OutlinedTextField(total, { total = it }, label = { Text(stringResource(R.string.investments_total)) }, singleLine = true)
-                    OutlinedTextField(commission, { commission = it }, label = { Text(stringResource(R.string.investments_commission)) }, singleLine = true)
+                    if (kind != "opening") {
+                        OutlinedTextField(commission, { commission = it }, label = { Text(stringResource(R.string.investments_commission)) }, singleLine = true)
+                    }
                 }
                 OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.movement_description)) }, singleLine = true)
             }
@@ -616,7 +672,7 @@ private fun AddOperationDialog(
                             quantity = quantity.ifBlank { null },
                             unitPrice = unitPrice.ifBlank { null },
                             totalCents = total.ifBlank { null }?.let(::parseMoneyToCents),
-                            commissionCents = if (kind == "dividend") null
+                            commissionCents = if (kind == "dividend" || kind == "opening") null
                             else commission.ifBlank { null }?.let(::parseMoneyToCents),
                             amountCents = if (kind == "dividend") amount.ifBlank { null }?.let(::parseMoneyToCents)
                             else null,

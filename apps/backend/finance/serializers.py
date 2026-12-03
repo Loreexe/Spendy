@@ -490,6 +490,7 @@ class TransactionSerializer(serializers.ModelSerializer):
     automation_name = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
     tags = serializers.SerializerMethodField()
+    investment_operation = serializers.SerializerMethodField()
 
     class Meta:
         model = Transaction
@@ -507,9 +508,23 @@ class TransactionSerializer(serializers.ModelSerializer):
             "category",
             "tags",
             "lines",
+            "investment_operation",
             "created_at",
             "updated_at",
         )
+
+    def get_investment_operation(self, obj: Transaction):
+        try:
+            operation = obj.investment_operation
+        except InvestmentOperation.DoesNotExist:
+            return None
+        return {
+            "id": operation.id,
+            "position": operation.position_id,
+            "position_name": operation.position.name,
+            "kind": operation.kind,
+            "kind_label": operation.get_kind_display(),
+        }
 
     def get_category(self, obj: Transaction):
         if obj.category_id is None:

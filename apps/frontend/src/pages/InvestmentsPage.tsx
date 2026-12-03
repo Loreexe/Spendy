@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Archive, X } from "lucide-react";
 import {
   api,
@@ -1046,6 +1047,7 @@ export function InvestmentsPage() {
   const [savings, setSavings] = useState<SavingsAccount[]>([]);
   const [sourceChoice, setSourceChoice] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -1107,10 +1109,17 @@ export function InvestmentsPage() {
   }, [portfolio, selectedId]);
 
   useEffect(() => {
+    const raw = searchParams.get("position");
+    if (!raw) return;
+    const id = Number(raw);
+    if (Number.isFinite(id)) setSelectedId(id);
+  }, [searchParams]);
+
+  useEffect(() => {
     if (selectedId === null && !archiveOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setSelectedId(null);
+        closeDetail();
         setArchiveOpen(false);
       }
     };
@@ -1121,7 +1130,18 @@ export function InvestmentsPage() {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previous;
     };
-  }, [selectedId, archiveOpen]);  async function reload() {
+  }, [selectedId, archiveOpen]);
+
+  function closeDetail() {
+    setSelectedId(null);
+    if (searchParams.has("position")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("position");
+      setSearchParams(next, { replace: true });
+    }
+  }
+
+  async function reload() {
     try {
       await refresh();
     } catch (err) {
@@ -1420,7 +1440,7 @@ export function InvestmentsPage() {
       </details>
 
       {selectedPosition && (
-        <div className="modal-backdrop" onClick={() => setSelectedId(null)}>
+        <div className="modal-backdrop" onClick={closeDetail}>
           <div
             className="modal modal-wide position-modal"
             role="dialog"
@@ -1432,7 +1452,7 @@ export function InvestmentsPage() {
               type="button"
               className="modal-close position-modal-close"
               aria-label="Chiudi dettaglio"
-              onClick={() => setSelectedId(null)}
+              onClick={closeDetail}
             >
               <X size={18} aria-hidden="true" />
             </button>
@@ -1441,7 +1461,7 @@ export function InvestmentsPage() {
               position={selectedPosition}
               onChanged={reload}
               onDeleted={async () => {
-                setSelectedId(null);
+                closeDetail();
                 await reload();
               }}
             />

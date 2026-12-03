@@ -1,10 +1,11 @@
 import hashlib
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -25,6 +26,7 @@ from .investments import (
     delete_operation,
     portfolio_summary,
     recalculate_position,
+    refresh_position_state,
     set_investment_source,
 )
 from .models import (
@@ -48,6 +50,7 @@ from .models import (
     account_can_be_purged,
     ensure_default_categories,
     match_category,
+    savings_can_be_purged,
 )
 from .services import (
     annotate_last_used,
@@ -56,6 +59,7 @@ from .services import (
     last_expense_account,
     order_accounts,
     order_savings,
+    savings_balance,
 )
 from .serializers import (
     AccountCreateSerializer,
@@ -311,7 +315,7 @@ class DashboardView(FinanceView):
         period_balance = income_total - expense_total
         recent = list(
             Transaction.objects.filter(profile=profile)
-            .exclude(kind__in=INVESTMENT_TRANSACTION_KINDS)
+            .select_related("category", "investment_operation__position")
             .prefetch_related("lines__account", "lines__savings")
             .order_by("-date", "-time", "-id")[:10]
         )
@@ -779,6 +783,16 @@ class SavingsAccountDetailView(FinanceView):
 
     def delete(self, request, pk: int):
         savings = self.get_object(request, pk)
+        if savings.investment_profiles.exists():
+            return Response(
+                {
+                    "detail": (
+                        "Il salvadanaio è la fonte degli investimenti: cambia "
+                        "fonte prima di eliminarlo."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         balance = savings.balance
         with transaction.atomic():
             for automation in savings.automations.all():
@@ -804,6 +818,8 @@ class SavingsAccountDetailView(FinanceView):
                     if balance > ZERO
                     else Line.Role.TRANSFER_OUT,
                 )
+                savings.closing_transaction = transfer
+                savings.save(update_fields=("closing_transaction", "updated_at"))
             savings.soft_delete(request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -813,8 +829,7 @@ class TransactionListCreateView(FinanceView):
         profile = self.get_profile(request)
         queryset = (
             Transaction.objects.filter(profile=profile)
-            .exclude(kind__in=INVESTMENT_TRANSACTION_KINDS)
-            .select_related("category")
+            .select_related("category", "investment_operation__position")
             .prefetch_related("tags", "lines__account", "lines__savings")
             .order_by("-date", "-time", "-id")
         )
@@ -881,7 +896,9 @@ class TransactionDetailView(FinanceView):
         profile = self.get_profile(request)
         try:
             return (
-                Transaction.objects.select_related("category")
+                Transaction.objects.select_related(
+                    "category", "investment_operation__position"
+                )
                 .prefetch_related("tags", "lines__account", "lines__savings")
                 .get(pk=pk, profile=profile)
             )
@@ -1207,6 +1224,92 @@ class TrashView(FinanceView):
         return Response({"items": items, "count": len(items)})
 
 
+def _assert_transaction_restore_allowed(movement: Transaction) -> None:
+    """Ripristinare un movimento non deve creare saldi negativi (DC-069)."""
+    lines = list(
+        movement.lines.select_related("account", "savings").all()
+    )
+    for line in lines:
+        container = line.account or line.savings
+        if container is not None and container.is_deleted:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Il conto o salvadanaio del movimento è nel cestino: "
+                        "ripristinalo prima."
+                    )
+                }
+            )
+    proposed = [
+        (line.account, line.amount, movement.date)
+        for line in lines
+        if line.account_id is not None
+    ]
+    if proposed:
+        assert_accounts_non_negative(proposed)
+    savings_net: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    savings_objects: dict[int, SavingsAccount] = {}
+    for line in lines:
+        if line.savings_id is not None:
+            savings_net[line.savings_id] += line.amount
+            savings_objects[line.savings_id] = line.savings
+    for savings_id, net in savings_net.items():
+        savings = savings_objects[savings_id]
+        available = savings_balance(savings)
+        if available + net < ZERO:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"Il saldo del salvadanaio «{savings.name}» "
+                        "diventerebbe negativo."
+                    )
+                }
+            )
+
+
+def _reverse_savings_closing(savings: SavingsAccount) -> None:
+    """Annulla il trasferimento di chiusura creato all'eliminazione.
+
+    Senza questo passaggio il saldo residuo resterebbe sia sul conto sia nel
+    salvadanaio ripristinato (BUG-044).
+    """
+    movement = savings.closing_transaction
+    if movement is None and savings.deleted_at is not None:
+        # Salvadanaio eliminato prima dell'introduzione del riferimento
+        # esplicito: riconosci il trasferimento di chiusura dalla descrizione
+        # e dalla data di eliminazione.
+        day = timezone.localtime(savings.deleted_at).date()
+        movement = (
+            Transaction.all_objects.filter(
+                profile=savings.profile,
+                kind=Transaction.Kind.TRANSFER,
+                date__range=(day - timedelta(days=1), day + timedelta(days=1)),
+                description=f"Saldo residuo salvadanaio {savings.name}",
+                lines__account=savings.backing_account,
+            )
+            .exclude(
+                pk__in=SavingsAccount.all_objects.exclude(
+                    closing_transaction__isnull=True
+                ).values_list("closing_transaction_id", flat=True)
+            )
+            .order_by("-id")
+            .first()
+        )
+    if movement is None:
+        return
+    if not movement.is_deleted:
+        proposed = [
+            (line.account, -line.amount, movement.date)
+            for line in movement.lines.select_related("account").all()
+            if line.account_id is not None
+        ]
+        if proposed:
+            assert_accounts_non_negative(proposed)
+    movement.delete()
+    savings.closing_transaction = None
+    savings.save(update_fields=("closing_transaction",))
+
+
 class TrashRestoreView(FinanceView):
     def post(self, request):
         profile = self.get_profile(request)
@@ -1273,30 +1376,78 @@ class TrashRestoreView(FinanceView):
                         )
                     }
                 )
-            for line in entry.lines.all():
-                container = line.account or line.savings
-                if container is not None and container.is_deleted:
-                    raise ValidationError(
-                        {
-                            "detail": (
-                                "Il conto o salvadanaio del movimento è nel "
-                                "cestino: ripristinalo prima."
-                            )
-                        }
-                    )
-        if item_type == "operation" and entry.transaction_id is not None:
-            try:
-                movement = Transaction.all_objects.get(
-                    pk=entry.transaction_id, profile=profile
-                )
-            except Transaction.DoesNotExist as exc:
+            _assert_transaction_restore_allowed(entry)
+        if item_type == "operation":
+            if entry.position.is_deleted:
                 raise ValidationError(
-                    {"detail": "Il movimento collegato non esiste più."}
-                ) from exc
-            if movement.is_deleted:
-                movement.restore()
+                    {
+                        "detail": (
+                            "La posizione è nel cestino: ripristinala prima."
+                        )
+                    }
+                )
+            if entry.transaction_id is not None:
+                try:
+                    movement = Transaction.all_objects.get(
+                        pk=entry.transaction_id, profile=profile
+                    )
+                except Transaction.DoesNotExist as exc:
+                    raise ValidationError(
+                        {"detail": "Il movimento collegato non esiste più."}
+                    ) from exc
+                if movement.is_deleted:
+                    _assert_transaction_restore_allowed(movement)
+                    movement.restore()
+            entry.restore()
+            refresh_position_state(entry.position)
+            return Response(_trash_entry(item_type, entry))
+        if item_type == "savings":
+            _reverse_savings_closing(entry)
         entry.restore()
         return Response(_trash_entry(item_type, entry))
+
+
+def _purge_investment_operation(operation: InvestmentOperation) -> None:
+    movement = operation.transaction
+    operation.delete()
+    if movement is not None and movement.is_deleted:
+        if not InvestmentOperation.all_objects.filter(
+            transaction=movement
+        ).exists():
+            movement.delete()
+
+
+def _purge_investment_position(position: InvestmentPosition) -> None:
+    operations = list(
+        InvestmentOperation.all_objects.filter(
+            position=position, is_deleted=True
+        )
+    )
+    movements = [
+        operation.transaction
+        for operation in operations
+        if operation.transaction_id is not None
+    ]
+    for operation in operations:
+        operation.delete()
+    for movement in movements:
+        if movement.is_deleted and not InvestmentOperation.all_objects.filter(
+            transaction=movement
+        ).exists():
+            movement.delete()
+    position.delete()
+
+
+TRASH_PURGE_ORDER = (
+    "operation",
+    "position",
+    "movement",
+    "savings",
+    "account",
+    "automation",
+    "category",
+    "tag",
+)
 
 
 class TrashPurgeView(FinanceView):
@@ -1324,7 +1475,31 @@ class TrashPurgeView(FinanceView):
                     )
                 }
             )
-        entry.delete()
+        if item_type == "savings" and not savings_can_be_purged(entry):
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Il salvadanaio ha movimenti o automazioni: "
+                        "non si può eliminare."
+                    )
+                }
+            )
+        if item_type == "operation":
+            _purge_investment_operation(entry)
+        elif item_type == "position":
+            try:
+                _purge_investment_position(entry)
+            except ProtectedError as exc:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            "La posizione ha operazioni attive: "
+                            "non si può eliminare."
+                        )
+                    }
+                ) from exc
+        else:
+            entry.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1332,11 +1507,34 @@ class TrashEmptyView(FinanceView):
     def post(self, request):
         profile = self.get_profile(request)
         removed = 0
-        for kind in TRASH_TYPES:
+        for kind in TRASH_PURGE_ORDER:
             for entry in _trash_queryset(profile, kind):
                 if kind == "account" and not account_can_be_purged(entry):
                     continue
-                entry.delete()
+                if kind == "savings" and not savings_can_be_purged(entry):
+                    continue
+                if kind == "operation":
+                    _purge_investment_operation(entry)
+                elif kind == "position":
+                    try:
+                        _purge_investment_position(entry)
+                    except ProtectedError:
+                        continue
+                else:
+                    entry.delete()
+                removed += 1
+        # Movimenti di investimento rimasti orfani (es. operazione già
+        # eliminata in precedenza): non compaiono nel cestino come movimenti,
+        # quindi vanno ripuliti qui (BUG-048).
+        for movement in Transaction.all_objects.filter(
+            profile=profile,
+            is_deleted=True,
+            kind__in=INVESTMENT_TRANSACTION_KINDS,
+        ):
+            if not InvestmentOperation.all_objects.filter(
+                transaction=movement
+            ).exists():
+                movement.delete()
                 removed += 1
         return Response({"purged": removed})
 
@@ -1904,13 +2102,12 @@ class SearchView(FinanceView):
 
         transactions = (
             Transaction.objects.filter(profile=profile)
-            .exclude(kind__in=INVESTMENT_TRANSACTION_KINDS)
             .filter(
                 Q(description__icontains=query)
                 | Q(category__name__icontains=query)
                 | Q(tags__name__icontains=query)
             )
-            .select_related("category")
+            .select_related("category", "investment_operation__position")
             .prefetch_related("tags", "lines__account", "lines__savings")
             .distinct()
             .order_by("-date", "-time", "-id")[:limit]

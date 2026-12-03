@@ -657,7 +657,9 @@ export function MovementsPage() {
   }
 
   function startEdit(transaction: Transaction) {
-    if (transaction.kind === "opening") return;
+    if (transaction.kind === "opening" || transaction.investment_operation) {
+      return;
+    }
     suggestionRequest.current += 1;
     if (suggestionTimer.current !== null) {
       window.clearTimeout(suggestionTimer.current);
@@ -728,6 +730,12 @@ export function MovementsPage() {
   }
 
   async function remove(transaction: Transaction) {
+    if (transaction.investment_operation) {
+      setError(
+        "Le operazioni di investimento si modificano dalla pagina Investimenti.",
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     setMessage(null);

@@ -729,6 +729,12 @@ def build_archive(profile: Profile) -> bytes:
             if profile.investment_account_id
             else ""
         ),
+        "salvadanaio_investimenti_id": profile.investment_savings_id,
+        "salvadanaio_investimenti": (
+            profile.investment_savings.name
+            if profile.investment_savings_id
+            else ""
+        ),
         "formato": {
             "encoding": "utf-8-sig",
             "delimitatore": DELIMITER,
@@ -1458,20 +1464,63 @@ def _validate_investments(
             if operation["account_id"] not in account_ids:
                 _fail(f"{where}: il conto non esiste nell'archivio.")
             related = lines_by_transaction.get(operation["transaction_id"], [])
-            if len(related) != 1:
-                _fail(f"{where}: il movimento deve avere una sola riga.")
-            line = related[0]
-            if line["role"] != Line.Role.PRINCIPAL:
-                _fail(f"{where}: la riga del movimento non è principale.")
-            if line["account_id"] != operation["account_id"]:
-                _fail(f"{where}: la riga non punta al conto indicato.")
             expected = (
                 -operation["cash_amount"]
                 if operation["kind"] == InvestmentOperation.Kind.BUY
                 else operation["cash_amount"]
             )
-            if line["amount"] != expected:
-                _fail(f"{where}: la riga del movimento non quadra.")
+            if len(related) == 1:
+                line = related[0]
+                if line["role"] != Line.Role.PRINCIPAL:
+                    _fail(f"{where}: la riga del movimento non è principale.")
+                if line["account_id"] != operation["account_id"]:
+                    _fail(f"{where}: la riga non punta al conto indicato.")
+                if line["amount"] != expected:
+                    _fail(f"{where}: la riga del movimento non quadra.")
+            elif len(related) == 3:
+                # Investimento pagato da salvadanaio: riga principale sul
+                # salvadanaio, ponte tecnico sul conto di appoggio e riga
+                # principale sul conto (BUG-049).
+                principal_account = [
+                    line
+                    for line in related
+                    if line["role"] == Line.Role.PRINCIPAL
+                    and line["account_id"] is not None
+                ]
+                technical_account = [
+                    line
+                    for line in related
+                    if line["role"] == Line.Role.TECHNICAL
+                    and line["account_id"] is not None
+                ]
+                principal_savings = [
+                    line
+                    for line in related
+                    if line["role"] == Line.Role.PRINCIPAL
+                    and line["savings_id"] is not None
+                ]
+                if not (
+                    len(principal_account) == 1
+                    and len(technical_account) == 1
+                    and len(principal_savings) == 1
+                ):
+                    _fail(
+                        f"{where}: il movimento del salvadanaio non è "
+                        "composto dalle tre righe attese."
+                    )
+                if principal_account[0]["account_id"] != operation["account_id"]:
+                    _fail(f"{where}: la riga non punta al conto indicato.")
+                if (
+                    principal_account[0]["amount"] != expected
+                    or principal_savings[0]["amount"] != expected
+                    or technical_account[0]["amount"] != -expected
+                ):
+                    _fail(f"{where}: le righe del salvadanaio non quadrano.")
+            else:
+                _fail(
+                    f"{where}: il movimento deve avere una riga (conto) "
+                    "oppure tre righe (salvadanaio)."
+                )
             if operation["cash_amount"] <= ZERO:
                 _fail(f"{where}: l'importo in contante deve essere positivo.")
 
@@ -1649,6 +1698,15 @@ def _validate(
         ):
             _fail(
                 "Il conto degli investimenti del manifest non esiste "
+                "nell'archivio."
+            )
+        investment_savings_id = manifest.get("salvadanaio_investimenti_id")
+        if (
+            investment_savings_id is not None
+            and investment_savings_id not in savings_ids
+        ):
+            _fail(
+                "Il salvadanaio degli investimenti del manifest non esiste "
                 "nell'archivio."
             )
 
@@ -2033,6 +2091,12 @@ def analyze_archive(raw: bytes, profile: Profile) -> dict:
             "valuta": manifest.get("valuta"),
             "conto_investimenti_id": manifest.get("conto_investimenti_id"),
             "conto_investimenti": manifest.get("conto_investimenti"),
+            "salvadanaio_investimenti_id": manifest.get(
+                "salvadanaio_investimenti_id"
+            ),
+            "salvadanaio_investimenti": manifest.get(
+                "salvadanaio_investimenti"
+            ),
             "conteggi": manifest.get("conteggi"),
         },
         "summary": _summary(
@@ -2405,8 +2469,24 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             ]
         )
 
+        investment_savings_id = manifest.get("salvadanaio_investimenti_id")
         investment_account_id = manifest.get("conto_investimenti_id")
-        if investment_account_id is not None:
+        if investment_savings_id is not None:
+            if investment_savings_id not in savings_map:
+                _fail(
+                    "Il salvadanaio degli investimenti del manifest non esiste "
+                    "nell'archivio."
+                )
+            Profile.objects.filter(pk=profile.pk).update(
+                investment_savings=savings_map[investment_savings_id],
+                investment_account=None,
+            )
+        elif investment_account_id is not None:
+            if investment_account_id not in account_map:
+                _fail(
+                    "Il conto degli investimenti del manifest non esiste "
+                    "nell'archivio."
+                )
             Profile.objects.filter(pk=profile.pk).update(
                 investment_account=account_map[investment_account_id]
             )

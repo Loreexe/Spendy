@@ -1,6 +1,7 @@
 """Tests for soft delete, trash, restore and purge (DC-088)."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 from django.urls import reverse
 from django.utils import timezone
@@ -17,6 +18,8 @@ from .models import (
     purge_trash,
 )
 from .tests import FinanceTestBase
+
+D = Decimal
 
 
 class TrashTestBase(FinanceTestBase):
@@ -99,6 +102,18 @@ class MovementTrashTests(TrashTestBase):
             reverse("finance-transaction-detail", args=[movement_id])
         )
         self.assertEqual(again.status_code, 400)
+
+    def test_restore_that_would_make_account_negative_is_rejected(self):
+        first = self.make_expense("Prima", "900.00").data
+        self.client.delete(
+            reverse("finance-transaction-detail", args=[first["id"]])
+        )
+        self.make_expense("Seconda", "900.00")
+        self.assertEqual(Account.objects.get(pk=self.account["id"]).balance, D("100.00"))
+        response = self.restore("movement", first["id"])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("insufficiente", str(response.data).lower())
+        self.assertEqual(Account.objects.get(pk=self.account["id"]).balance, D("100.00"))
 
     def test_investment_movement_cannot_be_restored_from_trash(self):
         self.client.put(
@@ -186,6 +201,361 @@ class AccountSavingsTrashTests(TrashTestBase):
         self.assertEqual(account.balance, 1000)
         restored = self.restore("savings", savings["id"])
         self.assertEqual(restored.status_code, 200)
+
+    def test_savings_restore_reverses_closing_transfer(self):
+        savings = self.create_savings(self.account["id"], name="Vacanze").data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "100.00",
+                "from_account": self.account["id"],
+                "to_savings": savings["id"],
+            },
+            format="json",
+        )
+        self.client.delete(
+            reverse("finance-savings-detail", args=[savings["id"]])
+        )
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("1000.00")
+        )
+        restored = self.restore("savings", savings["id"])
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("900.00")
+        )
+        self.assertEqual(
+            SavingsAccount.objects.get(pk=savings["id"]).balance, D("100.00")
+        )
+        dashboard = self.client.get(reverse("finance-dashboard"))
+        self.assertEqual(dashboard.data["total_patrimony"], "1000.00")
+
+    def test_savings_restore_rejected_if_account_would_go_negative(self):
+        savings = self.create_savings(self.account["id"], name="Vacanze").data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "100.00",
+                "from_account": self.account["id"],
+                "to_savings": savings["id"],
+            },
+            format="json",
+        )
+        self.client.delete(
+            reverse("finance-savings-detail", args=[savings["id"]])
+        )
+        self.make_expense("Spendo tutto", "1000.00")
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("0.00")
+        )
+        response = self.restore("savings", savings["id"])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("0.00")
+        )
+        self.assertTrue(
+            SavingsAccount.all_objects.get(pk=savings["id"]).is_deleted
+        )
+
+    def test_savings_restore_recognizes_legacy_closing_transfer(self):
+        savings = self.create_savings(self.account["id"], name="Legacy").data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "100.00",
+                "from_account": self.account["id"],
+                "to_savings": savings["id"],
+            },
+            format="json",
+        )
+        self.client.delete(
+            reverse("finance-savings-detail", args=[savings["id"]])
+        )
+        SavingsAccount.all_objects.filter(pk=savings["id"]).update(
+            closing_transaction=None
+        )
+        restored = self.restore("savings", savings["id"])
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("900.00")
+        )
+        self.assertEqual(
+            SavingsAccount.objects.get(pk=savings["id"]).balance, D("100.00")
+        )
+
+    def test_savings_with_history_cannot_be_purged_alone(self):
+        savings = self.create_savings(self.account["id"], name="Storico").data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "100.00",
+                "from_account": self.account["id"],
+                "to_savings": savings["id"],
+            },
+            format="json",
+        )
+        self.client.delete(
+            reverse("finance-savings-detail", args=[savings["id"]])
+        )
+        response = self.purge("savings", savings["id"])
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(
+            SavingsAccount.all_objects.filter(pk=savings["id"]).exists()
+        )
+
+
+class InvestmentTrashTests(TrashTestBase):
+    def setUp(self):
+        super().setUp()
+        self.client.put(
+            reverse("finance-investment-account"),
+            {"account": self.account["id"]},
+            format="json",
+        )
+
+    def make_position(self, opening=None):
+        payload = {"name": "ETF"}
+        if opening is not None:
+            payload["opening"] = opening
+        return self.client.post(
+            reverse("finance-investments"), payload, format="json"
+        ).data
+
+    def add_operation(self, position_id, payload):
+        return self.client.post(
+            reverse("finance-investment-operations", args=[position_id]),
+            payload,
+            format="json",
+        )
+
+    def test_empty_trash_with_deleted_position_and_operations(self):
+        position = self.make_position()
+        buy = self.add_operation(
+            position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "5",
+                "unit_price": "100.00",
+            },
+        ).data
+        self.client.delete(
+            reverse("finance-investment-operation-detail", args=[buy["id"]])
+        )
+        self.client.delete(
+            reverse("finance-investment-detail", args=[position["id"]])
+        )
+        response = self.empty()
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            InvestmentPosition.all_objects.filter(pk=position["id"]).exists()
+        )
+        self.assertFalse(
+            InvestmentOperation.all_objects.filter(pk=buy["id"]).exists()
+        )
+        self.assertFalse(
+            Transaction.all_objects.filter(
+                kind=Transaction.Kind.INVESTMENT_BUY
+            ).exists()
+        )
+
+    def test_purge_position_with_deleted_operations(self):
+        position = self.make_position()
+        buy = self.add_operation(
+            position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "5",
+                "unit_price": "100.00",
+            },
+        ).data
+        self.client.delete(
+            reverse("finance-investment-operation-detail", args=[buy["id"]])
+        )
+        self.client.delete(
+            reverse("finance-investment-detail", args=[position["id"]])
+        )
+        response = self.purge("position", position["id"])
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(
+            InvestmentPosition.all_objects.filter(pk=position["id"]).exists()
+        )
+        self.assertFalse(
+            InvestmentOperation.all_objects.filter(pk=buy["id"]).exists()
+        )
+
+    def test_purge_trash_after_retention_with_deleted_operation(self):
+        position = self.make_position()
+        dividend = self.add_operation(
+            position["id"],
+            {
+                "kind": "dividend",
+                "date": self.today.isoformat(),
+                "amount": "12.40",
+            },
+        ).data
+        self.client.delete(
+            reverse("finance-investment-operation-detail", args=[dividend["id"]])
+        )
+        old = timezone.now() - timedelta(days=31)
+        InvestmentOperation.all_objects.filter(pk=dividend["id"]).update(
+            deleted_at=old
+        )
+        Transaction.all_objects.filter(
+            kind=Transaction.Kind.INVESTMENT_DIVIDEND
+        ).update(deleted_at=old)
+        removed = purge_trash()
+        self.assertGreaterEqual(removed, 1)
+        self.assertFalse(
+            InvestmentOperation.all_objects.filter(pk=dividend["id"]).exists()
+        )
+        self.assertFalse(
+            Transaction.all_objects.filter(
+                kind=Transaction.Kind.INVESTMENT_DIVIDEND
+            ).exists()
+        )
+
+    def test_restore_sell_rearchives_closed_position(self):
+        position = self.make_position(
+            {
+                "date": self.today.isoformat(),
+                "quantity": "10",
+                "total_cost": "1000.00",
+            }
+        )
+        sell = self.add_operation(
+            position["id"],
+            {
+                "kind": "sell",
+                "date": self.today.isoformat(),
+                "quantity": "10",
+                "unit_price": "110.00",
+            },
+        ).data
+        self.assertTrue(
+            InvestmentPosition.objects.get(pk=position["id"]).archived
+        )
+        self.client.delete(
+            reverse("finance-investment-operation-detail", args=[sell["id"]])
+        )
+        self.assertFalse(
+            InvestmentPosition.objects.get(pk=position["id"]).archived
+        )
+        restored = self.restore("operation", sell["id"])
+        self.assertEqual(restored.status_code, 200)
+        self.assertTrue(
+            InvestmentPosition.objects.get(pk=position["id"]).archived
+        )
+
+    def test_restore_operation_that_would_make_account_negative_is_rejected(self):
+        position = self.make_position()
+        buy = self.add_operation(
+            position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "5",
+                "unit_price": "100.00",
+            },
+        ).data
+        self.client.delete(
+            reverse("finance-investment-operation-detail", args=[buy["id"]])
+        )
+        self.make_expense("Spendo tutto", "1000.00")
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("0.00")
+        )
+        response = self.restore("operation", buy["id"])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            Account.objects.get(pk=self.account["id"]).balance, D("0.00")
+        )
+
+    def _savings_source_setup(self):
+        savings = self.create_savings(self.account["id"], name="Investimenti").data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "1000.00",
+                "from_account": self.account["id"],
+                "to_savings": savings["id"],
+            },
+            format="json",
+        )
+        self.client.put(
+            reverse("finance-investment-account"),
+            {"savings": savings["id"]},
+            format="json",
+        )
+        position = self.make_position(
+            {
+                "date": self.today.isoformat(),
+                "quantity": "2",
+                "total_cost": "200.00",
+            }
+        )
+        sell = self.add_operation(
+            position["id"],
+            {
+                "kind": "sell",
+                "date": self.today.isoformat(),
+                "quantity": "2",
+                "unit_price": "150.00",
+            },
+        ).data
+        self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "expense",
+                "date": self.today.isoformat(),
+                "description": "Spendo tutto",
+                "amount": "1300.00",
+                "savings": savings["id"],
+            },
+            format="json",
+        )
+        return savings, position, sell
+
+    def test_delete_savings_backed_sell_cannot_make_savings_negative(self):
+        savings, _position, sell = self._savings_source_setup()
+        self.assertEqual(
+            SavingsAccount.objects.get(pk=savings["id"]).balance, D("0.00")
+        )
+        response = self.client.delete(
+            reverse("finance-investment-operation-detail", args=[sell["id"]])
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            SavingsAccount.objects.get(pk=savings["id"]).balance, D("0.00")
+        )
+
+    def test_update_savings_backed_sell_cannot_make_savings_negative(self):
+        savings, _position, sell = self._savings_source_setup()
+        response = self.client.patch(
+            reverse("finance-investment-operation-detail", args=[sell["id"]]),
+            {"quantity": "1"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            SavingsAccount.objects.get(pk=savings["id"]).balance, D("0.00")
+        )
 
 
 class CategoryTagTrashTests(TrashTestBase):

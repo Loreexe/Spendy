@@ -28,6 +28,7 @@ import com.loreexe.spendy.data.model.NewCategory
 import com.loreexe.spendy.data.model.NotificationData
 import com.loreexe.spendy.data.model.TrashItemData
 import com.loreexe.spendy.data.model.InvestmentOperationData
+import com.loreexe.spendy.data.model.InvestmentOperationRequest
 import com.loreexe.spendy.data.model.InvestmentPortfolioData
 import com.loreexe.spendy.data.model.InvestmentPositionData
 import com.loreexe.spendy.data.model.InvestmentPositionDetailData
@@ -79,6 +80,25 @@ internal fun mapAccountDto(dto: com.loreexe.spendy.data.model.AccountDto): Accou
         lastUsedAt = dto.lastUsedAt,
     )
 
+internal fun investmentOperationRequest(
+    operation: NewInvestmentOperation,
+): InvestmentOperationRequest = InvestmentOperationRequest(
+    kind = operation.kind,
+    date = operation.date,
+    quantity = operation.quantity,
+    unitPrice = operation.unitPrice,
+    totalAmount = operation.totalCents?.let {
+        String.format(Locale.US, "%.2f", it / 100.0)
+    },
+    commission = operation.commissionCents?.let {
+        String.format(Locale.US, "%.2f", it / 100.0)
+    },
+    amount = operation.amountCents?.let {
+        String.format(Locale.US, "%.2f", it / 100.0)
+    },
+    description = operation.description,
+)
+
 interface FinanceRepository {
     suspend fun dashboard(start: String? = null, end: String? = null): Result<DashboardData>
     suspend fun accounts(): Result<List<AccountData>>
@@ -115,6 +135,7 @@ interface FinanceRepository {
     suspend fun investmentDetail(position: InvestmentPositionData): Result<InvestmentPositionDetailData>
     suspend fun createInvestmentPosition(position: NewInvestmentPosition): Result<Unit>
     suspend fun addInvestmentOperation(position: InvestmentPositionData, operation: NewInvestmentOperation): Result<Unit>
+    suspend fun updateInvestmentOperation(operation: InvestmentOperationData, updated: NewInvestmentOperation): Result<Unit>
     suspend fun deleteInvestmentOperation(operation: InvestmentOperationData): Result<Unit>
     suspend fun setInvestmentArchived(position: InvestmentPositionData, archived: Boolean): Result<Unit>
     suspend fun setInvestmentSource(accountUuid: String?, savingsUuid: String?): Result<Unit>
@@ -207,6 +228,10 @@ class SwitchingFinanceRepository(
         position: InvestmentPositionData,
         operation: NewInvestmentOperation,
     ) = delegate().addInvestmentOperation(position, operation)
+    override suspend fun updateInvestmentOperation(
+        operation: InvestmentOperationData,
+        updated: NewInvestmentOperation,
+    ) = delegate().updateInvestmentOperation(operation, updated)
     override suspend fun deleteInvestmentOperation(operation: InvestmentOperationData) =
         delegate().deleteInvestmentOperation(operation)
     override suspend fun setInvestmentArchived(position: InvestmentPositionData, archived: Boolean) =
@@ -288,6 +313,7 @@ class RemoteFinanceRepository(
             toSavingsUuid = toSavingsId?.let { savings[it] },
             time = normalizeTime(dto.time),
             categoryIcon = CategoryIcons.normalize(dto.category?.icon),
+            investmentPositionName = dto.investmentOperation?.positionName,
         )
     }
 
@@ -338,14 +364,22 @@ class RemoteFinanceRepository(
                 ).transactions
                     .map { mapTransaction(it, accounts, savings) }
                     .filter { transaction ->
-                        (filters.kind == null || transaction.kind == filters.kind) &&
+                        val kindMatches = filters.kind == null ||
+                            transaction.kind == filters.kind ||
+                            (filters.kind == "expense" && transaction.kind == "investment_buy") ||
+                            (filters.kind == "income" && (
+                                transaction.kind == "investment_sell" ||
+                                    transaction.kind == "investment_dividend"
+                                ))
+                        val restMatches =
                             (filters.categoryUuid == null || transaction.categoryUuid == filters.categoryUuid) &&
-                            (filters.tag == null || transaction.tags.any { it.equals(filters.tag, ignoreCase = true) }) &&
-                            (filters.minCents == null || transaction.amountCents >= filters.minCents) &&
-                            (filters.maxCents == null || transaction.amountCents <= filters.maxCents) &&
-                            (filters.query.isBlank() ||
-                                transaction.description.contains(filters.query, ignoreCase = true) ||
-                                transaction.categoryName?.contains(filters.query, ignoreCase = true) == true)
+                                (filters.tag == null || transaction.tags.any { it.equals(filters.tag, ignoreCase = true) }) &&
+                                (filters.minCents == null || transaction.amountCents >= filters.minCents) &&
+                                (filters.maxCents == null || transaction.amountCents <= filters.maxCents) &&
+                                (filters.query.isBlank() ||
+                                    transaction.description.contains(filters.query, ignoreCase = true) ||
+                                    transaction.categoryName?.contains(filters.query, ignoreCase = true) == true)
+                        kindMatches && restMatches
                     }
             }
         }
@@ -776,22 +810,20 @@ class RemoteFinanceRepository(
         runCatching {
             api().createInvestmentOperation(
                 position.id,
-                com.loreexe.spendy.data.model.InvestmentOperationRequest(
-                    kind = operation.kind,
-                    date = operation.date,
-                    quantity = operation.quantity,
-                    unitPrice = operation.unitPrice,
-                    totalAmount = operation.totalCents?.let {
-                        String.format(Locale.US, "%.2f", it / 100.0)
-                    },
-                    commission = operation.commissionCents?.let {
-                        String.format(Locale.US, "%.2f", it / 100.0)
-                    },
-                    amount = operation.amountCents?.let {
-                        String.format(Locale.US, "%.2f", it / 100.0)
-                    },
-                    description = operation.description,
-                ),
+                investmentOperationRequest(operation),
+            )
+            Unit
+        }
+    }
+
+    override suspend fun updateInvestmentOperation(
+        operation: InvestmentOperationData,
+        updated: NewInvestmentOperation,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            api().updateInvestmentOperation(
+                operation.id,
+                investmentOperationRequest(updated),
             )
             Unit
         }
@@ -2214,6 +2246,54 @@ class LocalFinanceRepository(
         }
     }
 
+    private fun buildLocalOperation(
+        operation: NewInvestmentOperation,
+        positionUuid: String,
+        uuid: String,
+    ): LocalInvestmentOperationEntity {
+        val quantity = operation.quantity?.toBigDecimalOrNull()
+        val unitPrice = operation.unitPrice?.toBigDecimalOrNull()
+        val total = operation.totalCents?.let { java.math.BigDecimal(it).movePointLeft(2) }
+        val provided = listOfNotNull(quantity, unitPrice, total).size
+        val gross = when {
+            operation.kind == "dividend" -> {
+                java.math.BigDecimal(operation.amountCents ?: 0L).movePointLeft(2)
+            }
+            provided == 2 -> when {
+                quantity != null && unitPrice != null -> quantity * unitPrice
+                quantity != null && total != null -> total
+                unitPrice != null && total != null -> total
+                else -> java.math.BigDecimal.ZERO
+            }
+            else -> error("Indica due valori su tre tra quantità, prezzo e controvalore.")
+        }
+        val commission = java.math.BigDecimal(operation.commissionCents ?: 0L).movePointLeft(2)
+        val cash = when (operation.kind) {
+            "buy" -> -(gross + commission)
+            "sell" -> gross - commission
+            "dividend" -> gross
+            else -> java.math.BigDecimal.ZERO
+        }
+        val resolvedQuantity = quantity ?: if (unitPrice != null && total != null && unitPrice.signum() != 0) {
+            total.divide(unitPrice, 8, java.math.RoundingMode.HALF_UP)
+        } else java.math.BigDecimal.ZERO
+        val resolvedUnitPrice = unitPrice ?: if (resolvedQuantity.signum() != 0) {
+            gross.divide(resolvedQuantity, 8, java.math.RoundingMode.HALF_UP)
+        } else java.math.BigDecimal.ZERO
+        return LocalInvestmentOperationEntity(
+            uuid = uuid,
+            positionUuid = positionUuid,
+            kind = operation.kind,
+            date = operation.date,
+            quantity = quantityText(resolvedQuantity),
+            unitPrice = priceText(resolvedUnitPrice),
+            grossAmountCents = cents(gross),
+            commissionCents = cents(commission),
+            cashAmountCents = cents(cash),
+            description = operation.description.trim(),
+        )
+    }
+
     override suspend fun addInvestmentOperation(
         position: InvestmentPositionData,
         operation: NewInvestmentOperation,
@@ -2221,48 +2301,21 @@ class LocalFinanceRepository(
         runCatching {
             val saved = dao.observeInvestmentPositions().first()
                 .firstOrNull { it.uuid == position.uuid } ?: error("Posizione non trovata.")
-            val quantity = operation.quantity?.toBigDecimalOrNull()
-            val unitPrice = operation.unitPrice?.toBigDecimalOrNull()
-            val total = operation.totalCents?.let { java.math.BigDecimal(it).movePointLeft(2) }
-            val provided = listOfNotNull(quantity, unitPrice, total).size
-            val gross = when {
-                operation.kind == "dividend" -> {
-                    java.math.BigDecimal(operation.amountCents ?: 0L).movePointLeft(2)
-                }
-                provided == 2 -> when {
-                    quantity != null && unitPrice != null -> quantity * unitPrice
-                    quantity != null && total != null -> total
-                    unitPrice != null && total != null -> total
-                    else -> java.math.BigDecimal.ZERO
-                }
-                else -> error("Indica due valori su tre tra quantità, prezzo e controvalore.")
-            }
-            val commission = java.math.BigDecimal(operation.commissionCents ?: 0L).movePointLeft(2)
-            val cash = when (operation.kind) {
-                "buy" -> -(gross + commission)
-                "sell" -> gross - commission
-                "dividend" -> gross
-                else -> java.math.BigDecimal.ZERO
-            }
-            val resolvedQuantity = quantity ?: if (unitPrice != null && total != null && unitPrice.signum() != 0) {
-                total.divide(unitPrice, 8, java.math.RoundingMode.HALF_UP)
-            } else java.math.BigDecimal.ZERO
-            val resolvedUnitPrice = unitPrice ?: if (resolvedQuantity.signum() != 0) {
-                gross.divide(resolvedQuantity, 8, java.math.RoundingMode.HALF_UP)
-            } else java.math.BigDecimal.ZERO
             dao.saveInvestmentOperation(
-                LocalInvestmentOperationEntity(
-                    uuid = UUID.randomUUID().toString(),
-                    positionUuid = saved.uuid,
-                    kind = operation.kind,
-                    date = operation.date,
-                    quantity = quantityText(resolvedQuantity),
-                    unitPrice = priceText(resolvedUnitPrice),
-                    grossAmountCents = cents(gross),
-                    commissionCents = cents(commission),
-                    cashAmountCents = cents(cash),
-                    description = operation.description.trim(),
-                ),
+                buildLocalOperation(operation, saved.uuid, UUID.randomUUID().toString()),
+            )
+        }
+    }
+
+    override suspend fun updateInvestmentOperation(
+        operation: InvestmentOperationData,
+        updated: NewInvestmentOperation,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val saved = dao.observeInvestmentOperations().first()
+                .firstOrNull { it.uuid == operation.uuid } ?: error("Operazione non trovata.")
+            dao.saveInvestmentOperation(
+                buildLocalOperation(updated, saved.positionUuid, saved.uuid),
             )
         }
     }

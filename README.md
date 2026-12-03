@@ -8,7 +8,7 @@ senza integrazioni bancarie.
 
 ![CI](https://github.com/Loreexe/Spendy/actions/workflows/ci.yml/badge.svg)![Release](https://img.shields.io/github/v/release/Loreexe/Spendy?label=release)![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
-> **Stato:** release `v0.11.1`. Livello
+> **Stato:** release `v0.11.2`. Livello
 > operativo del **design system** in `design/` (catalogo componenti, token, layout,
 > matrice piattaforme, verifiche) e controlli automatici in CI. La **Dashboard**
 > diventa **Home**: portafoglio nella card saldo, grafici, elenchi di conti e salvadanai
@@ -17,6 +17,7 @@ senza integrazioni bancarie.
 > un catalogo Lucide. Su Android la barra ha **Home, Movimenti, Salvadanai,
 > Investimenti, Automazioni**, l'avatar è in alto a destra e i Conti si aprono dal
 > portafoglio; l'archivio personale passa allo **schema 5** con ora e icone.
+> La **0.11.2** corregge investimenti, cestino e archivio: acquisti, vendite e dividendi compaiono nel **registro Movimenti in sola lettura** con il nome della posizione e un collegamento alla pagina Investimenti, e le operazioni si possono modificare anche dall'app Android; il **ripristino di un salvadanaio** non duplica più il saldo residuo, i ripristini non possono portare i conti sotto zero, «Svuota cestino» e la pulizia a 30 giorni non si bloccano più, e gli **archivi con investimenti pagati da salvadanaio** si ripristinano correttamente. Migrazione `finance.0016`; APK aggiornabile in place dalla `0.11.1`.
 > La **0.11.1** è una release dell'app Android: il mazzo dei **Conti** diventa **circolare** (dopo l'ultima carta si riparte dalla prima e viceversa) e il pulsante **+** delle tab resta sopra la barra inferiore anche sui dispositivi con navigazione di sistema. Nessuna modifica al server: l'APK si aggiorna in place dalla `0.11.0`.
 > La **0.11.0** trasforma la pagina **Conti** in un **mazzo vivo**: portafogli e carte da sfogliare, con il mazzo verticale su telefono e web mobile e lo **showroom** con ventaglio ordinato sul web desktop; il **colore del conto** è selezionabile e sincronizzato tra web e telefono, gli skeleton seguono la forma reale e le banconote non sporgono più dal portafoglio. Backend con migrazione `finance.0015_account_color`, Android con archivio Room 8 e APK aggiornabile in place dalla `0.10.0`.
 > La **0.10.0** rende il grafico della Home **esplorabile** (tooltip, crosshair, legenda attiva e tastiera sul web; tap/drag su Android), usa il **conto dell’ultima spesa** come default e ordina conti e salvadanai per **ultimo utilizzo**. La categoria può essere scelta **automaticamente** da una piccola rete neurale per profilo, con fallback alle regole e ad «Altro»; la scelta manuale resta sempre rispettata. Include inoltre l’**avviso di nuova versione** su Android, le correzioni della revisione (catalogo MCP, prestazioni dashboard, pulizia di CSS e codice) e una **nuova chiave di firma Android**: chi ha l’app installata deve esportare l’archivio locale e reinstallare l’APK, perché l’aggiornamento in place non è possibile.
@@ -272,8 +273,10 @@ profilo:
 
 Gli acquisti di investimenti **non sono spese**: riducono il saldo del periodo
 ma non le uscite. I dividendi sono entrate. Le operazioni di investimento
-compaiono solo nella pagina Investimenti, non nel registro Movimenti; i loro
-effetti restano nei totali della dashboard.
+compaiono anche nel **registro Movimenti in sola lettura**, con il nome della
+posizione e un collegamento alla pagina Investimenti; creazione, modifica ed
+eliminazione restano nella pagina Investimenti. I loro effetti restano nei
+totali della dashboard.
 
 Restano fuori da questa release i contributi senza acquisto di quote, le
 posizioni a valore manuale (case, fondi pensione, beni senza quantità), i
@@ -311,8 +314,9 @@ stesse colonne (inclusa `ora`) e la stessa convenzione di segno dell'importazion
 così il file può essere aperto in un foglio di calcolo o reimportato. La colonna
 `categoria` contiene il nome reale della categoria del movimento. I
 trasferimenti diventano una riga per conto; dei salvadanai viene esportata solo
-la parte che passa dal conto. Le operazioni di investimento non sono incluse in
-questo export: si esportano dalla pagina Investimenti.
+la parte che passa dal conto. Le operazioni di investimento con un movimento di
+conto sono incluse nel registro e nell'export; la pagina Investimenti resta il
+punto di gestione e ha il suo export dedicato.
 
 ### Backup personale del profilo
 
@@ -363,8 +367,8 @@ verifica il tag, crea un backup locale, attiva la pagina di manutenzione,
 ricostruisce lo stack e fa rollback in caso di errore:
 
 ```bash
-./scripts/update.sh --dry-run v0.11.0
-./scripts/update.sh v0.11.0
+./scripts/update.sh --dry-run v0.11.2
+./scripts/update.sh v0.11.2
 ```
 
 Dettagli e limiti in [deploy/README.md](deploy/README.md#aggiornamento-a-una-release).

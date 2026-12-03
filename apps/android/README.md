@@ -1,6 +1,6 @@
 # Spendy Android
 
-Client Android nativo di Spendy (DC-102…106), **release 0.11.1**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR.
+Client Android nativo di Spendy (DC-102…106), **release 0.11.2**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR.
 
 ## Requisiti
 
@@ -23,6 +23,12 @@ Verifiche:
 ```bash
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
+
+## Release 0.11.2
+
+- **Investimenti:** le operazioni si possono **modificare** anche dall'app, con il dialog precompilato; nel registro Movimenti compaiono in sola lettura con il nome della posizione e non offrono azioni non valide.
+- **Cestino:** ripristino dei salvadanai senza duplicare il saldo residuo, controlli sui saldi non negativi e pulizia del cestino senza blocchi.
+- **Verifiche:** 31 test unitari, `lintDebug` 0 errori, `assembleDebug`/`assembleRelease`; APK firmata con la stessa chiave della `0.11.1` (`versionCode 20`).
 
 ## Release 0.11.1
 
@@ -54,7 +60,7 @@ Verifiche:
 - Salvadanai: lista, creazione con conto di appoggio, rinomina, eliminazione (in locale trasferisce il residuo al conto di appoggio), versamento e prelievo.
 - Investimenti: portafoglio con costo/valore/plusvalenze/dividendi e fonte, posizioni con quantità e costo, creazione con apertura facoltativa (due valori su tre), dettaglio con operazioni, acquisto/vendita/dividendo con due valori su tre, eliminazione operazioni, archiviazione posizione e cambio fonte conto/salvadanaio.
 - Ledger locale con costo medio ponderato, valore corrente e plusvalenze realizzate.
-- Mancano: modifica prezzo/operazioni, filtro posizioni archiviate, prova su device e parità formale locale↔server.
+- Mancano: modifica prezzo, filtro posizioni archiviate, prova su device e parità formale locale↔server.
 
 ## Stato Q5 (con limiti)
 

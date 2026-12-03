@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, TrendingUp, Wallet } from "lucide-react";
 import type { TransactionKind } from "../api";
 import type { Transaction } from "../api";
 import { CategoryIcon } from "./CategoryIcon";
@@ -30,6 +30,10 @@ export function TransactionIcon({
       return <ArrowUpRight size={size} aria-hidden="true" />;
     case "transfer":
       return <ArrowLeftRight size={size} aria-hidden="true" />;
+    case "investment_buy":
+    case "investment_sell":
+    case "investment_dividend":
+      return <TrendingUp size={size} aria-hidden="true" />;
     default:
       return <Wallet size={size} aria-hidden="true" />;
   }
@@ -51,6 +55,10 @@ export function MovementKindIcon({
       return <ArrowUpRight size={size} aria-hidden="true" />;
     case "transfer":
       return <ArrowLeftRight size={size} aria-hidden="true" />;
+    case "investment_buy":
+    case "investment_sell":
+    case "investment_dividend":
+      return <TrendingUp size={size} aria-hidden="true" />;
     default:
       return <Wallet size={size} aria-hidden="true" />;
   }

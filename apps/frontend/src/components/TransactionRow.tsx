@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import type { Transaction } from "../api";
 import {
   amountClass,
@@ -22,10 +23,17 @@ function compactAmount(transaction: Transaction): {
   className: string;
 } {
   const magnitude = Math.abs(Number(transaction.amount));
-  if (transaction.kind === "expense") {
+  if (
+    transaction.kind === "expense" ||
+    transaction.kind === "investment_buy"
+  ) {
     return { text: `${MINUS}${money(magnitude)}`, className: "money negative" };
   }
-  if (transaction.kind === "income") {
+  if (
+    transaction.kind === "income" ||
+    transaction.kind === "investment_sell" ||
+    transaction.kind === "investment_dividend"
+  ) {
     return { text: `+${money(magnitude)}`, className: "money positive" };
   }
   return { text: money(magnitude), className: "money" };
@@ -76,6 +84,9 @@ export function TransactionRow({
         <span className="muted small">
           {formatDate(transaction.date)}
           {time ? ` · ${time}` : ""} · {transaction.kind_label}
+          {transaction.investment_operation
+            ? ` · ${transaction.investment_operation.position_name}`
+            : ""}
           {transaction.category ? (
             <>
               {" · "}
@@ -109,20 +120,31 @@ export function TransactionRow({
       </div>
       {showActions && transaction.kind !== "opening" && (
         <div className="actions">
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => onEdit?.(transaction)}
-          >
-            Modifica
-          </button>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => onDelete?.(transaction)}
-          >
-            Elimina
-          </button>
+          {transaction.investment_operation ? (
+            <Link
+              className="button secondary small-button"
+              to={`/investments?position=${transaction.investment_operation.position}`}
+            >
+              Apri investimento
+            </Link>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => onEdit?.(transaction)}
+              >
+                Modifica
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => onDelete?.(transaction)}
+              >
+                Elimina
+              </button>
+            </>
+          )}
         </div>
       )}
     </li>

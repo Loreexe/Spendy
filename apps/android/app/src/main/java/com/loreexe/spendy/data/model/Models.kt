@@ -126,6 +126,15 @@ data class LineDto(
 )
 
 @Serializable
+data class InvestmentOperationLinkDto(
+    val id: Int = 0,
+    val position: Int = 0,
+    @SerialName("position_name") val positionName: String = "",
+    val kind: String = "",
+    @SerialName("kind_label") val kindLabel: String = "",
+)
+
+@Serializable
 data class TransactionDto(
     val id: Int,
     val uuid: String,
@@ -137,6 +146,7 @@ data class TransactionDto(
     val category: CategorySummaryDto? = null,
     val tags: List<String> = emptyList(),
     val lines: List<LineDto> = emptyList(),
+    @SerialName("investment_operation") val investmentOperation: InvestmentOperationLinkDto? = null,
 )
 
 @Serializable
@@ -283,6 +293,7 @@ data class TransactionData(
     val toSavingsUuid: String? = null,
     val time: String = "12:00",
     val categoryIcon: String = "tag",
+    val investmentPositionName: String? = null,
 )
 
 data class NewTransaction(

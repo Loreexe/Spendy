@@ -13,7 +13,6 @@ from django.http import HttpResponse
 from django.utils import timezone
 
 from .csv_safety import sanitize_csv_text
-from .investments import INVESTMENT_TRANSACTION_KINDS
 from .models import ZERO, Transaction
 from .views import FinanceView
 
@@ -38,8 +37,7 @@ class ExportTransactionsView(FinanceView):
         profile = self.get_profile(request)
         queryset = (
             Transaction.objects.filter(profile=profile)
-            .exclude(kind__in=INVESTMENT_TRANSACTION_KINDS)
-            .select_related("category")
+            .select_related("category", "investment_operation__position")
             .prefetch_related("lines__account")
             .order_by("date", "time", "id")
         )

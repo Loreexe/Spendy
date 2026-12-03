@@ -228,8 +228,17 @@ class MovementsViewModel @Inject constructor(
     fun showAdd(kind: String? = null) =
         _state.update { it.copy(showDialog = true, editing = null, newKind = kind) }
 
-    fun edit(transaction: TransactionData) =
+    fun edit(transaction: TransactionData) {
+        if (transaction.kind.startsWith("investment_")) {
+            _state.update {
+                it.copy(
+                    error = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
+                )
+            }
+            return
+        }
         _state.update { it.copy(showDialog = true, editing = transaction, newKind = null) }
+    }
 
     fun hideAdd() = _state.update { it.copy(showDialog = false, editing = null, newKind = null) }
 
@@ -266,6 +275,14 @@ class MovementsViewModel @Inject constructor(
     }
 
     fun delete(transaction: TransactionData) {
+        if (transaction.kind.startsWith("investment_")) {
+            _state.update {
+                it.copy(
+                    error = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             repository.deleteTransaction(transaction)
                 .onSuccess {
@@ -615,74 +632,102 @@ private fun MovementCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val isInvestment = transaction.kind.startsWith("investment_")
+    val colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    )
+    val border = BorderStroke(
+        1.dp,
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+    )
+    if (isInvestment) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = colors,
+            border = border,
+        ) {
+            MovementCardBody(transaction)
+        }
+    } else {
+        Card(
+            onClick = onEdit,
+            modifier = Modifier.fillMaxWidth(),
+            colors = colors,
+            border = border,
+        ) {
+            MovementCardBody(transaction, onEdit = onEdit, onDelete = onDelete)
+        }
+    }
+}
+
+@Composable
+private fun MovementCardBody(
+    transaction: TransactionData,
+    onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+) {
     val isTransfer = transaction.kind == "transfer"
     val sign = when (transaction.kind) {
-        "income" -> "+"
-        "expense" -> "−"
+        "income", "investment_sell", "investment_dividend" -> "+"
+        "expense", "investment_buy" -> "−"
         else -> ""
     }
-    Card(
-        onClick = onEdit,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ),
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-        ),
+    Row(
+        modifier = Modifier.padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (isTransfer) {
-                IconBadge(
-                    iconRes = R.drawable.ic_lucide_arrow_left_right,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                CategoryIconBadge(icon = transaction.categoryIcon, size = 36.dp, iconSize = 18.dp)
-            }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    transaction.description.ifBlank {
-                        when (transaction.kind) {
-                            "income" -> "Entrata"
-                            "expense" -> "Spesa"
-                            else -> "Trasferimento"
-                        }
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val details = listOfNotNull(
-                    formatDateTimeItalian(transaction.date, transaction.time),
-                    transaction.categoryName,
-                    transaction.tags.joinToString(", ").ifBlank { null },
-                ).joinToString(" · ")
-                Text(
-                    details,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                "$sign${formatCents(transaction.amountCents)}",
-                fontWeight = FontWeight.SemiBold,
-                color = when (transaction.kind) {
-                    "expense" -> MaterialTheme.colorScheme.error
-                    "income" -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
+        if (isTransfer) {
+            IconBadge(
+                iconRes = R.drawable.ic_lucide_arrow_left_right,
+                size = 36.dp,
+                iconSize = 18.dp,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        } else {
+            CategoryIconBadge(icon = transaction.categoryIcon, size = 36.dp, iconSize = 18.dp)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                transaction.description.ifBlank {
+                    when (transaction.kind) {
+                        "income" -> "Entrata"
+                        "expense" -> "Spesa"
+                        "investment_buy" -> "Acquisto investimento"
+                        "investment_sell" -> "Vendita investimento"
+                        "investment_dividend" -> "Dividendo"
+                        else -> "Trasferimento"
+                    }
+                },
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val details = listOfNotNull(
+                formatDateTimeItalian(transaction.date, transaction.time),
+                transaction.investmentPositionName,
+                transaction.categoryName,
+                transaction.tags.joinToString(", ").ifBlank { null },
+            ).joinToString(" · ")
+            Text(
+                details,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            "$sign${formatCents(transaction.amountCents)}",
+            fontWeight = FontWeight.SemiBold,
+            color = when (transaction.kind) {
+                "expense", "investment_buy" -> MaterialTheme.colorScheme.error
+                "income", "investment_sell", "investment_dividend" -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
+        )
+        if (onDelete != null && onEdit != null) {
             OverflowMenu(onDelete = onDelete, onEdit = onEdit)
         }
     }

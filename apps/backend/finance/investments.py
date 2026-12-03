@@ -226,6 +226,12 @@ def _investment_source(profile: Profile) -> tuple[str, SavingsAccount | None, Ac
     """Fonte del denaro: un conto, oppure un salvadanaio (via conto di appoggio)."""
     if profile.investment_savings_id is not None:
         savings = profile.investment_savings
+        if savings.is_deleted:
+            raise _error(
+                "account",
+                "Il salvadanaio degli investimenti è nel cestino.",
+                "deleted_investment_account",
+            )
         account = savings.backing_account
         if account.archived:
             raise _error(
@@ -241,6 +247,12 @@ def _investment_source(profile: Profile) -> tuple[str, SavingsAccount | None, Ac
             "Scegli un conto (o un salvadanaio) per gli investimenti prima di "
             "registrare l'operazione.",
             "missing_investment_account",
+        )
+    if account.is_deleted:
+        raise _error(
+            "account",
+            "Il conto degli investimenti è nel cestino.",
+            "deleted_investment_account",
         )
     if account.archived:
         raise _error(
@@ -475,6 +487,16 @@ def _sync_archived(position: InvestmentPosition) -> None:
         position.save(update_fields=("archived",))
 
 
+def refresh_position_state(position: InvestmentPosition) -> None:
+    """Ricalcola il ledger e riallinea lo stato di archiviazione.
+
+    Usato anche dal ripristino dal cestino: una vendita ripristinata che
+    riporta la quantità a zero deve riarchiviare la posizione (BUG-051).
+    """
+    recalculate_position(position)
+    _sync_archived(position)
+
+
 def _create_transaction(position, kind, day, amount, description):
     source_kind, savings, account = _investment_source(position.profile)
     signed = _signed_cash(kind, amount)
@@ -659,11 +681,11 @@ def update_operation(operation: InvestmentOperation, **changes) -> InvestmentOpe
                 assert_accounts_non_negative(
                     [(account, signed, day)], exclude_transaction=movement
                 )
-            elif signed < ZERO:
+            else:
                 available = savings_balance(
                     savings_line.savings, exclude_transaction=movement
                 )
-                if available < -signed:
+                if available + signed < ZERO:
                     raise _error(
                         "savings",
                         "Saldo del salvadanaio insufficiente: disponibili "
@@ -700,9 +722,23 @@ def delete_operation(operation: InvestmentOperation, user=None) -> None:
         )
         movement = locked.transaction
         if movement is not None:
-            assert_accounts_non_negative(
-                accounts=[_operation_account(locked)], exclude_transaction=movement
-            )
+            savings_line = movement.lines.filter(savings__isnull=False).first()
+            if savings_line is not None:
+                available = savings_balance(
+                    savings_line.savings, exclude_transaction=movement
+                )
+                if available < ZERO:
+                    raise _error(
+                        "savings",
+                        "Il saldo del salvadanaio diventerebbe negativo: "
+                        f"disponibili {available:.2f}.",
+                        "insufficient_savings",
+                    )
+            else:
+                assert_accounts_non_negative(
+                    accounts=[_operation_account(locked)],
+                    exclude_transaction=movement,
+                )
         locked.soft_delete(user)
         if movement is not None:
             movement.soft_delete(user)

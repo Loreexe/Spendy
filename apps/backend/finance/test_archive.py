@@ -974,6 +974,85 @@ class ArchiveInvestmentRestoreTests(ArchiveTestBase):
         self.assertIn("conteggi", str(response.data))
 
 
+class ArchiveSavingsBackedInvestmentTests(ArchiveTestBase):
+    def setUp(self):
+        super().setUp()
+        account = self.create_account(name="Conto", initial="1000.00").data
+        savings = self.create_savings(account["id"], name="Investimenti").data
+        self.create_transaction(
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "description": "Versamento",
+                "amount": "500.00",
+                "from_account": account["id"],
+                "to_savings": savings["id"],
+            }
+        )
+        response = self.client.put(
+            reverse("finance-investment-account"),
+            {"savings": savings["id"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        position = self.client.post(
+            reverse("finance-investments"),
+            {
+                "name": "ETF",
+                "opening": {
+                    "date": self.today.isoformat(),
+                    "quantity": "2",
+                    "total_cost": "200.00",
+                },
+            },
+            format="json",
+        ).data
+        response = self.client.post(
+            reverse("finance-investment-operations", args=[position["id"]]),
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "1",
+                "unit_price": "100.00",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.content = self.export_archive().content
+
+    def test_restore_savings_backed_investment(self):
+        target = self.other_user("risparmio@example.com")
+        self.client.force_authenticate(user=target)
+        analysis = self.analyze(self.content)
+        self.assertEqual(analysis.status_code, 200)
+        self.assertTrue(analysis.data["can_restore"])
+        self.assertEqual(
+            analysis.data["manifest"]["salvadanaio_investimenti"], "Investimenti"
+        )
+        response = self.confirm(self.content)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["accounts"], 1)
+        self.assertEqual(response.data["savings"], 1)
+        self.assertEqual(response.data["positions"], 1)
+        self.assertEqual(response.data["investment_operations"], 2)
+        self.assertEqual(response.data["transactions"], 3)
+        self.assertEqual(response.data["lines"], 6)
+        self.assertEqual(response.data["accounts_total"], "500.00")
+        self.assertEqual(response.data["savings_total"], "400.00")
+        self.assertEqual(response.data["investments_cost"], "300.00")
+        self.assertEqual(response.data["patrimony_total"], "1200.00")
+
+        profile = Profile.objects.get(user=target)
+        self.assertIsNone(profile.investment_account)
+        self.assertEqual(profile.investment_savings.name, "Investimenti")
+        savings = SavingsAccount.objects.get(profile=profile, name="Investimenti")
+        self.assertEqual(savings.balance, Decimal("400.00"))
+        buy = InvestmentOperation.objects.get(
+            profile=profile, kind=InvestmentOperation.Kind.BUY
+        )
+        self.assertEqual(buy.transaction.lines.count(), 3)
+
+
 class ArchiveCsvSafetyTests(ArchiveTestBase):
     def test_formula_cells_are_escaped_and_round_trip_unchanged(self):
         self.make_data()

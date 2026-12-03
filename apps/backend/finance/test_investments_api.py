@@ -711,12 +711,12 @@ class DashboardIntegrationTests(InvestmentApiTestBase):
         self.assertEqual(data["income_total"], "1121.40")
         self.assertEqual(data["expense_total"], "201.50")
 
-    def test_recent_transactions_exclude_investments(self):
+    def test_recent_transactions_include_investments(self):
         response = self.dashboard(start="2000-01-01", end=self.today.isoformat())
         kinds = [item["kind"] for item in response.data["recent_transactions"]]
-        self.assertNotIn(Transaction.Kind.INVESTMENT_BUY, kinds)
-        self.assertNotIn(Transaction.Kind.INVESTMENT_SELL, kinds)
-        self.assertNotIn(Transaction.Kind.INVESTMENT_DIVIDEND, kinds)
+        self.assertIn(Transaction.Kind.INVESTMENT_BUY, kinds)
+        self.assertIn(Transaction.Kind.INVESTMENT_SELL, kinds)
+        self.assertIn(Transaction.Kind.INVESTMENT_DIVIDEND, kinds)
 
     def test_position_without_price_is_counted(self):
         self.create_position(
@@ -731,17 +731,30 @@ class DashboardIntegrationTests(InvestmentApiTestBase):
         self.assertEqual(response.data["positions_without_price"], 1)
         self.assertEqual(response.data["total_investments_cost"], "653.04")
 
-    def test_transaction_register_and_export_exclude_investments(self):
+    def test_transaction_register_and_export_include_investments(self):
         listing = self.client.get(reverse("finance-transactions"))
         self.assertEqual(listing.status_code, 200)
-        self.assertEqual(listing.data["count"], 1)
-        self.assertEqual(listing.data["transactions"][0]["kind"], "opening")
+        self.assertEqual(listing.data["count"], 4)
+        kinds = {item["kind"] for item in listing.data["transactions"]}
+        self.assertIn(Transaction.Kind.INVESTMENT_BUY, kinds)
+        self.assertIn(Transaction.Kind.INVESTMENT_SELL, kinds)
+        self.assertIn(Transaction.Kind.INVESTMENT_DIVIDEND, kinds)
+        linked = [
+            item
+            for item in listing.data["transactions"]
+            if item["kind"] == Transaction.Kind.INVESTMENT_BUY
+        ][0]
+        self.assertIsNotNone(linked["investment_operation"])
+        self.assertEqual(linked["investment_operation"]["kind"], "buy")
+        self.assertEqual(
+            linked["investment_operation"]["position_name"], "ETF Mondo"
+        )
 
         export = self.client.get(reverse("finance-export"))
         text = export.content.decode("utf-8-sig")
-        self.assertNotIn("Acquisto investimento", text)
-        self.assertNotIn("Vendita investimento", text)
-        self.assertNotIn("Dividendo", text)
+        self.assertIn("Acquisto investimento", text)
+        self.assertIn("Vendita investimento", text)
+        self.assertIn("Dividendo", text)
 
     def test_investment_movement_cannot_be_edited_from_register(self):
         movement = Transaction.objects.get(kind=Transaction.Kind.INVESTMENT_BUY)

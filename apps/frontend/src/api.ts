@@ -187,7 +187,14 @@ export interface SystemInfo {
 
 export type AccountType = "cash" | "checking" | "card" | "other";
 export type AccountColor = "green" | "blue" | "plum" | "clay" | "forest";
-export type TransactionKind = "opening" | "income" | "expense" | "transfer";
+export type TransactionKind =
+  | "opening"
+  | "income"
+  | "expense"
+  | "transfer"
+  | "investment_buy"
+  | "investment_sell"
+  | "investment_dividend";
 export type AutomationKind = "transfer" | "expense";
 export type AutomationIntervalUnit = "day" | "week" | "month" | "year";
 export type AutomationStatus = "active" | "paused" | "suspended";
@@ -331,6 +338,13 @@ export interface Transaction {
   category: TransactionCategory | null;
   tags: string[];
   lines: Line[];
+  investment_operation?: {
+    id: number;
+    position: number;
+    position_name: string;
+    kind: string;
+    kind_label: string;
+  } | null;
   created_at: string;
   updated_at: string;
 }
