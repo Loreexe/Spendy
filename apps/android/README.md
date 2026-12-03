@@ -1,6 +1,6 @@
 # Spendy Android
 
-Client Android nativo di Spendy (DC-102…106), **release 0.8.2**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR.
+Client Android nativo di Spendy (DC-102…106), **release 0.11.1**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR.
 
 ## Requisiti
 
@@ -23,6 +23,12 @@ Verifiche:
 ```bash
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
+
+## Release 0.11.1
+
+- **Conti:** il mazzo è **circolare**: dopo l'ultima carta si riparte dalla prima e scendendo dalla prima si arriva all'ultima, con lo stesso gesto e la stessa coreografia.
+- **Barra inferiore:** contenuti e FAB riservano `72 dp + inset di navigazione di sistema`; il «+» delle tab resta sopra la barra anche con la navigazione a tre pulsanti.
+- **Verifiche:** 68 test unitari, `lintDebug` 0 errori, `assembleDebug`/`assembleRelease`; APK firmata con la stessa chiave della `0.11.0` (`versionCode 19`).
 
 ## Struttura
 

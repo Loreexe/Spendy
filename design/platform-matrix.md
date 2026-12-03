@@ -61,7 +61,7 @@ un'eccezione da approvare** (procedura in [`decisions.md`](./decisions.md)).
 | --- | --- | --- | --- |
 | Layout | **showroom** a tre colonne con **sfondo continuo** (nessun pannello): rail, scena con ventaglio, dettaglio/azioni; 761–900 px compatto con dettaglio sotto la scena | **mazzo** verticale con totale, **barra per conto senza legenda** e «Tutti i conti» sopra, dettaglio sotto | **mazzo** verticale, stessa gerarchia del web mobile; FAB |
 | Distribuzione | **una sezione per conto attivo** con il materiale del conto, proporzionale al saldo, **senza legenda** | stessa barra per conto | stessa barra per conto |
-| Selezione | click su carta o rail, tastiera; ventaglio ordinato: precedenti a sinistra, successivi a destra, selezionato al centro | scroll a snap; carta presa e messa sotto | scroll/pager a snap; carta presa e messa sotto |
+| Selezione | click su carta o rail, tastiera; ventaglio ordinato: precedenti a sinistra, successivi a destra, selezionato al centro | scroll a snap; carta presa e messa sotto | scroll/pager a snap; carta presa e messa sotto; mazzo **circolare** (ultima → prima e viceversa, 0.11.1) |
 | Dettaglio e alone | pannello a destra; alone dietro la scena; scena 560 ms, dettaglio 320 ms, alone 520 ms | dettaglio sotto la carta; stessa coreografia | dettaglio sotto la carta; `SpendyMotion` |
 | Form conto | **modale** web | **modale** web | **dialog** Compose |
 | Archiviati | **modale** dedicata | **modale** dedicata, raggiungibile dal foglio | sezione **Archiviati** nel foglio Tutti i conti |

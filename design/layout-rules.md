@@ -168,9 +168,9 @@ intermedio **900 px**: non se ne introducono altri.
 
 ## Adattamenti Android (intenzionali)
 
-- Bottom bar a 5 voci (Dashboard, Movimenti, Salvadanai, Investimenti, Altro); «Altro» apre il resto. Barra «Minimal» (DC-109): ancorata, 60 dp + inset, nessuna linea/indicatore, superficie piena con sfumatura di 16 dp in alto (niente blur); contenuti scrollabili riservano 72 dp e i FAB sono sollevati. **0.8.4 (DC-114):** voci **Home, Movimenti, Salvadanai, Investimenti, Automazioni**; «Altro» rimosso e Conti dal portafoglio.
+- Bottom bar a 5 voci (Dashboard, Movimenti, Salvadanai, Investimenti, Altro); «Altro» apre il resto. Barra «Minimal» (DC-109): ancorata, 60 dp + inset, nessuna linea/indicatore, superficie piena con sfumatura di 16 dp in alto (niente blur); contenuti scrollabili e FAB riservano **72 dp + inset di navigazione di sistema**, così il «+» resta sopra la barra su ogni dispositivo (corretto nella 0.11.1). **0.8.4 (DC-114):** voci **Home, Movimenti, Salvadanai, Investimenti, Automazioni**; «Altro» rimosso e Conti dal portafoglio.
 - FAB globale per aggiunta rapida; **top bar con avatar a destra e menu** (testata foto/nome/cognome/email; Profilo, Impostazioni, Import/Export, Cestino, Ricerca, Esci); swipe tra le tab; menu ⋮ per azioni.
-- **Conti (DC-128, implementata e pubblicata nella 0.11.0):** il portafoglio in Home apre il **mazzo**; foglio **Tutti i conti** con Archiviati, foglio azioni Modifica/Archivia/Elimina, dialog del conto e FAB. La carta è disegnata su Canvas; il mazzo non attraversa le altre carte e rispetta reduced motion. Build/test/lint Android verdi; prova visiva sul device eseguita e approvata.
+- **Conti (DC-128, implementata e pubblicata nella 0.11.0):** il portafoglio in Home apre il **mazzo**; foglio **Tutti i conti** con Archiviati, foglio azioni Modifica/Archivia/Elimina, dialog del conto e FAB. La carta è disegnata su Canvas; il mazzo non attraversa le altre carte, è **circolare** (dopo l'ultima si riparte dalla prima) e rispetta reduced motion. Build/test/lint Android verdi; prova visiva sul device eseguita e approvata.
 - Layout adattivo per smartphone/tablet/foldable e orizzontale; Material 3 è il contenitore.
 - Dettagli e limiti in `platform-matrix.md`; non replicare pattern desktop sul telefono.
 

@@ -729,19 +729,18 @@ private fun AccountMazzo(
         )
         val previousLabel = stringResource(R.string.accounts_previous)
         val nextLabel = stringResource(R.string.accounts_next)
+        val canCycle = accounts.size > 1
         val actions = buildList {
-            if (activeIndex > 0) {
+            if (canCycle) {
                 add(
                     CustomAccessibilityAction(previousLabel) {
-                        onSelectIndex(activeIndex - 1)
+                        onSelectIndex(DeckMotion.previousIndex(activeIndex, accounts.size))
                         true
                     },
                 )
-            }
-            if (activeIndex < accounts.lastIndex) {
                 add(
                     CustomAccessibilityAction(nextLabel) {
-                        onSelectIndex(activeIndex + 1)
+                        onSelectIndex(DeckMotion.nextIndex(activeIndex, accounts.size))
                         true
                     },
                 )
@@ -778,21 +777,24 @@ private fun AccountMazzo(
                                         dragAmount > 0f -> -1
                                         else -> 0
                                     }
-                                    if (direction < 0 && selectedIndex > 0) {
-                                        baseIndex = selectedIndex - 1
+                                    if (direction < 0 && canCycle) {
+                                        baseIndex = DeckMotion.previousIndex(
+                                            selectedIndex,
+                                            accounts.size,
+                                        )
                                         progress = 1f
                                     }
                                 }
                                 accumulated += dragAmount
                                 when {
-                                    direction > 0 && selectedIndex < accounts.lastIndex -> {
+                                    direction > 0 && canCycle -> {
                                         progress = DeckMotion.dragProgress(
                                             accumulated = accumulated,
                                             deckHeightPx = deckHeightPx,
                                             forward = true,
                                         )
                                     }
-                                    direction < 0 && selectedIndex > 0 -> {
+                                    direction < 0 && canCycle -> {
                                         progress = DeckMotion.dragProgress(
                                             accumulated = accumulated,
                                             deckHeightPx = deckHeightPx,
@@ -805,24 +807,30 @@ private fun AccountMazzo(
                                 val threshold = 0.3f
                                 val current = progress
                                 val goNext = direction > 0 &&
-                                    selectedIndex < accounts.lastIndex &&
+                                    canCycle &&
                                     current > threshold
                                 val goPrevious = direction < 0 &&
-                                    selectedIndex > 0 &&
+                                    canCycle &&
                                     current < 1f - threshold
                                 if (reducedMotion) {
                                     // Animazioni di sistema disattivate: nessuna
                                     // coreografia, si passa subito alla carta finale.
                                     when {
                                         goNext -> {
-                                            val next = selectedIndex + 1
+                                            val next = DeckMotion.nextIndex(
+                                                selectedIndex,
+                                                accounts.size,
+                                            )
                                             baseIndex = next
                                             progress = 0f
                                             dragging = false
                                             onSelectIndex(next)
                                         }
                                         goPrevious -> {
-                                            val previous = selectedIndex - 1
+                                            val previous = DeckMotion.previousIndex(
+                                                selectedIndex,
+                                                accounts.size,
+                                            )
                                             baseIndex = previous
                                             progress = 0f
                                             dragging = false
@@ -844,7 +852,10 @@ private fun AccountMazzo(
                                                 setProgress = { progress = it },
                                                 onRunning = { animationJob = it },
                                                 onFinished = {
-                                                    val next = selectedIndex + 1
+                                                    val next = DeckMotion.nextIndex(
+                                                        selectedIndex,
+                                                        accounts.size,
+                                                    )
                                                     baseIndex = next
                                                     progress = 0f
                                                     dragging = false
@@ -860,7 +871,10 @@ private fun AccountMazzo(
                                                 setProgress = { progress = it },
                                                 onRunning = { animationJob = it },
                                                 onFinished = {
-                                                    val previous = selectedIndex - 1
+                                                    val previous = DeckMotion.previousIndex(
+                                                        selectedIndex,
+                                                        accounts.size,
+                                                    )
                                                     baseIndex = previous
                                                     progress = 0f
                                                     dragging = false
@@ -870,7 +884,7 @@ private fun AccountMazzo(
                                         }
                                         else -> {
                                             val target =
-                                                if (direction < 0 && selectedIndex > 0) 1f else 0f
+                                                if (direction < 0 && canCycle) 1f else 0f
                                             animateProgress(
                                                 scope = scope,
                                                 from = current,
@@ -889,7 +903,7 @@ private fun AccountMazzo(
                             },
                             onDragCancel = {
                                 val target =
-                                    if (direction < 0 && selectedIndex > 0) 1f else 0f
+                                    if (direction < 0 && canCycle) 1f else 0f
                                 animateProgress(
                                     scope = scope,
                                     from = currentProgress,

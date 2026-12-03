@@ -224,11 +224,25 @@ Implementazione delegata e verificata dal Lead con build; **nessuna prova su dev
 
 ## Navbar «Minimal» (2026-11-10, DC-109)
 
-- **Implementazione**: `ui/components/SpendyBottomBar.kt` (barra 60 dp + inset, senza linea/indicatore, etichette sempre visibili) con superficie piena e sfumatura di 16 dp in alto; `MainScreen` è passato da `Scaffold` a top bar + pager a tutta altezza + barra in overlay, con `LocalBottomBarInset` (72 dp) per contenuti e FAB.
+- **Implementazione**: `ui/components/SpendyBottomBar.kt` (barra 60 dp + inset, senza linea/indicatore, etichette sempre visibili) con superficie piena e sfumatura di 16 dp in alto; `MainScreen` è passato da `Scaffold` a top bar + pager a tutta altezza + barra in overlay, con `LocalBottomBarInset` per contenuti e FAB.
+- **Correzione 0.11.1 (BUG-042)**: l'inset fornito ai contenuti e ai FAB è **72 dp + navigazione di sistema** (`WindowInsets.navigationBars`). Prima l'inset fisso non copriva la barra di sistema sui dispositivi con navigazione a tre pulsanti: il «+» della tab Automazioni finiva sotto la barra. Ora tutte le tab usano lo stesso spazio reale e il FAB resta 12 dp sopra la barra.
 - **Revisione**: il primo giro usava il blur reale (`rememberGraphicsLayer` + `BlurEffect`) con Compose 1.8.3; l'utente ha chiesto di toglierlo perché non gradito. Blur rimosso, superficie piena, Compose BOM riportato a **Compose 1.7.6** (BOM 2024.12.01).
 - **Verifiche eseguite**: `assembleDebug` e `assembleRelease` verdi; 18 test unitari; `lintDebug` 0 errori; APK release firmato e **installato in place** sul telefono (`install -r`, `versionName 0.8.2`, dati conservati).
 - **Verifica a schermo**: barra ancorata senza linea e senza blur, sfumatura in alto, tab Dashboard e Movimenti funzionanti, FAB sollevato sopra la barra, scorrimento del contenuto. **Non verificati**: TalkBack, scala del testo, tema chiaro e tablet/foldable.
 - La preview locale della variante è `docs/design/navbar-lab-preview.html` (non tracciata), non è una verifica del client nativo.
+
+## Release 0.11.1 — verifiche eseguite (2026-12-03)
+
+| Ambito | Esito |
+| --- | --- |
+| Test unitari Android | **68 test**, 0 fallimenti (2 nuovi: mazzo circolare e indici successivo/precedente) |
+| Lint | `lintDebug` **0 errori** (76 warning + 2 informazioni preesistenti) |
+| Build | `assembleDebug` e `assembleRelease` verdi |
+| APK | `Spendy-0.11.1.apk`, `versionCode 19`, `versionName 0.11.1`, firmata con la chiave di release (SHA-256 certificato invariato) |
+| Device | **non eseguita in questa sessione**: conferma visiva a carico dell'utente dopo l'installazione |
+
+- **Mazzo circolare:** `DeckMotion.activeIndex` a modulo, `nextIndex`/`previousIndex`; gesto e azioni di accessibilità precedente/successiva sempre disponibili con più di un conto.
+- **Inset della barra:** `LocalBottomBarInset = 72 dp + WindowInsets.navigationBars`; il FAB resta 12 dp sopra la barra su tutti i dispositivi.
 
 ## Release 0.8.4 — verifiche eseguite (2026-11-11)
 

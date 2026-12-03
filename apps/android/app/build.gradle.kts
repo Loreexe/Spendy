@@ -15,8 +15,8 @@ android {
         applicationId = "com.loreexe.spendy"
         minSdk = 31
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.11.0"
+        versionCode = 19
+        versionName = "0.11.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

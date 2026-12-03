@@ -45,7 +45,25 @@ class DeckMotionTest {
         assertEquals(0, DeckMotion.activeIndex(0, 0.2f, 4))
         assertEquals(1, DeckMotion.activeIndex(0, 0.8f, 4))
         assertEquals(2, DeckMotion.activeIndex(1, 0.8f, 4))
-        assertEquals(3, DeckMotion.activeIndex(3, 0.8f, 4))
+        assertEquals(3, DeckMotion.activeIndex(2, 0.8f, 4))
+    }
+
+    @Test
+    fun deckWrapsFromLastCardToFirst() {
+        assertEquals(0, DeckMotion.activeIndex(3, 0.8f, 4))
+        assertEquals(3, DeckMotion.activeIndex(3, 0.2f, 4))
+        assertEquals(0, DeckMotion.activeIndex(0, 0.1f, 4))
+        assertEquals(0, DeckMotion.activeIndex(0, 0.9f, 1))
+    }
+
+    @Test
+    fun cardIndexesCycleBothWays() {
+        assertEquals(0, DeckMotion.nextIndex(3, 4))
+        assertEquals(1, DeckMotion.nextIndex(0, 4))
+        assertEquals(3, DeckMotion.previousIndex(0, 4))
+        assertEquals(2, DeckMotion.previousIndex(3, 4))
+        assertEquals(0, DeckMotion.nextIndex(0, 1))
+        assertEquals(0, DeckMotion.previousIndex(0, 1))
     }
 
     @Test

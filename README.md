@@ -8,7 +8,7 @@ senza integrazioni bancarie.
 
 ![CI](https://github.com/Loreexe/Spendy/actions/workflows/ci.yml/badge.svg)![Release](https://img.shields.io/github/v/release/Loreexe/Spendy?label=release)![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
-> **Stato:** release `v0.11.0`. Livello
+> **Stato:** release `v0.11.1`. Livello
 > operativo del **design system** in `design/` (catalogo componenti, token, layout,
 > matrice piattaforme, verifiche) e controlli automatici in CI. La **Dashboard**
 > diventa **Home**: portafoglio nella card saldo, grafici, elenchi di conti e salvadanai
@@ -17,6 +17,7 @@ senza integrazioni bancarie.
 > un catalogo Lucide. Su Android la barra ha **Home, Movimenti, Salvadanai,
 > Investimenti, Automazioni**, l'avatar è in alto a destra e i Conti si aprono dal
 > portafoglio; l'archivio personale passa allo **schema 5** con ora e icone.
+> La **0.11.1** è una release dell'app Android: il mazzo dei **Conti** diventa **circolare** (dopo l'ultima carta si riparte dalla prima e viceversa) e il pulsante **+** delle tab resta sopra la barra inferiore anche sui dispositivi con navigazione di sistema. Nessuna modifica al server: l'APK si aggiorna in place dalla `0.11.0`.
 > La **0.11.0** trasforma la pagina **Conti** in un **mazzo vivo**: portafogli e carte da sfogliare, con il mazzo verticale su telefono e web mobile e lo **showroom** con ventaglio ordinato sul web desktop; il **colore del conto** è selezionabile e sincronizzato tra web e telefono, gli skeleton seguono la forma reale e le banconote non sporgono più dal portafoglio. Backend con migrazione `finance.0015_account_color`, Android con archivio Room 8 e APK aggiornabile in place dalla `0.10.0`.
 > La **0.10.0** rende il grafico della Home **esplorabile** (tooltip, crosshair, legenda attiva e tastiera sul web; tap/drag su Android), usa il **conto dell’ultima spesa** come default e ordina conti e salvadanai per **ultimo utilizzo**. La categoria può essere scelta **automaticamente** da una piccola rete neurale per profilo, con fallback alle regole e ad «Altro»; la scelta manuale resta sempre rispettata. Include inoltre l’**avviso di nuova versione** su Android, le correzioni della revisione (catalogo MCP, prestazioni dashboard, pulizia di CSS e codice) e una **nuova chiave di firma Android**: chi ha l’app installata deve esportare l’archivio locale e reinstallare l’APK, perché l’aggiornamento in place non è possibile.
 > La **0.9.4** aggiunge su Android l’**avviso di nuova versione** in sovraimpressione: versione, prima parte delle note in Markdown, «Scarica» che apre la release e «Ignora» per versione. Raccoglie inoltre le correzioni della revisione: catalogo MCP allineato, prestazioni della dashboard, pulizia di CSS e codice e coerenza dell’interfaccia. Nessun cambio di dati o di comportamento contabile.

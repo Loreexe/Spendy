@@ -108,13 +108,23 @@ internal object DeckMotion {
 
     /**
      * Conto mostrato nel dettaglio: quando la carta presa è quasi sotto, la
-     * successiva ha preso la scena.
+     * successiva ha preso la scena. Il mazzo è circolare: dopo l'ultima carta
+     * la successiva è la prima e prima della prima c'è l'ultima.
      */
     fun activeIndex(baseIndex: Int, progress: Float, count: Int): Int {
         if (count <= 0) return 0
-        val candidate = if (progress >= UnderThreshold) baseIndex + 1 else baseIndex
-        return candidate.coerceIn(0, count - 1)
+        if (count == 1) return 0
+        val step = if (progress >= UnderThreshold) 1 else 0
+        return ((baseIndex + step) % count + count) % count
     }
+
+    /** Indice della carta successiva nel mazzo circolare. */
+    fun nextIndex(baseIndex: Int, count: Int): Int =
+        if (count <= 0) 0 else ((baseIndex + 1) % count + count) % count
+
+    /** Indice della carta precedente nel mazzo circolare. */
+    fun previousIndex(baseIndex: Int, count: Int): Int =
+        if (count <= 0) 0 else ((baseIndex - 1) % count + count) % count
 
     private fun smoothStep(t: Float): Float = t * t * (3f - 2f * t)
 

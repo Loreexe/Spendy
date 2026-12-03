@@ -331,8 +331,10 @@ utilizzo è relativo (`Oggi, HH:MM`, `Ieri, HH:MM`, `gg mmm, HH:MM`; mai usato: 
   selezione e dettaglio/alone si aggiornano. Selezionando il primo si vedono gli altri a destra;
   selezionando il secondo il primo a sinistra e gli altri a destra; e così via. Sul mazzo il
   cambio avviene **in entrambe le direzioni** quando la carta è uscita dal profilo
-  ed è passata sotto, non a metà del trascinamento. La coreografia usa `--motion-scene`,
-  `--motion-detail` e `--motion-aura`; con reduced motion il mazzo salta allo stato finale.
+  ed è passata sotto, non a metà del trascinamento; il mazzo Android è **circolare**, quindi
+  dopo l'ultima carta si riparte dalla prima e prima della prima si arriva all'ultima. La
+  coreografia usa `--motion-scene`, `--motion-detail` e `--motion-aura`; con reduced motion il
+  mazzo salta allo stato finale.
 - **Form e archiviati.** Web: **Nuovo conto** e **Modifica** aprono una **modale** con nome, tipo
   e saldo iniziale solo in creazione; **Archiviati** apre una modale dedicata con riattivazione ed
   eliminazione quando consentita; sul web mobile le azioni aprono un foglio. Android: **dialog**
