@@ -1,8 +1,9 @@
 # Matrice delle piattaforme
 
-Stato di riferimento: **2026-12-02**. Release di prodotto **0.11.0** (pubblicata): la pagina Conti
+Stato di riferimento: **2026-12-04**. Release di prodotto **0.11.2** (pubblicata): la pagina Conti
 «Mazzo vivo» (DC-128) è **implementata, verificata e rilasciata** su web e Android, con prova visiva
-dell'utente sul device eseguita e approvata.
+dell'utente sul device eseguita e approvata. Il **frontend web dei gruppi** (DC-130) è implementato
+e verificato con lint/build e controlli; Android resta non previsto per i gruppi.
 Le sezioni storiche conservano la data della loro verifica. Backend e web sono **verificati**;
 Android è **compilato e testato** (`assembleDebug`, test unitari, `lintDebug`) ma **non provato su
 device/emulatore** in questa sessione. Nessun client è inventato: quello che non esiste è elencato
@@ -28,7 +29,7 @@ identità, non una copia pixel-per-pixel del web.
 | Colori, superfici, semantica | token `tokens.css` ↔ costanti `Color.kt`/`Theme.kt` |
 | Tipografia | Inter 400/500/600/700, cifre tabulari |
 | Icone | set Lucide (web: `lucide-react`; Android: vector drawable) |
-| Icone degli stati vuoti | 6 glifi Lucide (`wallet`, `receipt-text`, `piggy-bank`, `trending-up`, `clock`, `trash`), 96 px e tratto 1,5 su entrambi i client (DC-120) |
+| Icone degli stati vuoti | web: **7 glifi Lucide** (`wallet`, `receipt-text`, `piggy-bank`, `trending-up`, `clock`, `trash`, `users` per i gruppi); Android: 6, senza `users` finché i gruppi non saranno previsti (DC-120; gruppi web 2026-12-04) |
 | Forma | raggi 18/20, pillole 999, ombra singola, motion standard 150/200 |
 | Materiali e motion Conti | token `--mat-*`, `--wallet-*`, `--chip-*`, `--aura-*`, `--object-ink*` ↔ `SpendyMat*`/`SpendyWallet*`/`SpendyChip*`/`SpendyAura*`/`SpendyObjectInk*`; `--motion-scene/detail/aura` ↔ `SpendyMotion` (DC-128) |
 | Formati | `it-IT`, EUR, date `gg/mm/aaaa`, ore `HH:MM`, `Europe/Rome` |
@@ -39,7 +40,7 @@ identità, non una copia pixel-per-pixel del web.
 
 | Ambito | Web | Android | Stato |
 | --- | --- | --- | --- |
-| Navigazione | topbar **6 voci** (Home, Movimenti, Conti, Salvadanai, Automazioni, Investimenti) + menu avatar; bottom bar ≤760 | bottom bar **5 voci** (Home, Movimenti, Salvadanai, Investimenti, Automazioni) + **menu avatar in alto**, barra «Minimal» piena con sfumatura (60 dp), FAB, swipe, ⋮ | implementato 0.8.4 (DC-114): web verificato, Android build/test/lint senza prova device; base 0.8.3 approvata (DC-085/098/102/109) |
+| Navigazione | topbar **7 voci** (Home, Movimenti, Conti, Salvadanai, Automazioni, Investimenti, **Gruppi**) + menu avatar; bottom bar ≤760 | bottom bar **5 voci** (Home, Movimenti, Salvadanai, Investimenti, Automazioni) + **menu avatar in alto**, barra «Minimal» piena con sfumatura (60 dp), FAB, swipe, ⋮; **Gruppi (beta)** nel menu avatar, solo server | implementato 0.8.4 (DC-114), Gruppi web 2026-12-04 e Android beta nella 0.12.0: web verificato con lint/build e controlli; Android build/test/lint senza prova device |
 | Conti | voce dedicata nella topbar e pagina `/accounts` | **nessuna voce** nella bottom bar: si aprono dal **portafoglio in Home** | implementato 0.8.4 (DC-114): web verificato, Android build/test/lint senza prova device |
 | Portafoglio in Home | icona wallet → **popover** con conti, saldi e «Tutti i conti» | icona wallet → **pagina Conti** | implementato 0.8.4 (DC-114): web verificato, Android build/test/lint senza prova device |
 | Foto del profilo | foto dal server con fallback iniziali; menu con testata | foto dal server **solo in modalità server**; in archivio locale solo iniziali, nessun upload | implementato 0.8.4 (DC-115): web verificato, Android build/test/lint senza prova device |
@@ -47,7 +48,8 @@ identità, non una copia pixel-per-pixel del web.
 | Ricerca | solo interna alle Impostazioni | globale (server e archivio locale), voce nel menu avatar | esistente documentato (DESIGN.md §06); non è una regola approvata come vincolo |
 | Modalità dati | solo server, online | server **o** archivio locale standalone | approvato (DC-102/104) |
 | Blocco screenshot | non previsto | opzionale in modalità locale | approvato (DC-102) |
-| Ambito schermate | anche admin/setup | niente admin, setup, gruppi | approvato (DC-102) |
+| Ambito schermate | anche admin/setup e **gruppi** | niente admin, setup, gruppi | approvato (DC-102); gruppi web implementati il 2026-12-04, Android rinviato |
+| Gruppi e spese condivise | **implementato** (`/groups` e pagine collegate): inviti, membri/ruoli, conti di gruppo, ricariche, spese e quote, pareggiamenti, prelievi/rimborsi, notifiche in-app | **beta** dal menu avatar, solo server: elenco/inviti, bacheca, saldi, cassa, membri, spesa equalitaria; limiti dichiarati in `components.md` | DC-130/DC-131; release 0.12.0 |
 | Blocco app / biometria | non applicabile | biometria obbligatoria in locale, blocco opzionale in server | approvato (DC-102) |
 | Aggiornamento app | nessun avviso | all'avvio, se GitHub Releases ha una versione più nuova, overlay in sovraimpressione con versione, note in Markdown, «Scarica» (browser) e «Ignora» per versione | approvato (DC-124, 2026-11-19); solo Android |
 | Conti «Mazzo vivo» | **showroom** sopra 760 px (tre colonne sopra 900, compatto 761–900 con dettaglio sotto la scena); **mazzo** ≤760; click su carta/rail; form in **modale**; archiviati in **modale** | **mazzo** come web mobile; foglio **Tutti i conti** con Archiviati; foglio azioni; dialog; FAB; nessuno showroom | implementato e pubblicato (DC-128, 2026-12-02): web e Android verificati, prova device eseguita e approvata; differenza intenzionale |

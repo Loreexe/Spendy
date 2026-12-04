@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   BrowserRouter,
   Navigate,
   Route,
   Routes,
   useLocation,
+  useParams,
 } from "react-router-dom";
 import { api } from "./api";
 import { AuthProvider } from "./auth";
@@ -22,6 +23,13 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { AccountsPage } from "./pages/AccountsPage";
 import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { GroupCashPage } from "./pages/GroupCashPage";
+import { GroupCreatePage } from "./pages/GroupCreatePage";
+import { GroupDetailPage } from "./pages/GroupDetailPage";
+import { GroupExpensePage } from "./pages/GroupExpensePage";
+import { GroupMembersPage } from "./pages/GroupMembersPage";
+import { GroupsPage } from "./pages/GroupsPage";
+import { GroupSettlementsPage } from "./pages/GroupSettlementsPage";
 import { ImportPage } from "./pages/ImportPage";
 import { InvestmentsPage } from "./pages/InvestmentsPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -32,6 +40,15 @@ import { RegisterPage } from "./pages/RegisterPage";
 import { SavingsPage } from "./pages/SavingsPage";
 import { SetupPage } from "./pages/SetupPage";
 import { TrashPage } from "./pages/TrashPage";
+
+/**
+ * Cambiando gruppo la pagina si rimonta: i form non trascinano ID o valori
+ * del gruppo precedente. Il Fragment con `key` non aggiunge nodi al DOM.
+ */
+function GroupRoute({ children }: { children: ReactNode }) {
+  const { groupId } = useParams();
+  return <Fragment key={groupId}>{children}</Fragment>;
+}
 
 function SetupGate({ children }: { children: ReactNode }) {
   const location = useLocation();
@@ -119,6 +136,72 @@ export function App() {
                 element={
                   <ProfileRoute>
                     <MovementsPage />
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups"
+                element={
+                  <ProfileRoute>
+                    <GroupsPage />
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/new"
+                element={
+                  <ProfileRoute>
+                    <GroupCreatePage />
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/:groupId"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupDetailPage />
+                    </GroupRoute>
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/:groupId/expenses/new"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupExpensePage />
+                    </GroupRoute>
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/:groupId/settlements"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupSettlementsPage />
+                    </GroupRoute>
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/:groupId/cash"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupCashPage />
+                    </GroupRoute>
+                  </ProfileRoute>
+                }
+              />
+              <Route
+                path="/groups/:groupId/members"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupMembersPage />
+                    </GroupRoute>
                   </ProfileRoute>
                 }
               />

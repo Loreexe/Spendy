@@ -14,10 +14,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.loreexe.spendy.R
 import com.loreexe.spendy.data.AppMode
 import com.loreexe.spendy.data.LocalFinanceRepository
@@ -27,6 +29,8 @@ import com.loreexe.spendy.ui.accounts.AccountsScreen
 import com.loreexe.spendy.ui.data.DataScreen
 import com.loreexe.spendy.ui.devices.DevicesScreen
 import com.loreexe.spendy.ui.categories.CategoriesScreen
+import com.loreexe.spendy.ui.groups.GroupDetailScreen
+import com.loreexe.spendy.ui.groups.GroupsScreen
 import com.loreexe.spendy.ui.local.BiometricGate
 import com.loreexe.spendy.ui.local.LocalSetupScreen
 import com.loreexe.spendy.ui.main.MainScreen
@@ -56,6 +60,8 @@ object Routes {
     const val MAIN = "main"
     const val ACCOUNTS = "accounts"
     const val CATEGORIES = "categories"
+    const val GROUPS = "groups"
+    const val GROUP_DETAIL = "groups/{groupId}"
     const val SEARCH = "search"
     const val TRASH = "trash"
     const val DATA = "data"
@@ -201,7 +207,25 @@ fun AppNavHost(
                 onData = { navController.navigate(Routes.DATA) },
                 onProfile = { navController.navigate(Routes.PROFILE) },
                 onSettings = { navController.navigate(Routes.SETTINGS) },
+                onGroups = { navController.navigate(Routes.GROUPS) },
                 onLogout = { viewModel.logout { goHome() } },
+            )
+        }
+        composable(Routes.GROUPS) {
+            GroupsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenGroup = { groupId ->
+                    navController.navigate("groups/$groupId")
+                },
+            )
+        }
+        composable(
+            route = Routes.GROUP_DETAIL,
+            arguments = listOf(navArgument("groupId") { type = NavType.IntType }),
+        ) { entry ->
+            GroupDetailScreen(
+                groupId = entry.arguments?.getInt("groupId") ?: 0,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.ACCOUNTS) {

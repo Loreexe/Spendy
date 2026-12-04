@@ -3,6 +3,7 @@ package com.loreexe.spendy.di
 import android.content.Context
 import com.loreexe.spendy.data.AccountRepository
 import com.loreexe.spendy.data.FinanceRepository
+import com.loreexe.spendy.data.GroupRepository
 import com.loreexe.spendy.data.LocalFinanceRepository
 import com.loreexe.spendy.data.RemoteFinanceRepository
 import com.loreexe.spendy.data.ServerRepository
@@ -43,6 +44,13 @@ object AppModule {
         apiFactory: ApiFactory,
         sessionStore: SessionStore,
     ): ServerRepository = ServerRepository(apiFactory, sessionStore)
+
+    @Provides
+    @Singleton
+    fun provideGroupRepository(
+        apiFactory: ApiFactory,
+        sessionStore: SessionStore,
+    ): GroupRepository = GroupRepository(apiFactory, sessionStore)
 
     @Provides
     @Singleton

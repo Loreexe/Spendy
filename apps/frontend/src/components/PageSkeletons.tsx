@@ -1,5 +1,6 @@
 import { useLocation } from "react-router-dom";
 import { AccountsMazzoSkeleton } from "./accounts/AccountsMazzoSkeleton";
+import { GroupPageSkeleton } from "./groups/GroupUI";
 import { HomeSkeleton } from "./HomeSkeleton";
 
 /**
@@ -322,6 +323,10 @@ export function InvestmentsPageSkeleton() {
   return <InvestmentsSkeleton />;
 }
 
+export function GroupsSkeleton() {
+  return <GroupPageSkeleton />;
+}
+
 export function TrashSkeleton() {
   return (
     <div className="stack-page" aria-busy="true">
@@ -374,6 +379,7 @@ export function RouteSkeleton() {
   if (pathname === "/savings") return <SavingsSkeleton />;
   if (pathname === "/automations") return <AutomationsSkeleton />;
   if (pathname === "/investments") return <InvestmentsPageSkeleton />;
+  if (pathname.startsWith("/groups")) return <GroupsSkeleton />;
   if (pathname === "/trash") return <TrashSkeleton />;
   if (pathname === "/import") return <ImportPageSkeleton />;
   if (pathname === "/account") return <ProfilePageSkeleton />;

@@ -1067,21 +1067,27 @@ th {
     right: 0;
     z-index: 20;
     justify-content: space-around;
-    gap: 0.15rem;
-    padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom));
+    gap: 0;
+    padding: 0.4rem 0.3rem calc(0.4rem + env(safe-area-inset-bottom));
     background: color-mix(in srgb, var(--bg0) 82%, transparent);
     backdrop-filter: blur(14px);
   }
 
   .nav-item {
+    flex: 1 1 0;
     width: auto;
+    min-width: 0;
+    max-width: 4.5rem;
     height: auto;
-    padding: 0.3rem 0.4rem;
-    font-size: 0.6rem;
+    padding: 0.3rem 0.05rem;
+    font-size: 0.52rem;
   }
 
   .nav-label {
     display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .app-main {
@@ -2041,6 +2047,17 @@ button.danger:hover {
 }
 
 @media (max-width: 900px) {
+  /* La topbar ha 7 voci: tra 761 e 900 px stringe spaziature e larghezza
+     delle voci per restare su una riga senza scroll orizzontale. */
+  .app-nav {
+    gap: 0.25rem;
+  }
+
+  .nav-item {
+    width: 4rem;
+    font-size: 0.64rem;
+  }
+
   .stat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

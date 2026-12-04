@@ -5,6 +5,7 @@ import {
   ReceiptText,
   Trash2,
   TrendingUp,
+  Users,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -24,7 +25,8 @@ export type IllustrationId =
   | "savings"
   | "investments"
   | "automations"
-  | "trash";
+  | "trash"
+  | "groups";
 
 type IllustrationComponent = () => ReactElement;
 
@@ -67,6 +69,11 @@ export function TrashIllustration() {
   return <Art icon={Trash2} />;
 }
 
+/** Gruppi: persone (`users`), lo stesso glifo della voce di navigazione. */
+export function GroupsIllustration() {
+  return <Art icon={Users} />;
+}
+
 /** Mappa id → componente, usata da `EmptyState`. */
 export const ILLUSTRATIONS: Record<IllustrationId, IllustrationComponent> = {
   accounts: AccountsIllustration,
@@ -75,4 +82,5 @@ export const ILLUSTRATIONS: Record<IllustrationId, IllustrationComponent> = {
   investments: InvestmentsIllustration,
   automations: AutomationsIllustration,
   trash: TrashIllustration,
+  groups: GroupsIllustration,
 };

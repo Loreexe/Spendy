@@ -53,6 +53,7 @@ import com.loreexe.spendy.data.model.TrashListDto
 import com.loreexe.spendy.data.model.TransactionDto
 import com.loreexe.spendy.data.model.TransactionWriteRequest
 import com.loreexe.spendy.data.model.TransactionsResponse
+import com.loreexe.spendy.data.model.*
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MultipartBody
 import okhttp3.ResponseBody
@@ -357,4 +358,203 @@ interface SpendyApi {
         @Path("id") id: String,
         @Header("X-Pairing-Claim") claim: String,
     ): PairingCompleteDto
+
+    // Gruppi (beta) — disponibili solo in modalità server.
+    @GET("finance/groups/")
+    suspend fun groups(): GroupsResponse
+
+    @POST("finance/groups/")
+    suspend fun createGroup(@Body request: GroupCreateRequest): GroupSummaryDto
+
+    @GET("finance/groups/{id}/")
+    suspend fun group(@Path("id") id: Int): GroupDetailDto
+
+    @PATCH("finance/groups/{id}/")
+    suspend fun updateGroup(
+        @Path("id") id: Int,
+        @Body request: GroupUpdateRequest,
+    ): GroupSummaryDto
+
+    @DELETE("finance/groups/{id}/")
+    suspend fun deleteGroup(@Path("id") id: Int): Response<Unit>
+
+    @GET("finance/groups/invitations/")
+    suspend fun groupInvitations(): GroupInvitationsResponse
+
+    @POST("finance/groups/invitations/{id}/accept/")
+    suspend fun acceptGroupInvitation(
+        @Path("id") id: Int,
+        @Body request: GroupMemberUpdateRequest = GroupMemberUpdateRequest(),
+    ): GroupMemberDto
+
+    @POST("finance/groups/invitations/{id}/decline/")
+    suspend fun declineGroupInvitation(@Path("id") id: Int): GroupInvitationDto
+
+    @GET("finance/groups/{id}/members/")
+    suspend fun groupMembers(@Path("id") id: Int): GroupMembersResponse
+
+    @POST("finance/groups/{id}/members/")
+    suspend fun inviteGroupMember(
+        @Path("id") id: Int,
+        @Body request: GroupInviteRequest,
+    ): GroupInvitationDto
+
+    @PATCH("finance/groups/{id}/members/{memberId}/")
+    suspend fun updateGroupMember(
+        @Path("id") id: Int,
+        @Path("memberId") memberId: Int,
+        @Body request: GroupMemberUpdateRequest,
+    ): GroupMemberDto
+
+    @DELETE("finance/groups/{id}/members/{memberId}/")
+    suspend fun removeGroupMember(
+        @Path("id") id: Int,
+        @Path("memberId") memberId: Int,
+    ): Response<Unit>
+
+    @POST("finance/groups/{id}/leave/")
+    suspend fun leaveGroup(@Path("id") id: Int): Response<Unit>
+
+    @POST("finance/groups/{id}/transfer-admin/")
+    suspend fun transferGroupAdmin(
+        @Path("id") id: Int,
+        @Body body: Map<String, Int>,
+    ): Map<String, String>
+
+    @GET("finance/groups/{id}/invitations/")
+    suspend fun groupInvitationsForGroup(@Path("id") id: Int): GroupInvitationsResponse
+
+    @POST("finance/groups/{id}/invitations/{invitationId}/revoke/")
+    suspend fun revokeGroupInvitation(
+        @Path("id") id: Int,
+        @Path("invitationId") invitationId: Int,
+    ): Response<Unit>
+
+    @GET("finance/groups/{id}/accounts/")
+    suspend fun groupAccounts(@Path("id") id: Int): GroupAccountsResponse
+
+    @POST("finance/groups/{id}/accounts/")
+    suspend fun createGroupAccount(
+        @Path("id") id: Int,
+        @Body request: GroupAccountCreateRequest,
+    ): GroupAccountDto
+
+    @PATCH("finance/groups/{id}/accounts/{accountId}/")
+    suspend fun updateGroupAccount(
+        @Path("id") id: Int,
+        @Path("accountId") accountId: Int,
+        @Body request: GroupAccountUpdateRequest,
+    ): GroupAccountDto
+
+    @DELETE("finance/groups/{id}/accounts/{accountId}/")
+    suspend fun deleteGroupAccount(
+        @Path("id") id: Int,
+        @Path("accountId") accountId: Int,
+    ): Response<Unit>
+
+    @POST("finance/groups/{id}/accounts/{accountId}/topup/")
+    suspend fun topupGroupAccount(
+        @Path("id") id: Int,
+        @Path("accountId") accountId: Int,
+        @Body request: GroupTopupRequest,
+    ): JsonObject
+
+    @POST("finance/groups/{id}/transfers/")
+    suspend fun transferGroupAccounts(
+        @Path("id") id: Int,
+        @Body request: GroupTransferRequest,
+    ): JsonObject
+
+    @GET("finance/groups/{id}/expenses/")
+    suspend fun groupExpenses(@Path("id") id: Int): GroupExpensesResponse
+
+    @POST("finance/groups/{id}/expenses/")
+    suspend fun createGroupExpense(
+        @Path("id") id: Int,
+        @Body request: GroupExpenseCreateRequest,
+    ): GroupExpenseDto
+
+    @PATCH("finance/groups/{id}/expenses/{expenseId}/")
+    suspend fun updateGroupExpense(
+        @Path("id") id: Int,
+        @Path("expenseId") expenseId: Int,
+        @Body request: GroupExpenseCreateRequest,
+    ): GroupExpenseDto
+
+    @DELETE("finance/groups/{id}/expenses/{expenseId}/")
+    suspend fun deleteGroupExpense(
+        @Path("id") id: Int,
+        @Path("expenseId") expenseId: Int,
+    ): Response<Unit>
+
+    @POST("finance/groups/{id}/expenses/{expenseId}/approve/")
+    suspend fun approveGroupExpense(
+        @Path("id") id: Int,
+        @Path("expenseId") expenseId: Int,
+    ): GroupExpenseDto
+
+    @PATCH("finance/groups/{id}/shares/{shareId}/")
+    suspend fun respondGroupShare(
+        @Path("id") id: Int,
+        @Path("shareId") shareId: Int,
+        @Body request: GroupShareResponseRequest,
+    ): GroupShareDto
+
+    @POST("finance/groups/{id}/shares/{shareId}/resolve/")
+    suspend fun resolveGroupShare(
+        @Path("id") id: Int,
+        @Path("shareId") shareId: Int,
+        @Body request: GroupShareResolveRequest,
+    ): GroupShareDto
+
+    @GET("finance/groups/{id}/balances/")
+    suspend fun groupBalances(@Path("id") id: Int): GroupBalancesDto
+
+    @GET("finance/groups/{id}/settlements/")
+    suspend fun groupSettlements(@Path("id") id: Int): GroupSettlementsResponse
+
+    @POST("finance/groups/{id}/settlements/")
+    suspend fun createGroupSettlement(
+        @Path("id") id: Int,
+        @Body request: GroupSettlementCreateRequest,
+    ): GroupSettlementDto
+
+    @GET("finance/groups/{id}/cash-requests/")
+    suspend fun groupCashRequests(@Path("id") id: Int): GroupCashRequestsResponse
+
+    @POST("finance/groups/{id}/cash-requests/")
+    suspend fun createGroupCashRequest(
+        @Path("id") id: Int,
+        @Body request: GroupCashRequestCreateRequest,
+    ): GroupCashRequestDto
+
+    @POST("finance/groups/{id}/cash-requests/{requestId}/approve/")
+    suspend fun approveGroupCashRequest(
+        @Path("id") id: Int,
+        @Path("requestId") requestId: Int,
+    ): GroupCashRequestDto
+
+    @POST("finance/groups/{id}/cash-requests/{requestId}/reject/")
+    suspend fun rejectGroupCashRequest(
+        @Path("id") id: Int,
+        @Path("requestId") requestId: Int,
+        @Body body: Map<String, String> = emptyMap(),
+    ): GroupCashRequestDto
+
+    @POST("finance/groups/{id}/cash-requests/{requestId}/cancel/")
+    suspend fun cancelGroupCashRequest(
+        @Path("id") id: Int,
+        @Path("requestId") requestId: Int,
+    ): GroupCashRequestDto
+
+    @GET("finance/groups/{id}/movements/")
+    suspend fun groupMovements(@Path("id") id: Int): GroupMovementsResponse
+
+    @GET("finance/groups/notifications/")
+    suspend fun groupNotifications(): GroupNotificationsResponse
+
+    @POST("finance/groups/notifications/")
+    suspend fun markGroupNotificationsRead(
+        @Body body: Map<String, List<Int>> = emptyMap(),
+    ): Map<String, Boolean>
 }

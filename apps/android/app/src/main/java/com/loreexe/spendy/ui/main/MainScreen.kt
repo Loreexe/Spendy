@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.loreexe.spendy.R
+import com.loreexe.spendy.data.AppMode
 import com.loreexe.spendy.data.model.DashboardData
 import com.loreexe.spendy.data.model.SeriesData
 import com.loreexe.spendy.data.model.SeriesPoint
@@ -115,6 +116,7 @@ fun MainScreen(
     onData: () -> Unit = {},
     onProfile: () -> Unit = {},
     onSettings: () -> Unit = {},
+    onGroups: () -> Unit = {},
     onLogout: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -174,6 +176,8 @@ fun MainScreen(
                             onData = onData,
                             onTrash = onTrash,
                             onSearch = onSearch,
+                            showGroups = state.mode == AppMode.SERVER,
+                            onGroups = onGroups,
                             onLogout = onLogout,
                         )
                     },
@@ -253,6 +257,8 @@ private fun MainProfileMenu(
     onData: () -> Unit,
     onTrash: () -> Unit,
     onSearch: () -> Unit,
+    showGroups: Boolean,
+    onGroups: () -> Unit,
     onLogout: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -324,6 +330,12 @@ private fun MainProfileMenu(
             ProfileMenuEntry(R.drawable.ic_lucide_search, stringResource(R.string.more_search)) {
                 open = false
                 onSearch()
+            }
+            if (showGroups) {
+                ProfileMenuEntry(R.drawable.ic_lucide_users, "Gruppi (beta)") {
+                    open = false
+                    onGroups()
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
             ProfileMenuEntry(

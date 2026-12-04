@@ -21,6 +21,28 @@ dichiarati come tali. Lo stato riportato è l'ultima esecuzione conosciuta, non 
 > showroom compatto 761–900 px, interazioni, tastiera/focus e reduced motion; Android build/test/lint
 > verde e prova visiva sul device eseguita e approvata. Release `0.11.0` pubblicata. Dettagli nella sezione Fase U.
 
+## Gruppi — web (2026-12-04, DC-130)
+
+| Controllo | Prova eseguita | Esito |
+| --- | --- | --- |
+| Typecheck + build | `cd apps/frontend && npm run lint && npm run build` | **verde** (solo warning preesistente sui chunk >500 kB) |
+| Design e contrasti | `python3 design/checks/check_design.py`; `python3 docs/design/build/check_contrast.py` | **verdi**: nessun colore/durata/raggio grezzo nei nuovi CSS; coppie AA |
+| Flussi API principali | database demo temporaneo in `/tmp`, backend e Vite locali | **verde**: creazione gruppo, invito e accettazione, conto di gruppo e ricarica, spesa personale con quota, accettazione quota, pareggiamento |
+| Ispezione visiva browser | browser in-app | **non eseguita**: nessun browser allegato alla sessione; verificare 1440/390 px nei due temi prima della release |
+| Test frontend automatici | — | non esistono nel repository; non aggiunti |
+
+## Gruppi — Android beta (2026-12-04, DC-131)
+
+| Controllo | Prova eseguita | Esito |
+| --- | --- | --- |
+| Compilazione | `:app:compileDebugKotlin` | **verde** |
+| Test unitari | `:app:testDebugUnitTest` | **74 test**, 0 failure/error; 6 nuovi su ripartizione equalitaria e parsing DTO gruppi |
+| Lint | `:app:lintDebug` | **0 errori**, 16 warning preesistenti |
+| Build | `:app:assembleDebug`, `:app:assembleRelease` | **verdi**; APK release firmata `Spendy-0.12.0.apk` (`versionCode 21`) |
+| Prova su device/emulatore | — | **non eseguita**: nessun device ADB collegato; la UI Compose non è verificata a runtime |
+| Modalità | server | i gruppi sono nascosti in archivio locale; la voce è nel menu avatar come «Gruppi (beta)» |
+| Limiti dichiarati | — | divisione equalitaria, niente trasferimenti tra conti di gruppo, archiviazione conti senza modifica completa, niente conto personale nel gruppo, niente storico movimenti cassa, niente gruppi in locale |
+
 ## Fase U — Pagina Conti «Mazzo vivo» (DC-128, implementata e rilasciata nella 0.11.0 il 2026-12-02; web e Android verificati)
 
 **Stato al 2026-12-02:** UI **implementata e pubblicata** in web e Android (release `0.11.0`), **revisioni 1–3 incluse** (sfondo

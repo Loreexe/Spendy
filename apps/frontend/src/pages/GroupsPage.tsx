@@ -1,0 +1,495 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Users } from "lucide-react";
+import {
+  api,
+  errorText,
+  type GroupDetail,
+  type GroupExpense,
+  type GroupInvitation,
+  type GroupNotification,
+  type GroupSummary,
+} from "../api";
+import { useAuth } from "../auth";
+import { EmptyState } from "../components/EmptyState";
+import {
+  AccountAvatar,
+  GroupPageSkeleton,
+  MemberAvatar,
+  avatarTone,
+} from "../components/groups/GroupUI";
+import { InlineMessage } from "../components/InlineMessage";
+import { useToast } from "../components/Toast";
+import { formatDate, formatDateTime, money, signedMoney } from "../format";
+
+type GroupBundle = {
+  group: GroupSummary;
+  detail: GroupDetail | null;
+  expenses: GroupExpense[];
+};
+
+function ownMemberId(
+  detail: GroupDetail | null,
+  userId: number | undefined,
+): number | null {
+  if (!detail || !userId) return null;
+  return detail.members.find((member) => member.user === userId)?.id ?? null;
+}
+
+function pendingShares(bundle: GroupBundle, userId: number | undefined) {
+  const memberId = ownMemberId(bundle.detail, userId);
+  if (memberId === null) return [];
+  return bundle.expenses.flatMap((expense) =>
+    expense.shares
+      .filter(
+        (share) =>
+          share.debtor_member_id === memberId && share.status === "pending",
+      )
+      .map((share) => ({ expense, share })),
+  );
+}
+
+function lastActivity(bundle: GroupBundle): string | null {
+  const dates = [
+    ...bundle.expenses.map((expense) => expense.created_at),
+    ...(bundle.detail?.accounts ?? []).map((account) => account.updated_at),
+  ].filter(Boolean);
+  if (dates.length === 0) return null;
+  return dates.sort().at(-1) ?? null;
+}
+
+export function GroupsPage() {
+  const { user } = useAuth();
+  const { notify } = useToast();
+  const navigate = useNavigate();
+  const [bundles, setBundles] = useState<GroupBundle[]>([]);
+  const [invitations, setInvitations] = useState<GroupInvitation[]>([]);
+  const [notifications, setNotifications] = useState<GroupNotification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [groupsData, invitationData, notificationData] = await Promise.all([
+        api.groups(),
+        api.groupInvitations(),
+        api.groupNotifications(),
+      ]);
+      const enriched = await Promise.all(
+        groupsData.groups.map(async (group) => {
+          try {
+            const [detail, expenses] = await Promise.all([
+              api.group(group.id),
+              api.groupExpenses(group.id),
+            ]);
+            return { group, detail, expenses: expenses.expenses };
+          } catch {
+            return { group, detail: null, expenses: [] };
+          }
+        }),
+      );
+      setBundles(enriched);
+      setInvitations(invitationData.invitations);
+      setNotifications(notificationData.notifications);
+    } catch (err) {
+      setError(errorText(err, "Caricamento dei gruppi non riuscito."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const totals = useMemo(() => {
+    let cash = 0;
+    let owedToMe = 0;
+    let iOwe = 0;
+    let pending = 0;
+    for (const bundle of bundles) {
+      cash += Number(bundle.detail?.balances.total ?? 0);
+      const own = bundle.detail?.balances.members.find(
+        (entry) => entry.user_id === user?.id,
+      );
+      owedToMe += Math.max(0, Number(own?.net ?? 0));
+      iOwe += Math.max(0, -Number(own?.net ?? 0));
+      pending += pendingShares(bundle, user?.id).length;
+    }
+    return { cash, owedToMe, iOwe, pending };
+  }, [bundles, user?.id]);
+
+  const unread = notifications.filter((item) => !item.is_read);
+
+  async function acceptInvitation(invitation: GroupInvitation) {
+    setBusy(`invite-${invitation.id}`);
+    setError(null);
+    try {
+      await api.acceptGroupInvitation(invitation.id);
+      notify(`Sei entrato nel gruppo «${invitation.group_name}».`);
+      navigate(`/groups/${invitation.group}`);
+    } catch (err) {
+      setError(errorText(err, "Invito non accettato."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function declineInvitation(invitation: GroupInvitation) {
+    setBusy(`invite-${invitation.id}`);
+    setError(null);
+    try {
+      await api.declineGroupInvitation(invitation.id);
+      notify(`Invito a «${invitation.group_name}» rifiutato.`);
+      await load();
+    } catch (err) {
+      setError(errorText(err, "Invito non rifiutato."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function markAllRead() {
+    setBusy("notifications");
+    setError(null);
+    try {
+      await api.markGroupNotificationsRead();
+      setNotifications((current) =>
+        current.map((item) => ({
+          ...item,
+          is_read: true,
+          read_at: item.read_at ?? new Date().toISOString(),
+        })),
+      );
+    } catch (err) {
+      setError(errorText(err, "Notifiche non aggiornate."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (loading) return <GroupPageSkeleton />;
+
+  return (
+    <div className="stack-page">
+      <section className="page-heading">
+        <div>
+          <p className="eyebrow">Condivisione</p>
+          <h1>Gruppi</h1>
+          <p className="muted">
+            {bundles.length === 0
+              ? "Nessun gruppo attivo"
+              : `${bundles.length} ${
+                  bundles.length === 1 ? "gruppo attivo" : "gruppi attivi"
+                }`}
+            {totals.pending > 0
+              ? ` · ${totals.pending} ${
+                  totals.pending === 1 ? "azione in attesa" : "azioni in attesa"
+                }`
+              : ""}
+          </p>
+        </div>
+        <div className="actions">
+          <Link to="/groups/new" className="button">
+            Nuovo gruppo
+          </Link>
+        </div>
+      </section>
+
+      {error && <InlineMessage tone="error">{error}</InlineMessage>}
+
+      {invitations.length > 0 && (
+        <section className="card">
+          <div className="card-heading">
+            <h2>Inviti ricevuti</h2>
+            <span className="badge pending">{invitations.length}</span>
+          </div>
+          <ul className="entity-list">
+            {invitations.map((invitation) => (
+              <li key={invitation.id}>
+                <div className="group-row">
+                  <MemberAvatar
+                    name={invitation.invited_by_name || "Gruppo"}
+                    tone={avatarTone(invitation.group_name)}
+                  />
+                  <div className="group-meta">
+                    <strong>{invitation.group_name}</strong>
+                    <span className="muted small">
+                      Invito di {invitation.invited_by_name || "un membro"} ·
+                      scade {formatDateTime(invitation.expires_at, "—")}
+                    </span>
+                  </div>
+                  <div className="group-share-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy === `invite-${invitation.id}`}
+                      onClick={() => void declineInvitation(invitation)}
+                    >
+                      Rifiuta
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy === `invite-${invitation.id}`}
+                      onClick={() => void acceptInvitation(invitation)}
+                    >
+                      Accetta
+                    </button>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {bundles.length === 0 && invitations.length === 0 ? (
+        <section className="card">
+          <EmptyState
+            illustration="groups"
+            title="Nessun gruppo ancora"
+            description="Crea un gruppo per dividere spese, tenere una cassa comune e pareggiare i conti con altre persone."
+            actionLabel="Crea il primo gruppo"
+            onAction={() => navigate("/groups/new")}
+          />
+        </section>
+      ) : (
+        <>
+          <section className="card">
+            <div className="stat-grid">
+              <div className="stat">
+                <span className="stat-label">Cassa comune</span>
+                <strong>{money(totals.cash)}</strong>
+                <span className="muted small">Tutti i conti di gruppo</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Ti devono</span>
+                <strong className="positive">{money(totals.owedToMe)}</strong>
+                <span className="muted small">Saldi a tuo favore</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Devi</span>
+                <strong className="negative">{money(totals.iOwe)}</strong>
+                <span className="muted small">Saldi da coprire</span>
+              </div>
+              <div className="stat">
+                <span className="stat-label">Da accettare</span>
+                <strong>{totals.pending}</strong>
+                <span className="muted small">Quote in attesa</span>
+              </div>
+            </div>
+          </section>
+
+          <div className="two-columns">
+            <section className="card">
+              <div className="card-heading">
+                <h2>Gruppi</h2>
+                <span className="muted small">Ordine: attività recente</span>
+              </div>
+              <ul className="feed">
+                {bundles
+                  .slice()
+                  .sort((a, b) => {
+                    const dateA = lastActivity(a) ?? "";
+                    const dateB = lastActivity(b) ?? "";
+                    return dateB.localeCompare(dateA);
+                  })
+                  .map((bundle) => {
+                    const own = bundle.detail?.balances.members.find(
+                      (entry) => entry.user_id === user?.id,
+                    );
+                    const pending = pendingShares(bundle, user?.id).length;
+                    const accounts = bundle.detail?.accounts ?? [];
+                    return (
+                      <li className="feed-card" key={bundle.group.id}>
+                        <div className="feed-head">
+                          <span className="group-avatar" aria-hidden="true">
+                            <Users />
+                          </span>
+                          <div className="group-meta">
+                            <strong>{bundle.group.name}</strong>
+                            <span className="muted small">
+                              {bundle.group.member_count}{" "}
+                              {bundle.group.member_count === 1
+                                ? "membro"
+                                : "membri"}{" "}
+                              · cassa {money(bundle.detail?.balances.total ?? 0)}
+                            </span>
+                          </div>
+                          <strong
+                            className={
+                              Number(own?.net ?? 0) > 0
+                                ? "positive"
+                                : Number(own?.net ?? 0) < 0
+                                  ? "negative"
+                                  : "muted"
+                            }
+                          >
+                            {own ? signedMoney(own.net) : "—"}
+                          </strong>
+                        </div>
+                        <div className="feed-body">
+                          {pending > 0
+                            ? `${pending} ${
+                                pending === 1 ? "quota da accettare" : "quote da accettare"
+                              }`
+                            : "Nessuna quota in attesa"}
+                          {accounts.length > 0
+                            ? ` · ${accounts.length} ${
+                                accounts.length === 1 ? "conto" : "conti"
+                              }`
+                            : ""}
+                        </div>
+                        <div className="feed-foot">
+                          {pending > 0 ? (
+                            <span className="badge pending">{pending} quote</span>
+                          ) : (
+                            <span className="badge ok">In pari</span>
+                          )}
+                          <Link
+                            to={`/groups/${bundle.group.id}`}
+                            className="button secondary"
+                          >
+                            Apri
+                          </Link>
+                        </div>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </section>
+
+            <div className="stack">
+              <section className="card">
+                <div className="card-heading">
+                  <h2>Da fare</h2>
+                  {totals.pending > 0 && (
+                    <span className="badge pending">{totals.pending}</span>
+                  )}
+                </div>
+                {buffersWithPendingShares(bundles, user?.id).length === 0 ? (
+                  <p className="muted small">Nessuna quota da accettare.</p>
+                ) : (
+                  <ul className="entity-list">
+                    {buffersWithPendingShares(bundles, user?.id).map(
+                      ({ bundle, expense, share }) => (
+                        <li key={`${expense.id}-${share.id}`}>
+                          <div className="group-row">
+                            <MemberAvatar name={share.debtor_name} />
+                            <div className="group-meta">
+                              <strong>
+                                La tua quota · {money(share.amount)}
+                              </strong>
+                              <span className="muted small">
+                                {expense.description || "Spesa"} ·{" "}
+                                {bundle.group.name} ·{" "}
+                                {formatDate(expense.date)}
+                              </span>
+                            </div>
+                            <Link
+                              to={`/groups/${bundle.group.id}`}
+                              className="button secondary"
+                            >
+                              Apri
+                            </Link>
+                          </div>
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                )}
+              </section>
+
+              <section className="card">
+                <div className="card-heading">
+                  <h2>Notifiche</h2>
+                  {unread.length > 0 && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={busy === "notifications"}
+                      onClick={() => void markAllRead()}
+                    >
+                      Segna lette
+                    </button>
+                  )}
+                </div>
+                {notifications.length === 0 ? (
+                  <p className="muted small">Nessuna notifica.</p>
+                ) : (
+                  <ul className="feed">
+                    {notifications.slice(0, 6).map((notification) => (
+                      <li className="feed-card" key={notification.id}>
+                        <div className="feed-head">
+                          <span
+                            className={`badge${
+                              notification.is_read ? "" : " pending"
+                            }`}
+                          >
+                            {notification.group_name}
+                          </span>
+                          <span className="muted small">
+                            {formatDateTime(notification.created_at, "—")}
+                          </span>
+                        </div>
+                        <div className="feed-body">{notification.message}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {buffersWithAccounts(bundles).length > 0 && (
+                <section className="card">
+                  <div className="card-heading">
+                    <h2>Cassa</h2>
+                    <span className="muted small">Conti di gruppo</span>
+                  </div>
+                  <ul className="entity-list">
+                    {buffersWithAccounts(bundles).map(({ bundle, account }) => (
+                      <li key={`${bundle.group.id}-${account.id}`}>
+                        <div className="group-row">
+                          <AccountAvatar
+                            type={account.type}
+                            color={account.color}
+                          />
+                          <div className="group-meta">
+                            <strong>{account.name}</strong>
+                            <span className="muted small">
+                              {bundle.group.name}
+                            </span>
+                          </div>
+                          <strong className="group-amount">
+                            {money(account.balance)}
+                          </strong>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function buffersWithPendingShares(
+  bundles: GroupBundle[],
+  userId: number | undefined,
+) {
+  return bundles.flatMap((bundle) =>
+    pendingShares(bundle, userId).map((entry) => ({ bundle, ...entry })),
+  );
+}
+
+function buffersWithAccounts(bundles: GroupBundle[]) {
+  return bundles.flatMap((bundle) =>
+    (bundle.detail?.accounts ?? []).map((account) => ({ bundle, account })),
+  );
+}

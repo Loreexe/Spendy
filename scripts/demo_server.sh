@@ -21,6 +21,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_DIR="$ROOT/demo/run"
 PYTHON="$ROOT/.venv/bin/python"
+# Il venv può essere stato creato con un interprete poi rimosso: in quel caso
+# usa il Python di sistema, se ha già le dipendenze del backend.
+if [[ ! -x "$PYTHON" ]]; then
+  PYTHON="$(command -v python3 || true)"
+fi
 API_PORT="${API_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-5173}"
 RESTORE=1
@@ -137,16 +142,46 @@ stop_all() {
 ensure_demo2() {
   ( cd "$ROOT" && env DJANGO_DEBUG=1 SECURE_COOKIES=0 \
       "$PYTHON" apps/backend/manage.py shell -c "
+from decimal import Decimal
+
+from django.utils import timezone
+
 from accounts.models import User
+from finance.models import Account, Line, Profile, Transaction
+
 u, _ = User.objects.get_or_create(username='demo2', defaults={'email': 'demo2@spendy.test', 'first_name': 'Demo', 'last_name': 'Due'})
 u.set_password('Demo-Preview-2026')
 u.status = 'active'
 u.save()
+profile, _ = Profile.objects.get_or_create(user=u, defaults={'display_name': 'Demo Due'})
+account = Account.objects.filter(profile=profile, name='Conto demo 2').first()
+if account is None:
+    initial = Decimal('500.00')
+    account = Account.objects.create(
+        profile=profile,
+        name='Conto demo 2',
+        type='checking',
+        color='blue',
+        initial_balance=initial,
+    )
+    opening = Transaction.objects.create(
+        profile=profile,
+        kind='opening',
+        date=timezone.localdate(),
+        description='Saldo iniziale demo 2',
+        amount=initial,
+    )
+    Line.objects.create(
+        transaction=opening,
+        account=account,
+        amount=initial,
+        role='principal',
+    )
 " ) >/dev/null 2>&1 || echo "Avviso: impossibile garantire l'account demo2." >&2
 }
 
 start_all() {
-  [[ -x "$PYTHON" ]] || { echo "Manca .venv/bin/python: crea prima l'ambiente Python." >&2; exit 1; }
+  [[ -x "$PYTHON" ]] || { echo "Manca un interprete Python: crea .venv o installa python3." >&2; exit 1; }
   [[ -x "$ROOT/apps/frontend/node_modules/.bin/vite" ]] || {
     echo "Mancano le dipendenze frontend: esegui 'npm install' in apps/frontend." >&2
     exit 1
@@ -164,11 +199,14 @@ start_all() {
   fi
 
   ALLOWED_HOSTS="localhost,127.0.0.1"
+  CSRF_TRUSTED_ORIGINS="http://localhost:$WEB_PORT,http://127.0.0.1:$WEB_PORT"
   for ip in $(all_ips || true); do
     [[ "$ip" == 127.* ]] && continue
     ALLOWED_HOSTS="$ALLOWED_HOSTS,$ip"
+    CSRF_TRUSTED_ORIGINS="$CSRF_TRUSTED_ORIGINS,http://$ip:$WEB_PORT"
   done
   export ALLOWED_HOSTS
+  export CSRF_TRUSTED_ORIGINS
 
   echo "Applico le migrazioni Django…"
   ( cd "$ROOT" && env DJANGO_DEBUG=1 SECURE_COOKIES=0 \

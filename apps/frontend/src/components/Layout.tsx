@@ -11,6 +11,7 @@ import {
   Trash2,
   TrendingUp,
   User,
+  Users,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
@@ -193,6 +194,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     icon={TrendingUp}
                     label="Investimenti"
                   />
+                  <NavItem to="/groups" icon={Users} label="Gruppi" />
                 </>
               )}
               {user.is_global_admin && (

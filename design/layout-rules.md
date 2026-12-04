@@ -16,7 +16,7 @@ Fonte normativa: `DESIGN.md` §06. Qui le regole operative verificate sul codice
 | --- | --- | --- |
 | `.app-shell` | colonna, `min-height: 100vh` | footer in fondo anche con poco contenuto |
 | `.app-header` | sticky in alto, sfondo `--page-background` fisso, padding `0.85rem clamp(1rem, 4vw, 2.5rem)` | nessuna linea di stacco (DC-098) |
-| `.app-nav` | barra orizzontale centrata, 6 voci icona + etichetta; admin: una sola voce «Amministrazione». 0.8.4: la prima voce è **Home** (icona `house`), poi Movimenti, Conti, Salvadanai, Automazioni, Investimenti | voce attiva evidenziata |
+| `.app-nav` | barra orizzontale centrata, **7 voci** icona + etichetta; admin: una sola voce «Amministrazione». La prima voce è **Home** (icona `house`), poi Movimenti, Conti, Salvadanai, Automazioni, Investimenti e **Gruppi** (icona `users`, 2026-12-04) | voce attiva evidenziata |
 | avatar + menu | a destra, dropdown con voci Profilo, Impostazioni, Cestino, Esci. 0.8.4: **testata** con foto/nome/cognome/email e voci Profilo, Impostazioni, **Import/Export**, Cestino, Esci (admin: Profilo, Impostazioni, Amministrazione, Esci) | `Esc`, click esterno, chiusura alla scelta |
 | `.app-main` | `max-width: 1080px`, centrato, padding `clamp(1.5rem, 4vw, 3rem) clamp(1rem, 4vw, 2rem)` | nessuna larghezza fissa di pagina |
 | `.app-footer` | brand + versione, bordo superiore | |
@@ -165,6 +165,37 @@ intermedio **900 px**: non se ne introducono altri.
 - **Eccezione geometrica (viewport bassi)**: a ≤760 px di larghezza e ≤740 px di altezza
   `accounts.css` riduce spaziature e altezze del mazzo. È un adattamento di **geometria**, non un
   nuovo breakpoint di layout: la regola 760/900 resta invariata.
+
+## Gruppi — «Bacheca» (web e Android beta, 2026-12-04)
+
+- **Dove:** sul web è una voce della topbar (`/groups`); su Android è la voce **Gruppi (beta)**
+  nel menu avatar, visibile solo in modalità server. È una sezione separata dal patrimonio
+  personale.
+- **Pagine:** `/groups` (elenco con inviti e notifiche), `/groups/new`, `/groups/:id` (bacheca),
+  `/groups/:id/expenses/new`, `/groups/:id/settlements`, `/groups/:id/cash`,
+  `/groups/:id/members`.
+- **Struttura:** testata `.page-heading`, card di riepilogo con `.stat-grid`, poi `.two-columns`
+  con bacheca/elenchi a sinistra e saldi/cassa/azioni a destra. La scheda del gruppo usa
+  `.card.group-cover` con avatar dei membri e badge delle quote in attesa.
+- **Sotto-navigazione:** `GroupTabs` con Bacheca, Pareggiamenti, Cassa, Membri; il pulsante
+  «Nuova spesa» resta nella testata della bacheca.
+- **Quote:** le azioni Accetta/Rifiuta compaiono sulla quota dell'utente; le contestazioni sono
+  risolte dagli admin (accetta, riduci, annulla). I saldi considerano solo le quote accettate o
+  risolte, quindi la UI spiega che le quote in attesa non sono ancora un debito effettivo.
+- **Denaro:** gli importi usano `money`/`signedMoney` e `positive`/`negative`; i conti personali e
+  i loro nomi restano privati, i conti di gruppo sono visibili ai membri.
+- **Responsive:** sotto 760 px `.two-columns` va a una colonna e `.group-row`/`.group-side`
+  impilano le azioni; nessun nuovo breakpoint. La topbar mobile passa a 7 voci nella bottom bar.
+- **Stili:** `styles/groups.css`, solo token esistenti (materiali `--mat-*`, superfici, badge,
+  motion standard).
+- **Android (beta):** schermata unica con tab `FilterChip` **Bacheca / Saldi / Cassa / Membri**;
+  card Material 3, avatar a iniziali, dialog per le azioni. La voce nel menu avatar è etichettata
+  «Gruppi (beta)»; niente sesta tab nella bottom bar, che resta a cinque voci. La schermata è
+  nascosta in archivio locale.
+- **Limiti Android beta:** divisione equalitaria (non importo/percentuale), nessun trasferimento
+  tra conti di gruppo, archiviazione dei conti senza modifica nome/tipo/colore, nessun cambio del
+  conto personale nel gruppo, nessuno storico movimenti della cassa e nessun gruppo in archivio
+  locale.
 
 ## Adattamenti Android (intenzionali)
 

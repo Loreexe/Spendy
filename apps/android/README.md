@@ -1,6 +1,6 @@
 # Spendy Android
 
-Client Android nativo di Spendy (DC-102…106), **release 0.11.2**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR.
+Client Android nativo di Spendy (DC-102…106), **release 0.12.0**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR. I **gruppi** sono disponibili in **beta** solo in modalità server.
 
 ## Requisiti
 
@@ -23,6 +23,17 @@ Verifiche:
 ```bash
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
+
+## Release 0.12.0
+
+- **Gruppi (beta):** nuova voce **Gruppi (beta)** nel menu dell'avatar, visibile solo in modalità server. Elenco gruppi con inviti e notifiche, creazione gruppo, dettaglio a tab **Bacheca / Saldi / Cassa / Membri**.
+- **Bacheca:** spese, pareggiamenti e richieste di cassa; accettazione/rifiuto delle proprie quote; approvazione di spese e richieste per gli admin; eliminazione delle spese non bloccate.
+- **Saldi:** saldo netto personale, debiti pairwise e saldi per membro; creazione di un pareggiamento.
+- **Cassa:** conti di gruppo, ricarica dal conto personale, richieste di prelievo/rimborso, approvazione/rifiuto e archiviazione dei conti.
+- **Membri:** inviti, cambio ruolo, rimozione, trasferimento dell'admin permanente e uscita dal gruppo.
+- **Nuova spesa:** pagamento da conto personale o cassa del gruppo; divisione **equalitaria** con anteprima delle quote. Le divisioni a importo/percentuale restano sul web in questa beta.
+- **Limiti dichiarati della beta Android:** niente trasferimenti tra conti di gruppo, modifica/eliminazione dei conti oltre l'archiviazione, rimborso parziale contestato con importo, cambio del conto personale nel gruppo, storico movimenti della cassa e gruppi in archivio locale.
+- **Verifiche:** **74 test unitari** (6 nuovi su ripartizione e parsing dei gruppi), `lintDebug` **0 errori**, `assembleDebug`/`assembleRelease`; APK `Spendy-0.12.0.apk` (`versionCode 21`) firmata con la stessa chiave della `0.11.2`. Nessuna prova su device/emulatore in questa sessione.
 
 ## Release 0.11.2
 

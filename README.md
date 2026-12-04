@@ -8,7 +8,7 @@ senza integrazioni bancarie.
 
 ![CI](https://github.com/Loreexe/Spendy/actions/workflows/ci.yml/badge.svg)![Release](https://img.shields.io/github/v/release/Loreexe/Spendy?label=release)![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
-> **Stato:** release `v0.11.2`. Livello
+> **Stato:** release `v0.12.0`. Livello
 > operativo del **design system** in `design/` (catalogo componenti, token, layout,
 > matrice piattaforme, verifiche) e controlli automatici in CI. La **Dashboard**
 > diventa **Home**: portafoglio nella card saldo, grafici, elenchi di conti e salvadanai
@@ -17,6 +17,7 @@ senza integrazioni bancarie.
 > un catalogo Lucide. Su Android la barra ha **Home, Movimenti, Salvadanai,
 > Investimenti, Automazioni**, l'avatar è in alto a destra e i Conti si aprono dal
 > portafoglio; l'archivio personale passa allo **schema 5** con ora e icone.
+> La **0.12.0** introduce i **Gruppi in beta** su web e Android: gruppi con ruoli e inviti, conti e cassa comune, spese condivise con quote, pareggiamenti, richieste di cassa e notifiche in-app. Su Android la sezione è raggiungibile dal menu dell'avatar, funziona solo in modalità server ed è etichettata **beta**. Restano fuori, in questa fase, notifiche push/email e alcune rifiniture dei flussi gruppo.
 > La **0.11.2** corregge investimenti, cestino e archivio: acquisti, vendite e dividendi compaiono nel **registro Movimenti in sola lettura** con il nome della posizione e un collegamento alla pagina Investimenti, e le operazioni si possono modificare anche dall'app Android; il **ripristino di un salvadanaio** non duplica più il saldo residuo, i ripristini non possono portare i conti sotto zero, «Svuota cestino» e la pulizia a 30 giorni non si bloccano più, e gli **archivi con investimenti pagati da salvadanaio** si ripristinano correttamente. Migrazione `finance.0016`; APK aggiornabile in place dalla `0.11.1`.
 > La **0.11.1** è una release dell'app Android: il mazzo dei **Conti** diventa **circolare** (dopo l'ultima carta si riparte dalla prima e viceversa) e il pulsante **+** delle tab resta sopra la barra inferiore anche sui dispositivi con navigazione di sistema. Nessuna modifica al server: l'APK si aggiorna in place dalla `0.11.0`.
 > La **0.11.0** trasforma la pagina **Conti** in un **mazzo vivo**: portafogli e carte da sfogliare, con il mazzo verticale su telefono e web mobile e lo **showroom** con ventaglio ordinato sul web desktop; il **colore del conto** è selezionabile e sincronizzato tra web e telefono, gli skeleton seguono la forma reale e le banconote non sporgono più dal portafoglio. Backend con migrazione `finance.0015_account_color`, Android con archivio Room 8 e APK aggiornabile in place dalla `0.10.0`.
@@ -26,7 +27,7 @@ senza integrazioni bancarie.
 > Android: importo con slider a tacche, conti o salvadanaio, categorie, data/ora, tag e
 > riepilogo con conferma. Include inoltre le rifiniture della Home, gli skeleton di
 > pagina coerenti e il feedback aptico Android.
-> Restano fuori gruppi e notifiche push/email; il servizio MCP è opzionale e va abilitato dal pannello admin.
+> I **gruppi** sono in **beta**; restano fuori notifiche push/email. Il servizio MCP è opzionale e va abilitato dal pannello admin.
 
 ## Screenshot
 

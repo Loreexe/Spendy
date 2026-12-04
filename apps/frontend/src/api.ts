@@ -194,7 +194,12 @@ export type TransactionKind =
   | "transfer"
   | "investment_buy"
   | "investment_sell"
-  | "investment_dividend";
+  | "investment_dividend"
+  | "group_topup"
+  | "group_withdrawal"
+  | "group_expense"
+  | "group_reimbursement"
+  | "group_transfer";
 export type AutomationKind = "transfer" | "expense";
 export type AutomationIntervalUnit = "day" | "week" | "month" | "year";
 export type AutomationStatus = "active" | "paused" | "suspended";
@@ -369,6 +374,236 @@ export interface Category {
 export interface Tag {
   id: number;
   name: string;
+}
+
+export type GroupRole = "permanent_admin" | "admin" | "user";
+export type GroupInvitationStatus =
+  | "pending"
+  | "accepted"
+  | "declined"
+  | "revoked"
+  | "expired";
+export type GroupExpenseSource = "personal" | "group";
+export type GroupExpenseStatus = "pending" | "approved" | "rejected";
+export type GroupShareStatus =
+  | "pending"
+  | "accepted"
+  | "rejected"
+  | "contested"
+  | "resolved"
+  | "cancelled";
+export type GroupShareResolution = "accept" | "reduce" | "cancel";
+export type GroupCashRequestKind = "withdrawal" | "reimbursement";
+export type GroupCashRequestStatus =
+  | "pending"
+  | "paid"
+  | "rejected"
+  | "cancelled";
+
+export interface GroupSummary {
+  id: number;
+  uuid: string;
+  name: string;
+  created_by: number | null;
+  created_by_name: string;
+  default_account: { id: number; name: string } | null;
+  role: GroupRole | null;
+  member_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupMember {
+  id: number;
+  user: number;
+  username: string;
+  display_name: string;
+  role: GroupRole;
+  role_label: string;
+  personal_account: number | null;
+  personal_account_name: string | null;
+  joined_at: string;
+  left_at: string | null;
+  is_active: boolean;
+}
+
+export interface GroupInvitation {
+  id: number;
+  group: number;
+  group_name: string;
+  invited_user: number;
+  invited_user_name: string;
+  invited_by: number | null;
+  invited_by_name: string;
+  status: GroupInvitationStatus;
+  created_at: string;
+  expires_at: string;
+  responded_at: string | null;
+}
+
+export interface GroupAccount {
+  id: number;
+  uuid: string;
+  name: string;
+  type: AccountType;
+  type_label: string;
+  color: AccountColor | "";
+  archived: boolean;
+  balance: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupBalanceMember {
+  member_id: number;
+  display_name: string;
+  user_id: number;
+  owed_to_me: string;
+  i_owe: string;
+  net: string;
+  credit: string;
+}
+
+export interface GroupPairwiseBalance {
+  debtor_member_id: number;
+  payer_member_id: number;
+  amount: string;
+}
+
+export interface GroupBalanceAccount {
+  id: number;
+  name: string;
+  archived: boolean;
+  balance: string;
+}
+
+export interface GroupBalances {
+  members: GroupBalanceMember[];
+  pairwise: GroupPairwiseBalance[];
+  accounts: GroupBalanceAccount[];
+  total: string;
+}
+
+export interface GroupDetail extends GroupSummary {
+  members: GroupMember[];
+  accounts: GroupAccount[];
+  balances: GroupBalances;
+}
+
+export interface GroupShare {
+  id: number;
+  expense: number;
+  debtor_member_id: number | null;
+  debtor_name: string;
+  amount: string;
+  settled_amount: string;
+  remaining: string;
+  status: GroupShareStatus;
+  status_label: string;
+  response_note: string;
+  resolution: GroupShareResolution | "";
+  resolved_at: string | null;
+  created_at: string;
+  responded_at: string | null;
+}
+
+export interface GroupExpense {
+  id: number;
+  source: GroupExpenseSource;
+  source_label: string;
+  status: GroupExpenseStatus;
+  status_label: string;
+  amount: string;
+  date: string;
+  description: string;
+  payer_member_id: number | null;
+  payer_name: string;
+  account_id: number | null;
+  account_name: string;
+  is_locked: boolean;
+  locked_at: string | null;
+  created_by: number | null;
+  created_by_name: string;
+  approved_at: string | null;
+  shares: GroupShare[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupSettlement {
+  id: number;
+  from_member_id: number | null;
+  from_name: string;
+  to_member_id: number | null;
+  to_name: string;
+  amount: string;
+  credit_amount: string;
+  date: string;
+  note: string;
+  created_at: string;
+}
+
+export interface GroupCashRequest {
+  id: number;
+  kind: GroupCashRequestKind;
+  kind_label: string;
+  status: GroupCashRequestStatus;
+  status_label: string;
+  account_id: number | null;
+  member_id: number | null;
+  expense_id: number | null;
+  amount: string;
+  paid_amount: string;
+  date: string;
+  description: string;
+  created_by: number | null;
+  approved_at: string | null;
+  created_at: string;
+}
+
+export interface GroupNotification {
+  id: number;
+  group: number;
+  group_name: string;
+  kind: string;
+  message: string;
+  read_at: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface GroupExpenseShareInput {
+  member_id: number;
+  mode: "fixed" | "percent" | "equal";
+  value?: string | null;
+}
+
+export interface GroupExpensePayload {
+  source: GroupExpenseSource;
+  amount: string;
+  date: string;
+  description?: string;
+  account_id?: number | null;
+  shares?: GroupExpenseShareInput[];
+}
+
+export interface GroupSettlementPayload {
+  from_member_id: number;
+  to_member_id: number;
+  amount: string;
+  date: string;
+  note?: string;
+  from_account_id?: number | null;
+  to_account_id?: number | null;
+}
+
+export interface GroupCashRequestPayload {
+  kind: GroupCashRequestKind;
+  account_id: number;
+  amount: string;
+  date: string;
+  description?: string;
+  expense_id?: number | null;
 }
 
 export type TrashType =
@@ -1113,6 +1348,280 @@ export const api = {
 
   deleteAccount: (id: number) =>
     request<void>(`/api/finance/accounts/${id}/`, { method: "DELETE" }),
+
+  groups: () =>
+    request<{ groups: GroupSummary[] }>("/api/finance/groups/"),
+
+  createGroup: (name: string) =>
+    request<GroupSummary>("/api/finance/groups/", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+
+  group: (id: number) =>
+    request<GroupDetail>(`/api/finance/groups/${id}/`),
+
+  updateGroup: (
+    id: number,
+    data: { name?: string; default_account_id?: number | null },
+  ) =>
+    request<GroupSummary>(`/api/finance/groups/${id}/`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+
+  deleteGroup: (id: number) =>
+    request<void>(`/api/finance/groups/${id}/`, { method: "DELETE" }),
+
+  groupInvitations: () =>
+    request<{ invitations: GroupInvitation[] }>(
+      "/api/finance/groups/invitations/",
+    ),
+
+  acceptGroupInvitation: (id: number, personalAccountId?: number | null) =>
+    request<GroupMember>(`/api/finance/groups/invitations/${id}/accept/`, {
+      method: "POST",
+      body: JSON.stringify(
+        personalAccountId ? { personal_account_id: personalAccountId } : {},
+      ),
+    }),
+
+  declineGroupInvitation: (id: number) =>
+    request<GroupInvitation>(
+      `/api/finance/groups/invitations/${id}/decline/`,
+      { method: "POST" },
+    ),
+
+  groupMembers: (id: number) =>
+    request<{ members: GroupMember[] }>(
+      `/api/finance/groups/${id}/members/`,
+    ),
+
+  inviteGroupMember: (
+    id: number,
+    data: { user_id?: number; username?: string; email?: string },
+  ) =>
+    request<GroupInvitation>(`/api/finance/groups/${id}/members/`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  updateGroupMember: (
+    id: number,
+    memberId: number,
+    data: { role?: "admin" | "user"; personal_account_id?: number | null },
+  ) =>
+    request<GroupMember>(
+      `/api/finance/groups/${id}/members/${memberId}/`,
+      { method: "PATCH", body: JSON.stringify(data) },
+    ),
+
+  removeGroupMember: (id: number, memberId: number) =>
+    request<void>(`/api/finance/groups/${id}/members/${memberId}/`, {
+      method: "DELETE",
+    }),
+
+  leaveGroup: (id: number) =>
+    request<void>(`/api/finance/groups/${id}/leave/`, { method: "POST" }),
+
+  transferGroupAdmin: (id: number, memberId: number) =>
+    request<{ detail: string }>(
+      `/api/finance/groups/${id}/transfer-admin/`,
+      { method: "POST", body: JSON.stringify({ member_id: memberId }) },
+    ),
+
+  groupInvitationsForGroup: (id: number) =>
+    request<{ invitations: GroupInvitation[] }>(
+      `/api/finance/groups/${id}/invitations/`,
+    ),
+
+  revokeGroupInvitation: (id: number, invitationId: number) =>
+    request<void>(
+      `/api/finance/groups/${id}/invitations/${invitationId}/revoke/`,
+      { method: "POST" },
+    ),
+
+  groupAccounts: (id: number) =>
+    request<{ accounts: GroupAccount[] }>(
+      `/api/finance/groups/${id}/accounts/`,
+    ),
+
+  createGroupAccount: (
+    id: number,
+    data: { name: string; type?: AccountType; color?: AccountColor | "" },
+  ) =>
+    request<GroupAccount>(`/api/finance/groups/${id}/accounts/`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  updateGroupAccount: (
+    id: number,
+    accountId: number,
+    data: Partial<{
+      name: string;
+      type: AccountType;
+      color: AccountColor | "";
+      archived: boolean;
+    }>,
+  ) =>
+    request<GroupAccount>(
+      `/api/finance/groups/${id}/accounts/${accountId}/`,
+      { method: "PATCH", body: JSON.stringify(data) },
+    ),
+
+  deleteGroupAccount: (id: number, accountId: number) =>
+    request<void>(`/api/finance/groups/${id}/accounts/${accountId}/`, {
+      method: "DELETE",
+    }),
+
+  topupGroupAccount: (
+    id: number,
+    accountId: number,
+    data: {
+      amount: string;
+      date: string;
+      description?: string;
+      personal_account_id?: number | null;
+    },
+  ) =>
+    request<{ account: GroupAccount; transaction: number }>(
+      `/api/finance/groups/${id}/accounts/${accountId}/topup/`,
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+
+  transferGroupAccounts: (
+    id: number,
+    data: {
+      from_account_id: number;
+      to_account_id: number;
+      amount: string;
+      date: string;
+      description?: string;
+    },
+  ) =>
+    request<{ transaction: number }>(
+      `/api/finance/groups/${id}/transfers/`,
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+
+  groupExpenses: (id: number) =>
+    request<{ expenses: GroupExpense[] }>(
+      `/api/finance/groups/${id}/expenses/`,
+    ),
+
+  createGroupExpense: (id: number, data: GroupExpensePayload) =>
+    request<GroupExpense>(`/api/finance/groups/${id}/expenses/`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  updateGroupExpense: (
+    id: number,
+    expenseId: number,
+    data: Partial<GroupExpensePayload>,
+  ) =>
+    request<GroupExpense>(
+      `/api/finance/groups/${id}/expenses/${expenseId}/`,
+      { method: "PATCH", body: JSON.stringify(data) },
+    ),
+
+  deleteGroupExpense: (id: number, expenseId: number) =>
+    request<void>(`/api/finance/groups/${id}/expenses/${expenseId}/`, {
+      method: "DELETE",
+    }),
+
+  approveGroupExpense: (id: number, expenseId: number) =>
+    request<GroupExpense>(
+      `/api/finance/groups/${id}/expenses/${expenseId}/approve/`,
+      { method: "POST" },
+    ),
+
+  respondGroupShare: (
+    id: number,
+    shareId: number,
+    status: "accepted" | "rejected" | "contested",
+    note = "",
+  ) =>
+    request<GroupShare>(`/api/finance/groups/${id}/shares/${shareId}/`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, note }),
+    }),
+
+  resolveGroupShare: (
+    id: number,
+    shareId: number,
+    resolution: GroupShareResolution,
+    amount?: string | null,
+    note = "",
+  ) =>
+    request<GroupShare>(
+      `/api/finance/groups/${id}/shares/${shareId}/resolve/`,
+      { method: "POST", body: JSON.stringify({ resolution, amount, note }) },
+    ),
+
+  groupBalances: (id: number) =>
+    request<GroupBalances>(`/api/finance/groups/${id}/balances/`),
+
+  groupSettlements: (id: number) =>
+    request<{ settlements: GroupSettlement[] }>(
+      `/api/finance/groups/${id}/settlements/`,
+    ),
+
+  createGroupSettlement: (id: number, data: GroupSettlementPayload) =>
+    request<GroupSettlement>(`/api/finance/groups/${id}/settlements/`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  groupCashRequests: (id: number) =>
+    request<{ requests: GroupCashRequest[] }>(
+      `/api/finance/groups/${id}/cash-requests/`,
+    ),
+
+  createGroupCashRequest: (id: number, data: GroupCashRequestPayload) =>
+    request<GroupCashRequest>(`/api/finance/groups/${id}/cash-requests/`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  approveGroupCashRequest: (id: number, requestId: number) =>
+    request<GroupCashRequest>(
+      `/api/finance/groups/${id}/cash-requests/${requestId}/approve/`,
+      { method: "POST" },
+    ),
+
+  rejectGroupCashRequest: (id: number, requestId: number, note = "") =>
+    request<GroupCashRequest>(
+      `/api/finance/groups/${id}/cash-requests/${requestId}/reject/`,
+      { method: "POST", body: JSON.stringify({ note }) },
+    ),
+
+  cancelGroupCashRequest: (id: number, requestId: number) =>
+    request<GroupCashRequest>(
+      `/api/finance/groups/${id}/cash-requests/${requestId}/cancel/`,
+      { method: "POST" },
+    ),
+
+  groupMovements: (id: number) =>
+    request<{ movements: Transaction[] }>(
+      `/api/finance/groups/${id}/movements/`,
+    ),
+
+  groupNotifications: (params: { group?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.group) query.set("group", String(params.group));
+    const suffix = query.toString();
+    return request<{ notifications: GroupNotification[] }>(
+      `/api/finance/groups/notifications/${suffix ? `?${suffix}` : ""}`,
+    );
+  },
+
+  markGroupNotificationsRead: (ids?: number[]) =>
+    request<{ read: boolean }>("/api/finance/groups/notifications/", {
+      method: "POST",
+      body: JSON.stringify(ids ? { ids } : {}),
+    }),
 
   savings: () =>
     request<{ savings: SavingsAccount[] }>("/api/finance/savings/"),

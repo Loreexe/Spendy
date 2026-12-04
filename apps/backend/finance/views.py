@@ -29,6 +29,7 @@ from .investments import (
     refresh_position_state,
     set_investment_source,
 )
+from .groups import is_group_linked
 from .models import (
     ZERO,
     CATEGORY_ICONS,
@@ -910,6 +911,16 @@ class TransactionDetailView(FinanceView):
 
     def patch(self, request, pk: int):
         operation = self.get_object(request, pk)
+        if is_group_linked(operation):
+            return Response(
+                {
+                    "detail": (
+                        "Il movimento è collegato a un gruppo: gestiscilo dalla "
+                        "pagina Gruppi."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if operation.kind in INVESTMENT_TRANSACTION_KINDS:
             return Response(
                 {
@@ -944,6 +955,16 @@ class TransactionDetailView(FinanceView):
 
     def delete(self, request, pk: int):
         operation = self.get_object(request, pk)
+        if is_group_linked(operation):
+            return Response(
+                {
+                    "detail": (
+                        "Il movimento è collegato a un gruppo: gestiscilo dalla "
+                        "pagina Gruppi."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if operation.kind in INVESTMENT_TRANSACTION_KINDS:
             return Response(
                 {
@@ -1199,6 +1220,7 @@ def _trash_queryset(profile: Profile, item_type: str):
     mapping = {
         "movement": Transaction.all_objects.filter(
             profile=profile,
+            group_reference__isnull=True,
         ).exclude(kind__in=INVESTMENT_TRANSACTION_KINDS),
         "account": Account.all_objects.filter(profile=profile),
         "savings": SavingsAccount.all_objects.filter(profile=profile),

@@ -24,7 +24,10 @@ progetto tramite Nextcloud.
 - 4 mesi di movimenti demo (32 al mese) con categorie e tag;
 - automazioni attive e voci nel cestino;
 - 6 posizioni di investimento con aperture, acquisti, vendite e dividendi;
-- nome, foto profilo e impostazioni del profilo demo.
+- nome, foto profilo e impostazioni del profilo demo;
+- secondo account `demo2@spendy.test` / `Demo-Preview-2026`, con profilo e
+  conto personale (`Conto demo 2`, 500,00 €), utile per provare inviti e gruppi
+  e per il cambio utente nell'app Android.
 
 ## Avvio rapido con lo script
 

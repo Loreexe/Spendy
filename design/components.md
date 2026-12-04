@@ -22,7 +22,7 @@ Legenda adozione: **condiviso** = usato da più schermate · **locale** = in una
 
 | Componente | Percorso | Varianti / props | Stati | Adozione |
 | --- | --- | --- | --- | --- |
-| `Layout` | `Layout.tsx` | shell, topbar con 6 voci e avatar, menu profilo con testata (foto/nome/cognome/email) e voci Profilo, Impostazioni, Import/Export, Cestino, Esci; prima voce **Home** (icona `house`); footer (`Spendy · v0.8.4`) | voce attiva, hover, menu aperto/chiuso, `Esc`, click esterno, avatar foto/iniziali | condiviso (tutte le pagine autenticate) |
+| `Layout` | `Layout.tsx` | shell, topbar con **7 voci** e avatar, menu profilo con testata (foto/nome/cognome/email) e voci Profilo, Impostazioni, Import/Export, Cestino, Esci; prima voce **Home** (icona `house`), ultima **Gruppi** (icona `users`, 2026-12-04); footer (`Spendy · v0.8.4`) | voce attiva, hover, menu aperto/chiuso, `Esc`, click esterno, avatar foto/iniziali | condiviso (tutte le pagine autenticate) |
 | `SpendyBottomBar` | `ui/components/SpendyBottomBar.kt` | variante «Minimal» (DC-109): 60 dp + inset, senza linea/indicatore, superficie piena con sfumatura di 16 dp in alto (niente blur); contenuti e FAB riservano **72 dp + inset di navigazione di sistema** (0.11.1). Voci **Home, Movimenti, Salvadanai, Investimenti, Automazioni**, senza «Altro» (DC-114) | default, press (ripple), focus, selected, swipe col pager | condiviso (MainScreen, 5 tab Android) |
 | `AccountsMenu` | `AccountsMenu.tsx` | popover ancorato all'icona wallet della card saldo: conti + saldi + «Tutti i conti» | aperto/chiuso, hover, focus, `Esc`, click esterno, vuoto | Home web |
 | `CategoryIcon` | `CategoryIcon.tsx` | icona Lucide + nome opzionale, taglia 14–20 px | default, `currentColor`, decorativa/etichettata | movimenti, selettore, gestione categorie, filtri, grafico |
@@ -30,8 +30,8 @@ Legenda adozione: **condiviso** = usato da più schermate · **locale** = in una
 | `CategoryIconPicker` | `CategoryIconPicker.tsx` | griglia del catalogo di 29 icone con etichette italiane | selezionata, hover, focus, tastiera | modale gestione categorie |
 | `AuthHero` | `AuthHero.tsx` | `glow?: boolean`; lockup theme-swapped | dark/light, glow | condiviso (4 usi: login, registrazione, attesa, setup) |
 | `Guards` / `LoadingScreen` | `Guards.tsx` | `ProtectedRoute`, `ProfileRoute`, `AdminRoute`, `LoadingScreen` | caricamento, redirect | condiviso (routing) |
-| `EmptyState` | `EmptyState.tsx` | `illustration` (id dell'icona Lucide), `title`, `description?`, `actionLabel?`, `onAction?`; icona 96 px, tratto 1,5, accento opacità 0,85 | con azione / senza azione | condiviso (9 usi in 6 pagine) |
-| `Illustrations` | `Illustrations.tsx` | 6 glifi Lucide per gli stati vuoti: portafoglio, ricevuta, salvadanaio, andamento, orologio, pattumiera (DC-120) | `currentColor` (accento), 96 px, tratto 1,5, `aria-hidden` | condiviso via `EmptyState` |
+| `EmptyState` | `EmptyState.tsx` | `illustration` (id dell'icona Lucide), `title`, `description?`, `actionLabel?`, `onAction?`; icona 96 px, tratto 1,5, accento opacità 0,85 | con azione / senza azione | condiviso (13 usi in 8 pagine, dal 2026-12-04) |
+| `Illustrations` | `Illustrations.tsx` | **7 glifi Lucide** per gli stati vuoti: portafoglio, ricevuta, salvadanaio, andamento, orologio, pattumiera (DC-120) e **persone** per i gruppi (2026-12-04, solo web in questa fase) | `currentColor` (accento), 96 px, tratto 1,5, `aria-hidden` | condiviso via `EmptyState` |
 | `SkeletonLines` | `SkeletonLines.tsx` | `rows`, `variant: lines/cards`, `label` | `role="status"`, blocchi `aria-hidden` | condiviso (cestino, investimenti, dispositivi) |
 | `ToastProvider` / `useToast` | `Toast.tsx` | `notify(message, action?)`; max 3 visibili, 8 s, chiusura | azione, annulla, chiusura ×, `aria-live="polite"` | condiviso (7 pagine) |
 | `ConfirmModal` | `ConfirmModal.tsx` | `title`, `summary[]`, `confirmLabel`, `busy` | focus iniziale su Annulla, focus trap, `Esc`, busy | condiviso (8 usi in 5 pagine) |
@@ -48,6 +48,33 @@ Legenda adozione: **condiviso** = usato da più schermate · **locale** = in una
 
 I componenti sono esportati con nome e usati direttamente dalle pagine; non c'è un barrel file né
 un catalogo interattivo (la tavola `docs/design/` è una rappresentazione, non una storybook).
+
+## Gruppi (web e Android beta, 2026-12-04; DC-130/DC-131)
+
+La sezione condivisa usa la shell e i token esistenti, con la direzione approvata «Variante B —
+Bacheca». Non introduce una seconda palette: gli avatar dei membri derivano dai materiali
+`--mat-*`, i badge dai token semantici, le superfici da `--bg1`/`--line`. Su Android è una
+**beta esplicita**, raggiungibile dal menu avatar e disponibile solo in modalità server.
+
+| Componente | Percorso | Contenuto | Stati |
+| --- | --- | --- | --- |
+| `GroupUI` | `components/groups/GroupUI.tsx` | `MemberAvatar` (iniziali, tono stabile), `AccountAvatar` (icona per tipo conto), `GroupTabs` (Bacheca, Pareggiamenti, Cassa, Membri), helper dei badge, `GroupPageSkeleton` | attivo/inattivo, caricamento, quote accettate/in attesa/rifiutate |
+| Pagine gruppo | `pages/GroupsPage.tsx`, `GroupDetailPage.tsx`, `GroupExpensePage.tsx`, `GroupSettlementsPage.tsx`, `GroupCashPage.tsx`, `GroupMembersPage.tsx`, `GroupCreatePage.tsx` | elenco con inviti e notifiche, bacheca con eventi e azioni, nuova spesa con anteprima quote, pareggiamenti, cassa (conti, ricariche, trasferimenti, prelievi/rimborsi), membri/inviti/ruoli, creazione gruppo | caricamento/errore/vuoto, azioni in corso, conferme distruttive |
+| Stili | `styles/groups.css` | `.group-row`, `.group-meta`, `.group-side`, `.group-avatar`, `.member-avatar`, `.group-cover`, `.feed*`, `.group-tabs` | solo token; nessun colore o durata grezzi |
+
+| Componente Android | Percorso | Contenuto | Stati |
+| --- | --- | --- | --- |
+| `GroupsScreen` / `GroupsViewModel` | `ui/groups/GroupsScreen.kt` | elenco gruppi con inviti, notifiche, beta notice, creazione gruppo, card con cassa/saldo/quote | caricamento, errore, vuoto, locale non disponibile |
+| `GroupDetailScreen` / `GroupDetailViewModel` | `ui/groups/GroupDetailScreen.kt`, `GroupDetailViewModel.kt` | tab **Bacheca / Saldi / Cassa / Membri**; quote, approvazioni, saldi, conti, richieste e gestione membri | caricamento, errore, dialoghi, conferme, uscita/eliminazione |
+| `GroupDialogs` | `ui/groups/GroupDialogs.kt` | nuova spesa equalitaria, pareggiamento, conto, ricarica, richiesta cassa, invito, impostazioni | salvataggio, annullamento, errori |
+| `GroupMath` | `ui/groups/GroupMath.kt` | ripartizione equalitaria in centesimi e formato decimale API | coperto da test unitari |
+| `GroupRepository` | `data/GroupRepository.kt` | tutte le chiamate `/api/finance/groups/…` | solo server |
+
+**Perimetro:** web completo; Android **beta** con limiti dichiarati (divisioni a importo/percentuale,
+trasferimenti tra conti di gruppo, modifica conti oltre l'archiviazione, conto personale nel gruppo,
+storico movimenti della cassa e gruppi in archivio locale). L'icona `users` dello stato vuoto e la
+voce di navigazione sono presenti su entrambi i client; su Android la voce è nel menu avatar come
+«Gruppi (beta)».
 
 ## Componenti Android aggiunti nella 0.8.4
 

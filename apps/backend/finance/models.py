@@ -19,6 +19,20 @@ class ActiveManager(models.Manager):
         return super().get_queryset().filter(is_deleted=False)
 
 
+class PersonalAccountManager(ActiveManager):
+    """Default manager for personal accounts: hides group accounts."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(group__isnull=True)
+
+
+class PersonalTransactionManager(ActiveManager):
+    """Default manager for personal movements: hides group movements."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(group__isnull=True)
+
+
 class SoftDeleteModel(models.Model):
     """Soft delete with 30-day retention: rows stay queryable via all_objects."""
 
@@ -381,7 +395,18 @@ class Account(SoftDeleteModel):
         FOREST = "forest", "Foresta"
 
     profile = models.ForeignKey(
-        Profile, on_delete=models.CASCADE, related_name="accounts"
+        Profile,
+        on_delete=models.CASCADE,
+        related_name="accounts",
+        null=True,
+        blank=True,
+    )
+    group = models.ForeignKey(
+        "Group",
+        on_delete=models.CASCADE,
+        related_name="accounts",
+        null=True,
+        blank=True,
     )
     name = models.CharField(max_length=100)
     type = models.CharField(max_length=16, choices=Type.choices, default=Type.OTHER)
@@ -396,8 +421,19 @@ class Account(SoftDeleteModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = PersonalAccountManager()
+
     class Meta:
         ordering = ("name", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(profile__isnull=False, group__isnull=True)
+                    | Q(profile__isnull=True, group__isnull=False)
+                ),
+                name="finance_account_one_owner",
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.name
@@ -433,6 +469,134 @@ def allowed_account_colors(account_type: str) -> tuple[str, ...]:
 
 def default_account_color(account_type: str) -> str:
     return DEFAULT_ACCOUNT_COLOR.get(account_type, "green")
+
+
+class Group(models.Model):
+    """Spazio condiviso separato dai profili personali (DC-013)."""
+
+    uuid = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
+    name = models.CharField(max_length=100)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_groups",
+        null=True,
+        blank=True,
+    )
+    default_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        related_name="default_for_groups",
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "id")
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class GroupMember(models.Model):
+    """Appartenenza a un gruppo; la riga resta per conservare lo storico."""
+
+    class Role(models.TextChoices):
+        PERMANENT_ADMIN = "permanent_admin", "Admin permanente"
+        ADMIN = "admin", "Admin"
+        USER = "user", "Utente"
+
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="members"
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="group_memberships",
+    )
+    role = models.CharField(max_length=16, choices=Role.choices, default=Role.USER)
+    personal_account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    joined_at = models.DateTimeField(auto_now_add=True)
+    left_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("joined_at", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("group", "user"),
+                name="finance_group_member_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("group",),
+                condition=Q(role="permanent_admin"),
+                name="finance_group_one_permanent_admin",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user} · {self.group}"
+
+    @property
+    def is_active(self) -> bool:
+        return self.left_at is None
+
+    @property
+    def display_name(self) -> str:
+        return self.user.get_full_name() or self.user.username or self.user.email
+
+
+class GroupInvitation(models.Model):
+    """Invito ad accettare un gruppo (OQ-GRP-07, proposta backend)."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "In attesa"
+        ACCEPTED = "accepted", "Accettato"
+        DECLINED = "declined", "Rifiutato"
+        REVOKED = "revoked", "Revocato"
+        EXPIRED = "expired", "Scaduto"
+
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="invitations"
+    )
+    invited_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="group_invitations",
+    )
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="sent_group_invitations",
+        null=True,
+        blank=True,
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("group", "invited_user"),
+                condition=Q(status="pending"),
+                name="finance_group_invitation_pending_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.group} → {self.invited_user} ({self.status})"
 
 
 def account_can_be_purged(account: Account) -> bool:
@@ -622,9 +786,32 @@ class Transaction(SoftDeleteModel):
         INVESTMENT_BUY = "investment_buy", "Acquisto investimento"
         INVESTMENT_SELL = "investment_sell", "Vendita investimento"
         INVESTMENT_DIVIDEND = "investment_dividend", "Dividendo"
+        GROUP_TOPUP = "group_topup", "Ricarica gruppo"
+        GROUP_WITHDRAWAL = "group_withdrawal", "Prelievo gruppo"
+        GROUP_EXPENSE = "group_expense", "Spesa di gruppo"
+        GROUP_REIMBURSEMENT = "group_reimbursement", "Rimborso gruppo"
+        GROUP_TRANSFER = "group_transfer", "Trasferimento interno gruppo"
 
     profile = models.ForeignKey(
-        Profile, on_delete=models.CASCADE, related_name="transactions"
+        Profile,
+        on_delete=models.CASCADE,
+        related_name="transactions",
+        null=True,
+        blank=True,
+    )
+    group = models.ForeignKey(
+        "Group",
+        on_delete=models.CASCADE,
+        related_name="transactions",
+        null=True,
+        blank=True,
+    )
+    group_reference = models.ForeignKey(
+        "Group",
+        on_delete=models.SET_NULL,
+        related_name="linked_personal_transactions",
+        null=True,
+        blank=True,
     )
     automation = models.ForeignKey(
         Automation,
@@ -651,11 +838,20 @@ class Transaction(SoftDeleteModel):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    objects = PersonalTransactionManager()
+
     class Meta:
         ordering = ("-date", "-time", "-id")
         constraints = [
             models.CheckConstraint(
                 condition=Q(amount__gt=0), name="finance_transaction_amount_positive"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(profile__isnull=False, group__isnull=True)
+                    | Q(profile__isnull=True, group__isnull=False)
+                ),
+                name="finance_transaction_one_owner",
             ),
         ]
 
@@ -719,6 +915,346 @@ class Line(models.Model):
     def __str__(self) -> str:
         target = self.account or self.savings
         return f"{target} {self.amount}"
+
+
+class GroupExpense(models.Model):
+    """Spesa condivisa: da conto personale (con quote) o da conto di gruppo."""
+
+    class Source(models.TextChoices):
+        PERSONAL = "personal", "Conto personale"
+        GROUP = "group", "Conto di gruppo"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "In attesa"
+        APPROVED = "approved", "Approvata"
+        REJECTED = "rejected", "Rifiutata"
+
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="expenses"
+    )
+    source = models.CharField(max_length=16, choices=Source.choices)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    payer_member = models.ForeignKey(
+        GroupMember,
+        on_delete=models.SET_NULL,
+        related_name="paid_expenses",
+        null=True,
+        blank=True,
+    )
+    payer_name = models.CharField(max_length=200, blank=True)
+    account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    account_name = models.CharField(max_length=100, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    date = models.DateField()
+    description = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_group_expenses",
+        null=True,
+        blank=True,
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="approved_group_expenses",
+        null=True,
+        blank=True,
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    personal_transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    group_transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    locked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-date", "-id")
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="finance_group_expense_amount_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.description or 'Spesa'} · {self.amount}"
+
+    @property
+    def is_locked(self) -> bool:
+        return self.locked_at is not None
+
+
+class GroupShare(models.Model):
+    """Quota di una spesa personale dovuta da un membro."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "In attesa"
+        ACCEPTED = "accepted", "Accettata"
+        REJECTED = "rejected", "Rifiutata"
+        CONTESTED = "contested", "Contestata"
+        RESOLVED = "resolved", "Risolta"
+        CANCELLED = "cancelled", "Annullata"
+
+    class Resolution(models.TextChoices):
+        ACCEPT = "accept", "Accetta"
+        REDUCE = "reduce", "Riduci"
+        CANCEL = "cancel", "Annulla"
+
+    expense = models.ForeignKey(
+        GroupExpense, on_delete=models.CASCADE, related_name="shares"
+    )
+    debtor_member = models.ForeignKey(
+        GroupMember,
+        on_delete=models.SET_NULL,
+        related_name="debts",
+        null=True,
+        blank=True,
+    )
+    debtor_name = models.CharField(max_length=200, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    settled_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=ZERO
+    )
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    response_note = models.CharField(max_length=255, blank=True)
+    resolution = models.CharField(
+        max_length=16, choices=Resolution.choices, blank=True
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="resolved_group_shares",
+        null=True,
+        blank=True,
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="finance_group_share_amount_positive",
+            ),
+            models.CheckConstraint(
+                condition=Q(settled_amount__gte=0),
+                name="finance_group_share_settled_non_negative",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.debtor_name or self.debtor_member} · {self.amount}"
+
+    @property
+    def remaining(self) -> Decimal:
+        return max(ZERO, self.amount - self.settled_amount)
+
+    @property
+    def is_effective(self) -> bool:
+        return self.status in (self.Status.ACCEPTED, self.Status.RESOLVED)
+
+
+class GroupSettlement(models.Model):
+    """Pagamento tra due membri, con allocazione FIFO delle quote."""
+
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="settlements"
+    )
+    from_member = models.ForeignKey(
+        GroupMember,
+        on_delete=models.SET_NULL,
+        related_name="settlements_out",
+        null=True,
+        blank=True,
+    )
+    to_member = models.ForeignKey(
+        GroupMember,
+        on_delete=models.SET_NULL,
+        related_name="settlements_in",
+        null=True,
+        blank=True,
+    )
+    from_name = models.CharField(max_length=200, blank=True)
+    to_name = models.CharField(max_length=200, blank=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    date = models.DateField()
+    note = models.CharField(max_length=255, blank=True)
+    credit_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=ZERO
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_group_settlements",
+        null=True,
+        blank=True,
+    )
+    personal_transaction_out = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    personal_transaction_in = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-date", "-id")
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="finance_group_settlement_amount_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.from_name} → {self.to_name} · {self.amount}"
+
+
+class GroupCashRequest(models.Model):
+    """Prelievo o rimborso dal conto di gruppo, con approvazione admin."""
+
+    class Kind(models.TextChoices):
+        WITHDRAWAL = "withdrawal", "Prelievo libero"
+        REIMBURSEMENT = "reimbursement", "Rimborso"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "In attesa"
+        PAID = "paid", "Pagato"
+        REJECTED = "rejected", "Rifiutato"
+        CANCELLED = "cancelled", "Annullato"
+
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="cash_requests"
+    )
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    account = models.ForeignKey(
+        Account,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    member = models.ForeignKey(
+        GroupMember,
+        on_delete=models.SET_NULL,
+        related_name="cash_requests",
+        null=True,
+        blank=True,
+    )
+    expense = models.ForeignKey(
+        GroupExpense,
+        on_delete=models.SET_NULL,
+        related_name="cash_requests",
+        null=True,
+        blank=True,
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    paid_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=ZERO
+    )
+    date = models.DateField()
+    description = models.CharField(max_length=255, blank=True)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="created_group_cash_requests",
+        null=True,
+        blank=True,
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="approved_group_cash_requests",
+        null=True,
+        blank=True,
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    group_transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    personal_transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        null=True,
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="finance_group_cash_request_amount_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind} · {self.amount} ({self.status})"
+
+
+class GroupNotification(models.Model):
+    """Notifica in-app di un evento del gruppo."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="group_notifications",
+    )
+    group = models.ForeignKey(
+        Group, on_delete=models.CASCADE, related_name="notifications"
+    )
+    kind = models.CharField(max_length=32)
+    message = models.CharField(max_length=255)
+    read_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+
+    def __str__(self) -> str:
+        return self.message
 
 
 class AutomationExecution(models.Model):
