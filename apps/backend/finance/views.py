@@ -1,12 +1,13 @@
 import hashlib
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -58,8 +59,10 @@ from .services import (
     assert_accounts_non_negative,
     balance_totals,
     last_expense_account,
+    lock_container_rows,
     order_accounts,
     order_savings,
+    assert_savings_non_negative,
     savings_balance,
 )
 from .serializers import (
@@ -89,6 +92,39 @@ from .serializers import (
     TransactionSerializer,
     TransactionWriteSerializer,
 )
+
+
+def _version_conflict(request, instance):
+    """DC-035 optimistic concurrency check for PATCH endpoints.
+
+    Clients send ``expected_updated_at`` (the updated_at they read). When
+    present and different from the current value, the update is refused
+    with 409 instead of silently overwriting a newer change. Absent
+    means old clients keep working.
+    """
+    raw = request.data.get("expected_updated_at")
+    if raw in (None, ""):
+        return None
+    parsed = parse_datetime(str(raw))
+    if parsed is None:
+        raise ValidationError(
+            {"expected_updated_at": "Valore non valido."}
+        )
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_timezone.utc)
+    if parsed != instance.updated_at:
+        return Response(
+            {
+                "detail": (
+                    "Il record è stato modificato da un'altra sessione: "
+                    "ricarica i dati e riprova."
+                ),
+                "code": "version_conflict",
+                "current_updated_at": instance.updated_at.isoformat(),
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
 
 
 class IdempotentReplay(Exception):
@@ -677,6 +713,9 @@ class AccountDetailView(FinanceView):
 
     def patch(self, request, pk: int):
         account = self.get_object(request, pk)
+        conflict = _version_conflict(request, account)
+        if conflict is not None:
+            return conflict
         serializer = AccountUpdateSerializer(account, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         if serializer.validated_data.get("archived") and account.investment_profiles.exists():
@@ -796,6 +835,9 @@ class SavingsAccountDetailView(FinanceView):
             )
         balance = savings.balance
         with transaction.atomic():
+            Account.all_objects.select_for_update().get(
+                pk=savings.backing_account_id
+            )
             for automation in savings.automations.all():
                 cancel_open_executions(
                     automation, AutomationExecution.FailureCode.RULE_DELETED
@@ -803,6 +845,11 @@ class SavingsAccountDetailView(FinanceView):
                 mark_pending_notifications_read(automation)
                 automation.soft_delete(request.user)
             if balance != ZERO:
+                # BUG-053: the closing movement moves the residual onto the
+                # backing account; never let it drive that account negative.
+                assert_accounts_non_negative(
+                    [(savings.backing_account, balance, timezone.localdate())]
+                )
                 transfer = Transaction.objects.create(
                     profile=savings.profile,
                     kind=Transaction.Kind.TRANSFER,
@@ -819,6 +866,18 @@ class SavingsAccountDetailView(FinanceView):
                     if balance > ZERO
                     else Line.Role.TRANSFER_OUT,
                 )
+                # BUG-054: two-legged closing (the savings side zeroes the
+                # container), so the transfer nets to zero in the archive
+                # like every other transfer. Restoring the savings removes
+                # this movement and brings the residual balance back.
+                Line.objects.create(
+                    transaction=transfer,
+                    savings=savings,
+                    amount=-balance,
+                    role=Line.Role.TRANSFER_OUT
+                    if balance > ZERO
+                    else Line.Role.TRANSFER_IN,
+                )
                 savings.closing_transaction = transfer
                 savings.save(update_fields=("closing_transaction", "updated_at"))
             savings.soft_delete(request.user)
@@ -834,20 +893,42 @@ class TransactionListCreateView(FinanceView):
             .prefetch_related("tags", "lines__account", "lines__savings")
             .order_by("-date", "-time", "-id")
         )
-        account_id = request.query_params.get("account")
-        savings_id = request.query_params.get("savings")
-        if account_id:
+        # BUG-059: validate numeric/date params instead of letting Django
+        # raise an unhandled ValueError (500) on non-numeric ids.
+        def _int_param(name):
+            raw = request.query_params.get(name)
+            if raw is None or raw == "":
+                return None
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    {name: f"Il parametro {name} deve essere un numero."}
+                )
+
+        def _date_param(name):
+            raw = request.query_params.get(name)
+            if not raw:
+                return None
+            try:
+                return date.fromisoformat(raw)
+            except ValueError:
+                raise ValidationError({name: f"Data non valida: {raw}."})
+
+        account_id = _int_param("account")
+        savings_id = _int_param("savings")
+        if account_id is not None:
             queryset = queryset.filter(lines__account_id=account_id)
-        if savings_id:
+        if savings_id is not None:
             queryset = queryset.filter(lines__savings_id=savings_id)
-        start = request.query_params.get("start")
-        end = request.query_params.get("end")
+        start = _date_param("start")
+        end = _date_param("end")
         if start:
             queryset = queryset.filter(date__gte=start)
         if end:
             queryset = queryset.filter(date__lte=end)
-        category_id = request.query_params.get("category")
-        if category_id:
+        category_id = _int_param("category")
+        if category_id is not None:
             queryset = queryset.filter(category_id=category_id)
         tag = (request.query_params.get("tag") or "").strip()
         if tag:
@@ -936,6 +1017,9 @@ class TransactionDetailView(FinanceView):
                 {"detail": "Il movimento di apertura non è modificabile."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        conflict = _version_conflict(request, operation)
+        if conflict is not None:
+            return conflict
         serializer = TransactionWriteSerializer(
             operation,
             data=request.data,
@@ -980,15 +1064,48 @@ class TransactionDetailView(FinanceView):
                 {"detail": "Il movimento di apertura non è eliminabile."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        affected_accounts = [
-            line.account
-            for line in operation.lines.all()
-            if line.account_id is not None
-        ]
-        assert_accounts_non_negative(
-            accounts=affected_accounts, exclude_transaction=operation
-        )
         with transaction.atomic():
+            # BUG-074: lock the containers, then re-check balances under
+            # the locks before deleting.
+            operation_lines = list(
+                operation.lines.select_related("account", "savings").all()
+            )
+            lock_container_rows(
+                accounts=[
+                    line.account
+                    for line in operation_lines
+                    if line.account_id is not None
+                ],
+                savings=[
+                    line.savings
+                    for line in operation_lines
+                    if line.savings_id is not None
+                ],
+            )
+            affected_accounts = [
+                line.account
+                for line in operation_lines
+                if line.account_id is not None
+            ]
+            assert_accounts_non_negative(
+                accounts=affected_accounts, exclude_transaction=operation
+            )
+            # BUG-053: removing this movement must not make a savings
+            # container negative either (e.g. deleting a deposit already
+            # spent from it).
+            for savings in {
+                line.savings
+                for line in operation_lines
+                if line.savings_id is not None
+            }:
+                assert_savings_non_negative(
+                    savings,
+                    exclude_transaction=operation,
+                    message=(
+                        "L'eliminazione renderebbe negativo il saldo del "
+                        f"salvadanaio «{savings.name}»."
+                    ),
+                )
             execution = AutomationExecution.objects.filter(
                 transaction=operation
             ).first()
@@ -1424,7 +1541,34 @@ class TrashRestoreView(FinanceView):
             refresh_position_state(entry.position)
             return Response(_trash_entry(item_type, entry))
         if item_type == "savings":
+            # BUG-058: never restore a savings onto a trashed backing
+            # account; it would stay linked to an invisible container.
+            if entry.backing_account.is_deleted:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            "Il conto di appoggio del salvadanaio è nel "
+                            "cestino: ripristinalo prima."
+                        )
+                    }
+                )
+            deleted_at = entry.deleted_at
             _reverse_savings_closing(entry)
+            entry.restore()
+            # Automations trashed together with the savings at deletion
+            # time come back with it (same user, same moment).
+            if deleted_at is not None:
+                window_start = deleted_at - timedelta(seconds=5)
+                window_end = deleted_at + timedelta(seconds=5)
+                for automation in Automation.all_objects.filter(
+                    savings=entry,
+                    is_deleted=True,
+                    deleted_by=request.user,
+                    deleted_at__gte=window_start,
+                    deleted_at__lte=window_end,
+                ):
+                    automation.restore()
+            return Response(_trash_entry(item_type, entry))
         entry.restore()
         return Response(_trash_entry(item_type, entry))
 
@@ -1521,7 +1665,19 @@ class TrashPurgeView(FinanceView):
                     }
                 ) from exc
         else:
-            entry.delete()
+            try:
+                entry.delete()
+            except ProtectedError as exc:
+                # BUG-057: still referenced (e.g. category used by a trashed
+                # movement): a clear 400 instead of an unhandled 500.
+                raise ValidationError(
+                    {
+                        "detail": (
+                            "L'elemento è ancora collegato ad altri dati: "
+                            "non si può eliminare definitivamente."
+                        )
+                    }
+                ) from exc
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -1543,7 +1699,10 @@ class TrashEmptyView(FinanceView):
                     except ProtectedError:
                         continue
                 else:
-                    entry.delete()
+                    try:
+                        entry.delete()
+                    except ProtectedError:
+                        continue
                 removed += 1
         # Movimenti di investimento rimasti orfani (es. operazione già
         # eliminata in precedenza): non compaiono nel cestino come movimenti,
@@ -2028,6 +2187,12 @@ class AutomationExecutionListView(FinanceView):
         automation_id = request.query_params.get("automation")
         status_filter = request.query_params.get("status")
         if automation_id:
+            try:
+                automation_id = int(automation_id)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    {"automation": "Il parametro automation deve essere un numero."}
+                )
             queryset = queryset.filter(automation_ref=automation_id)
         if status_filter:
             queryset = queryset.filter(status=status_filter)

@@ -45,7 +45,10 @@ class McpTokenAuthentication(BaseAuthentication):
         operation = resolve_operation(django_request)
         if is_context:
             operation = None
-        elif operation is None:
+        # BUG-070: rate-limit before permission checks (context included),
+        # so denied requests cannot flood the audit log past the limit.
+        self._check_rate_limit(django_request, token, operation)
+        if not is_context and operation is None:
             self._deny(
                 django_request, token, None, "operation_not_exposed"
             )
@@ -55,8 +58,6 @@ class McpTokenAuthentication(BaseAuthentication):
             raise PermissionDenied(
                 "Operazione non consentita per questo token."
             )
-        if not is_context:
-            self._check_rate_limit(django_request, token, operation)
 
         now = timezone.now()
         if token.last_used_at is None or now - token.last_used_at > timedelta(
@@ -85,30 +86,40 @@ class McpTokenAuthentication(BaseAuthentication):
             metadata={"result": "denied", "reason": reason},
         )
 
+    @staticmethod
+    def _incr(key: str, timeout: int = 120) -> int:
+        try:
+            return cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, timeout=timeout)
+            return 1
+
     def _check_rate_limit(self, request, token, operation) -> None:
         minute = int(time.time()) // 60
         limit = int(getattr(settings, "MCP_RATE_LIMIT_PER_MINUTE", 60))
         key = f"mcp-rate:{token.pk}:{minute}"
-        count = cache.get(key, 0)
-        if count >= limit:
-            self._deny(request, token, operation, "rate_limit")
+        count = self._incr(key)
+        if count > limit:
+            # BUG-070: audit only the first excess request per window;
+            # one row per excess request would re-open the flood.
+            if count == limit + 1:
+                self._deny(request, token, operation, "rate_limit")
             raise Throttled(
                 detail="Troppe richieste MCP. Riprova tra poco.",
                 wait=60 - int(time.time()) % 60,
             )
-        cache.set(key, count + 1, timeout=120)
 
-        if operation.kind != "write":
+        if operation is None or operation.kind != "write":
             return
         write_limit = int(
             getattr(settings, "MCP_WRITE_RATE_LIMIT_PER_MINUTE", 20)
         )
         write_key = f"mcp-write:{token.pk}:{minute}"
-        write_count = cache.get(write_key, 0)
-        if write_count >= write_limit:
-            self._deny(request, token, operation, "write_rate_limit")
+        write_count = self._incr(write_key)
+        if write_count > write_limit:
+            if write_count == write_limit + 1:
+                self._deny(request, token, operation, "write_rate_limit")
             raise Throttled(
                 detail="Troppe scritture MCP. Riprova tra poco.",
                 wait=60 - int(time.time()) % 60,
             )
-        cache.set(write_key, write_count + 1, timeout=120)

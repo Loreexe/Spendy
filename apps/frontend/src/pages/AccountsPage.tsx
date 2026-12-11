@@ -176,6 +176,7 @@ export function AccountsPage() {
           name: values.name,
           type: values.type,
           color: values.color,
+          expected_updated_at: form.account.updated_at,
         });
         await load({ silent: true, preferredId: updated.id });
         notify("Conto aggiornato.");
@@ -193,7 +194,10 @@ export function AccountsPage() {
     setActionError(null);
     setFormError(null);
     try {
-      await api.updateAccount(account.id, { archived: true });
+      await api.updateAccount(account.id, {
+        archived: true,
+        expected_updated_at: account.updated_at,
+      });
       await load({ silent: true });
       notify("Conto archiviato.");
       if (fromForm) setForm(null);
@@ -214,7 +218,10 @@ export function AccountsPage() {
     setArchivedError(null);
     setActionError(null);
     try {
-      await api.updateAccount(account.id, { archived: false });
+      await api.updateAccount(account.id, {
+        archived: false,
+        expected_updated_at: account.updated_at,
+      });
       await load({ silent: true, preferredId: selected?.id });
       notify("Conto riattivato.");
     } catch (err) {

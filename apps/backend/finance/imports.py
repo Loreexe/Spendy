@@ -20,11 +20,13 @@ from django.db.models import Min, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
+from .csv_safety import restore_csv_text
 from .models import ZERO, Account, Line, Profile, Transaction, match_category
 from .services import (
     assert_accounts_non_negative,
     first_negative_point,
     format_money,
+    lock_container_rows,
     running_minimum,
 )
 
@@ -296,13 +298,22 @@ def _signed(row: dict) -> Decimal:
 
 
 def _prepare_row(index: int, source: dict, date_format: str, decimal_separator: str) -> dict:
+    # BUG-059: a non-numeric row_number is a row error, not a 500.
+    raw_number = source.get("row_number")
+    row_number_error = False
+    try:
+        row_number = int(raw_number) if raw_number not in (None, "") else index + 2
+    except (TypeError, ValueError):
+        row_number = index + 2
+        row_number_error = True
     row = {
         "index": index,
-        "row_number": int(source.get("row_number") or index + 2),
+        "row_number": row_number,
         "date": str(source.get("date", "")).strip(),
-        "description": str(source.get("description", "")).strip(),
-        "category": str(source.get("category", "")).strip(),
-        "account": str(source.get("account", "")).strip(),
+        # BUG-061: undo the export's anti-formula apostrophe prefix.
+        "description": restore_csv_text(str(source.get("description", "")).strip()),
+        "category": restore_csv_text(str(source.get("category", "")).strip()),
+        "account": restore_csv_text(str(source.get("account", "")).strip()),
         "amount": str(source.get("amount", "")).strip(),
         "time": str(source.get("time", "")).strip(),
         "not_duplicate": bool(source.get("not_duplicate")),
@@ -315,6 +326,14 @@ def _prepare_row(index: int, source: dict, date_format: str, decimal_separator: 
         "amount_value": None,
         "account_key": "",
     }
+    if row_number_error:
+        _add_error(
+            row,
+            "invalid_row_number",
+            "row_number",
+            "Il numero di riga non è valido.",
+        )
+        row["valid"] = False
 
     parsed_date, message = parse_date(row["date"], date_format)
     if message:
@@ -391,10 +410,18 @@ def _duplicate_key(row: dict) -> tuple:
 
 def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
     keys: set[tuple] = set()
+    # BUG-056: include OPENING (and TRANSFER sides) and trashed movements,
+    # otherwise re-importing a file duplicates the opening balance and a
+    # movement can be re-imported while its original sits in the trash.
     queryset = (
-        Transaction.objects.filter(
+        Transaction.all_objects.filter(
             profile=profile,
-            kind__in=[Transaction.Kind.INCOME, Transaction.Kind.EXPENSE],
+            kind__in=[
+                Transaction.Kind.INCOME,
+                Transaction.Kind.EXPENSE,
+                Transaction.Kind.OPENING,
+                Transaction.Kind.TRANSFER,
+            ],
             date__gte=start,
             date__lte=end,
         )
@@ -402,7 +429,11 @@ def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
     )
     for operation in queryset:
         for line in operation.lines.all():
-            if line.account_id and line.role == Line.Role.PRINCIPAL:
+            if line.account_id and line.role in {
+                Line.Role.PRINCIPAL,
+                Line.Role.TRANSFER_OUT,
+                Line.Role.TRANSFER_IN,
+            }:
                 keys.add(
                     (
                         operation.date.isoformat(),
@@ -824,6 +855,9 @@ def confirm(
             accounts[entry["normalized"]] = account
             created.append(account.name)
 
+        # BUG-074: lock target accounts before the balance assertion so
+        # a concurrent import/write cannot slip between check and write.
+        lock_container_rows(accounts=list(accounts.values()))
         proposed = [
             (accounts[item["account_key"]], item["amount"] * (-1 if item["kind"] == "expense" else 1), item["date"])
             for item in plan

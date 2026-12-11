@@ -33,6 +33,7 @@ from .services import (
     assert_accounts_non_negative,
     current_local_time,
     format_money,
+    lock_container_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -344,6 +345,8 @@ def _apply_effect(
         raise MissingAutomationData("Il conto di partenza non esiste più.")
     if source.archived:
         raise MissingAutomationData("Il conto di partenza è archiviato.")
+    # BUG-074: serialize against concurrent writers on the source account.
+    lock_container_rows(accounts=[source])
 
     amount = execution.amount
     # Automazioni: ora reale di esecuzione/registrazione (DC-116).

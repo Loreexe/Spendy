@@ -36,6 +36,7 @@ from .models import (
 from .services import (
     assert_accounts_non_negative,
     current_local_time,
+    lock_container_rows,
 )
 
 MONEY = Decimal("0.01")
@@ -166,6 +167,24 @@ def _effective_share_queryset(group: Group):
 
 
 def _open_position_exists(member: GroupMember) -> bool:
+    # BUG-075: pending/contested shares are open positions too. Letting a
+    # member leave with one strands the share (the debtor can no longer
+    # respond) and drops the debt from the balances.
+    if (
+        GroupShare.objects.filter(
+            expense__group=member.group,
+            status__in=(
+                GroupShare.Status.PENDING,
+                GroupShare.Status.CONTESTED,
+                GroupShare.Status.ACCEPTED,
+                GroupShare.Status.RESOLVED,
+            ),
+            settled_amount__lt=F("amount"),
+        )
+        .filter(Q(debtor_member=member) | Q(expense__payer_member=member))
+        .exists()
+    ):
+        return True
     if _effective_share_queryset(member.group).filter(
         Q(debtor_member=member) | Q(expense__payer_member=member)
     ).exists():
@@ -604,6 +623,8 @@ def _create_personal_movement(
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
     signed = -amount if signed is None else money(signed)
+    # BUG-074: callers run inside atomic blocks; lock before checking.
+    lock_container_rows(accounts=[account])
     assert_accounts_non_negative([(account, signed, day)])
     movement = Transaction.objects.create(
         profile=profile,
@@ -635,6 +656,7 @@ def _create_group_movement(
     amount = money(amount)
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
+    lock_container_rows(accounts=[account for account, _signed in lines])
     proposed = [(account, signed, day) for account, signed in lines if signed < ZERO]
     if proposed:
         assert_accounts_non_negative(proposed)
@@ -973,6 +995,12 @@ def approve_group_expense(
     if account is None or account.archived:
         raise _error("account", "Il conto di gruppo non è disponibile.")
     with db_transaction.atomic():
+        # BUG-075: serialize concurrent approvals on the expense row so
+        # the group movement is created exactly once.
+        locked = GroupExpense.objects.select_for_update().get(pk=expense.pk)
+        if locked.status == GroupExpense.Status.APPROVED:
+            return locked
+        expense = locked
         expense.group_transaction = _create_group_movement(
             expense.group,
             kind=Transaction.Kind.GROUP_EXPENSE,
@@ -1321,6 +1349,8 @@ def create_settlement(
     remaining = amount
     allocated = ZERO
     with db_transaction.atomic():
+        # BUG-075: lock the shares being allocated so two concurrent
+        # settlements cannot allocate the same quota twice.
         shares = (
             GroupShare.objects.filter(
                 expense__group=group,
@@ -1329,6 +1359,7 @@ def create_settlement(
                 status__in=(GroupShare.Status.ACCEPTED, GroupShare.Status.RESOLVED),
                 settled_amount__lt=F("amount"),
             )
+            .select_for_update()
             .select_related("expense")
             .order_by("expense__date", "expense__id", "id")
         )
@@ -1428,21 +1459,33 @@ def create_cash_request(
                 "expense",
                 "Il rimborso deve riferirsi a una spesa personale del membro.",
             )
+        base_qs = GroupCashRequest.objects.filter(
+            group=group,
+            expense=expense,
+            kind=GroupCashRequest.Kind.REIMBURSEMENT,
+        )
         already = (
-            GroupCashRequest.objects.filter(
-                group=group,
-                expense=expense,
-                kind=GroupCashRequest.Kind.REIMBURSEMENT,
-            )
-            .exclude(
+            base_qs.exclude(
                 status__in=(
                     GroupCashRequest.Status.REJECTED,
                     GroupCashRequest.Status.CANCELLED,
                 )
-            )
-            .aggregate(total=Sum("amount"))["total"]
+            ).aggregate(total=Sum("amount"))["total"]
             or ZERO
         )
+        # BUG-075: amounts already paid out on a partial reimbursement
+        # that was later rejected/cancelled leave the group for good;
+        # they must count against the expense ceiling.
+        already_paid_closed = (
+            base_qs.filter(
+                status__in=(
+                    GroupCashRequest.Status.REJECTED,
+                    GroupCashRequest.Status.CANCELLED,
+                )
+            ).aggregate(total=Sum("paid_amount"))["total"]
+            or ZERO
+        )
+        already = money(already + already_paid_closed)
         if money(already + amount) > expense.amount:
             raise _error("amount", "Il rimborso supera l'importo della spesa.")
     with db_transaction.atomic():
@@ -1512,7 +1555,33 @@ def approve_cash_request(
                 "Saldo del conto di gruppo insufficiente per il rimborso.",
                 "insufficient_funds",
             )
+    original_request = request
     with db_transaction.atomic():
+        # BUG-075: lock the request row and recompute the payment from
+        # the locked state, so concurrent approvals cannot pay twice.
+        locked = GroupCashRequest.objects.select_for_update().get(pk=request.pk)
+        if locked.status != GroupCashRequest.Status.PENDING:
+            raise _error("request", "La richiesta non è più in attesa.")
+        request = locked
+        account = request.account
+        available = account.balance
+        outstanding = money(request.amount - request.paid_amount)
+        if request.kind == GroupCashRequest.Kind.WITHDRAWAL:
+            if available < outstanding:
+                raise _error(
+                    "account",
+                    "Saldo del conto di gruppo insufficiente per il prelievo.",
+                    "insufficient_funds",
+                )
+            pay = outstanding
+        else:
+            pay = min(available, outstanding)
+            if pay <= ZERO:
+                raise _error(
+                    "account",
+                    "Saldo del conto di gruppo insufficiente per il rimborso.",
+                    "insufficient_funds",
+                )
         group_movement = _create_group_movement(
             request.group,
             kind=(
@@ -1560,6 +1629,19 @@ def approve_cash_request(
             "group_cash_paid",
             f"Pagamento dal gruppo: {pay:.2f}.",
         )
+    # Reflect the locked-row outcome on the caller's instance (e.g. the
+    # admin-immediate path in create_cash_request returns this object).
+    if original_request is not request:
+        for field in (
+            "paid_amount",
+            "approved_by",
+            "approved_at",
+            "group_transaction",
+            "personal_transaction",
+            "status",
+        ):
+            setattr(original_request, field, getattr(request, field))
+        return original_request
     return request
 
 

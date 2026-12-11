@@ -78,6 +78,7 @@ internal fun mapAccountDto(dto: com.loreexe.spendy.data.model.AccountDto): Accou
         archived = dto.archived,
         color = dto.color,
         lastUsedAt = dto.lastUsedAt,
+        updatedAt = dto.updatedAt,
     )
 
 internal fun investmentOperationRequest(
@@ -314,6 +315,7 @@ class RemoteFinanceRepository(
             time = normalizeTime(dto.time),
             categoryIcon = CategoryIcons.normalize(dto.category?.icon),
             investmentPositionName = dto.investmentOperation?.positionName,
+            updatedAt = dto.updatedAt,
         )
     }
 
@@ -511,7 +513,10 @@ class RemoteFinanceRepository(
         }
     }
 
-    private suspend fun toWriteRequest(transaction: NewTransaction): TransactionWriteRequest {
+    private suspend fun toWriteRequest(
+        transaction: NewTransaction,
+        expectedUpdatedAt: String? = null,
+    ): TransactionWriteRequest {
         val accounts = accountsMap()
         val savings = api().savings().savings.associate { it.uuid to it.id }
         val categoryId = transaction.categoryUuid?.let { target ->
@@ -541,6 +546,7 @@ class RemoteFinanceRepository(
             confirmCoverage = transaction.confirmCoverage,
             tags = transaction.tags,
             time = normalizeTime(transaction.time),
+            expectedUpdatedAt = expectedUpdatedAt,
         )
     }
 
@@ -559,6 +565,7 @@ class RemoteFinanceRepository(
                     type = type,
                     color = color,
                     archived = archived,
+                    expectedUpdatedAt = account.updatedAt.takeIf { it.isNotBlank() },
                 ),
             )
             Unit
@@ -583,7 +590,16 @@ class RemoteFinanceRepository(
         original: TransactionData,
         transaction: NewTransaction,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching { api().updateTransaction(original.id, toWriteRequest(transaction)); Unit }
+        runCatching {
+            api().updateTransaction(
+                original.id,
+                toWriteRequest(
+                    transaction,
+                    expectedUpdatedAt = original.updatedAt.takeIf { it.isNotBlank() },
+                ),
+            )
+            Unit
+        }
     }
 
     override suspend fun deleteTransaction(transaction: TransactionData): Result<Unit> =

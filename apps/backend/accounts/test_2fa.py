@@ -98,7 +98,9 @@ class TwoFactorLoginTests(APITestCase):
             {"challenge": challenge, "code": code},
         )
         self.assertEqual(replay.status_code, 400)
-        self.assertEqual(replay.data["code"], "invalid_code")
+        # BUG-068: the challenge is consumed on success, so a replay is
+        # rejected as an invalid challenge (the code stays unused).
+        self.assertEqual(replay.data["code"], "invalid_challenge")
 
     def test_invalid_challenge_is_rejected(self):
         response = self.client.post(
@@ -126,7 +128,8 @@ class TwoFactorLoginTests(APITestCase):
             {"challenge": challenge, "code": "ABCD-EFGH-IJKL"},
         )
         self.assertEqual(replay.status_code, 400)
-        self.assertEqual(replay.data["code"], "invalid_code")
+        # BUG-068: challenge consumed on success (see above).
+        self.assertEqual(replay.data["code"], "invalid_challenge")
 
 
 class TwoFactorSetupTests(APITestCase):

@@ -60,11 +60,64 @@ def balance_totals(
     return account_totals, savings_totals
 
 
+def lock_container_rows(accounts=(), savings=()):
+    """Lock account/savings rows for balance checks (BUG-074).
+
+    Must be called inside ``transaction.atomic()``. Rows are locked in pk
+    order to avoid deadlocks between concurrent writers. The subsequent
+    non-negativity checks then read a stable timeline.
+    """
+    account_ids = sorted({account.pk for account in accounts if account is not None})
+    savings_ids = sorted({item.pk for item in savings if item is not None})
+    if account_ids:
+        list(
+            Account.all_objects.select_for_update()
+            .filter(pk__in=account_ids)
+            .order_by("pk")
+        )
+    if savings_ids:
+        list(
+            SavingsAccount.all_objects.select_for_update()
+            .filter(pk__in=savings_ids)
+            .order_by("pk")
+        )
+
+
 def savings_balance(savings: SavingsAccount, exclude_transaction=None) -> Decimal:
     queryset = savings.lines.filter(transaction__is_deleted=False)
     if exclude_transaction is not None:
         queryset = queryset.exclude(transaction=exclude_transaction)
     return queryset.aggregate(total=Sum("amount"))["total"] or ZERO
+
+
+def assert_savings_non_negative(
+    savings: SavingsAccount,
+    *,
+    exclude_transaction=None,
+    delta: Decimal = ZERO,
+    message: str | None = None,
+) -> Decimal:
+    """Reject if a savings balance would drop below zero (BUG-053, DC-069).
+
+    ``delta`` is the net change of the proposed lines for this savings
+    container, computed against the balance that excludes
+    ``exclude_transaction`` (the movement being edited or deleted).
+    Returns the available balance excluding the proposed change.
+    """
+    available = savings_balance(savings, exclude_transaction=exclude_transaction)
+    if available + delta < ZERO:
+        raise ValidationError(
+            {
+                "savings": message
+                or (
+                    f"L'operazione renderebbe negativo il saldo del "
+                    f"salvadanaio «{savings.name}»."
+                ),
+                "code": "insufficient_savings",
+                "available": f"{available:.2f}",
+            }
+        )
+    return available
 
 
 def annotate_last_used(queryset, target: str):

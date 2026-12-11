@@ -87,6 +87,7 @@ data class AccountDto(
     val currency: String = "EUR",
     val archived: Boolean = false,
     @SerialName("last_used_at") val lastUsedAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 @Serializable
@@ -147,6 +148,7 @@ data class TransactionDto(
     val tags: List<String> = emptyList(),
     val lines: List<LineDto> = emptyList(),
     @SerialName("investment_operation") val investmentOperation: InvestmentOperationLinkDto? = null,
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 @Serializable
@@ -178,6 +180,7 @@ data class AccountUpdateRequest(
     val type: String? = null,
     val color: String? = null,
     val archived: Boolean? = null,
+    @SerialName("expected_updated_at") val expectedUpdatedAt: String? = null,
 )
 
 @Serializable
@@ -215,6 +218,7 @@ data class TransactionWriteRequest(
     @SerialName("confirm_coverage") val confirmCoverage: Boolean = false,
     val tags: List<String> = emptyList(),
     val time: String? = null,
+    @SerialName("expected_updated_at") val expectedUpdatedAt: String? = null,
 )
 
 @Serializable
@@ -273,6 +277,8 @@ data class AccountData(
     val color: String = "",
     /** Ultimo movimento non tecnico in ISO 8601; assente se il conto non è mai stato usato. */
     val lastUsedAt: String? = null,
+    /** Versione ottimistica DC-035 (updated_at del server); vuota in locale. */
+    val updatedAt: String = "",
 )
 
 data class TransactionData(
@@ -294,6 +300,8 @@ data class TransactionData(
     val time: String = "12:00",
     val categoryIcon: String = "tag",
     val investmentPositionName: String? = null,
+    /** Versione ottimistica DC-035 (updated_at del server); vuota in locale. */
+    val updatedAt: String = "",
 )
 
 data class NewTransaction(

@@ -23,6 +23,7 @@ from .models import (
 from .services import (
     assert_accounts_non_negative,
     current_local_time,
+    lock_container_rows,
     savings_balance,
 )
 
@@ -499,6 +500,8 @@ def refresh_position_state(position: InvestmentPosition) -> None:
 
 def _create_transaction(position, kind, day, amount, description):
     source_kind, savings, account = _investment_source(position.profile)
+    # BUG-074: lock the funding containers before the balance checks.
+    lock_container_rows(accounts=[account], savings=[savings] if savings else [])
     signed = _signed_cash(kind, amount)
     movement = Transaction.objects.create(
         profile=position.profile,
@@ -677,6 +680,10 @@ def update_operation(operation: InvestmentOperation, **changes) -> InvestmentOpe
             savings_line = (
                 movement.lines.filter(savings__isnull=False).first()
             )
+            lock_container_rows(
+                accounts=[account],
+                savings=[savings_line.savings] if savings_line else [],
+            )
             if savings_line is None:
                 assert_accounts_non_negative(
                     [(account, signed, day)], exclude_transaction=movement
@@ -723,6 +730,12 @@ def delete_operation(operation: InvestmentOperation, user=None) -> None:
         movement = locked.transaction
         if movement is not None:
             savings_line = movement.lines.filter(savings__isnull=False).first()
+            lock_container_rows(
+                accounts=[_operation_account(locked)]
+                if savings_line is None
+                else [],
+                savings=[savings_line.savings] if savings_line else [],
+            )
             if savings_line is not None:
                 available = savings_balance(
                     savings_line.savings, exclude_transaction=movement

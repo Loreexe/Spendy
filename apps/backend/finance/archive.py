@@ -51,8 +51,8 @@ from .models import (
     ensure_default_categories,
 )
 
-SCHEMA = 5
-SUPPORTED_SCHEMAS = {1, 2, 3, 4, 5}
+SCHEMA = 6
+SUPPORTED_SCHEMAS = {1, 2, 3, 4, 5, 6}
 DEFAULT_MOVEMENT_TIME = time(12, 0)
 PROFILE_NAME = "profilo.json"
 UUID_NAMESPACE = uuid.UUID("6b6e4c7e-2f1a-4f3e-9d6f-7c3f0a2b9d11")
@@ -242,6 +242,11 @@ SCHEMA5_CSV_HEADERS = {
     "movimenti.csv": SCHEMA5_TRANSACTION_HEADER,
     "categorie.csv": SCHEMA5_CATEGORY_HEADER,
 }
+# Schema 6 (BUG-062): colore decorativo del conto (DC-128).
+SCHEMA6_CSV_HEADERS = {
+    **SCHEMA5_CSV_HEADERS,
+    "conti.csv": SCHEMA5_CSV_HEADERS["conti.csv"] + ("colore",),
+}
 SCHEMA1_CSV = frozenset(
     {"conti.csv", "salvadanai.csv", "movimenti.csv", "righe.csv"}
 )
@@ -258,6 +263,7 @@ SCHEMA2_CSV = frozenset(
 SCHEMA3_CSV = frozenset(CSV_HEADERS)
 SCHEMA4_CSV = frozenset(SCHEMA4_CSV_HEADERS)
 SCHEMA5_CSV = frozenset(SCHEMA5_CSV_HEADERS)
+SCHEMA6_CSV = frozenset(SCHEMA6_CSV_HEADERS)
 INVESTMENT_CSV = ("posizioni.csv", "operazioni_investimenti.csv")
 ARCHIVE_NAMES_BY_SCHEMA = {
     1: SCHEMA1_CSV | {MANIFEST_NAME},
@@ -265,6 +271,7 @@ ARCHIVE_NAMES_BY_SCHEMA = {
     3: SCHEMA3_CSV | {MANIFEST_NAME},
     4: SCHEMA4_CSV | {PROFILE_NAME, MANIFEST_NAME},
     5: SCHEMA5_CSV | {PROFILE_NAME, MANIFEST_NAME},
+    6: SCHEMA6_CSV | {PROFILE_NAME, MANIFEST_NAME},
 }
 
 
@@ -420,12 +427,24 @@ def _automation_rows(automations) -> list[list]:
     ]
 
 
+def _live_uuid(obj) -> str:
+    """UUID for the archive, blank when the parent is missing or trashed.
+
+    BUG-054: executions keep snapshot names, so a reference to a trashed
+    automation/account/savings/movement is exported as empty instead of
+    pointing outside the archive (the validator accepts empty references).
+    """
+    if obj is None or getattr(obj, "is_deleted", False):
+        return ""
+    return str(obj.uuid)
+
+
 def _execution_rows(executions) -> list[list]:
     return [
         [
             entry.id,
             str(entry.uuid),
-            str(entry.automation.uuid) if entry.automation_id else "",
+            _live_uuid(entry.automation) if entry.automation_id else "",
             entry.automation_ref,
             sanitize_csv_text(entry.automation_name),
             entry.kind,
@@ -433,9 +452,9 @@ def _execution_rows(executions) -> list[list]:
             sanitize_csv_text(entry.description),
             entry.scheduled_date.isoformat(),
             _money(entry.amount),
-            str(entry.source_account.uuid) if entry.source_account_id else "",
+            _live_uuid(entry.source_account) if entry.source_account_id else "",
             sanitize_csv_text(entry.source_account_name),
-            str(entry.savings.uuid) if entry.savings_id else "",
+            _live_uuid(entry.savings) if entry.savings_id else "",
             sanitize_csv_text(entry.savings_name),
             entry.status,
             entry.get_status_display(),
@@ -444,7 +463,7 @@ def _execution_rows(executions) -> list[list]:
             entry.failure_code or "",
             sanitize_csv_text(entry.failure_message),
             "1" if entry.corrected else "0",
-            str(entry.transaction.uuid) if entry.transaction_id else "",
+            _live_uuid(entry.transaction) if entry.transaction_id else "",
             _iso(entry.created_at),
             _iso(entry.updated_at),
         ]
@@ -562,7 +581,9 @@ def build_archive(profile: Profile) -> bytes:
         tags = list(Tag.objects.filter(profile=profile).order_by("id"))
         tag_pairs = list(
             Transaction.tags.through.objects.filter(
-                transaction__profile=profile
+                transaction__profile=profile,
+                transaction__is_deleted=False,
+                tag__is_deleted=False,
             )
             .order_by("transaction_id", "tag_id")
             .values_list("transaction_id", "tag_id")
@@ -574,6 +595,33 @@ def build_archive(profile: Profile) -> bytes:
             .select_related("account", "savings")
             .order_by("id")
         )
+        # BUG-054: active movements may still reference a trashed savings
+        # container (its history is kept). Export those containers too,
+        # otherwise righe.csv points at a savings missing from the archive.
+        referenced_savings_ids = {
+            line.savings_id for line in lines if line.savings_id is not None
+        }
+        if referenced_savings_ids:
+            trashed_referenced = list(
+                SavingsAccount.all_objects.filter(
+                    profile=profile,
+                    is_deleted=True,
+                    id__in=referenced_savings_ids,
+                ).select_related("backing_account")
+            )
+            if trashed_referenced:
+                savings = sorted(
+                    [*savings, *trashed_referenced], key=lambda entry: entry.id
+                )
+        # Legacy savings closings (before BUG-054) have a single account
+        # line; remember them to synthesize the savings side in the export.
+        legacy_closing_by_transaction = {}
+        for trashed in SavingsAccount.all_objects.filter(
+            profile=profile, closing_transaction__isnull=False
+        ):
+            legacy_closing_by_transaction[
+                trashed.closing_transaction_id
+            ] = trashed
         positions, operations = _investment_queryset(profile)
         automations = list(
             Automation.objects.filter(profile=profile)
@@ -603,6 +651,7 @@ def build_archive(profile: Profile) -> bytes:
             _iso(account.created_at),
             _iso(account.updated_at),
             str(account.uuid),
+            account.color or "",
         ]
         for account in accounts
     ]
@@ -667,22 +716,56 @@ def build_archive(profile: Profile) -> bytes:
         ]
         for line in lines
     ]
+    # BUG-054: synthesize the missing savings side of one-legged legacy
+    # closings so the exported transfer nets to zero like every transfer.
+    lines_by_tx: dict[int, list] = defaultdict(list)
+    for line in lines:
+        lines_by_tx[line.transaction_id].append(line)
+    next_line_id = max((line.id for line in lines), default=0) + 1
+    for tx_id, trashed in sorted(legacy_closing_by_transaction.items()):
+        tx_lines = lines_by_tx.get(tx_id, [])
+        if len(tx_lines) != 1:
+            continue
+        only = tx_lines[0]
+        if only.account_id is None or only.savings_id is not None:
+            continue
+        if trashed.id not in savings_names:
+            continue
+        role = (
+            Line.Role.TRANSFER_OUT
+            if only.amount > ZERO
+            else Line.Role.TRANSFER_IN
+        )
+        line_rows.append(
+            [
+                next_line_id,
+                tx_id,
+                "",
+                "",
+                trashed.id,
+                sanitize_csv_text(trashed.name),
+                role,
+                role.label,
+                _money(-only.amount),
+            ]
+        )
+        next_line_id += 1
 
     automation_rows = _automation_rows(automations)
     execution_rows = _execution_rows(executions)
     files = {
-        "conti.csv": _csv_bytes(SCHEMA5_CSV_HEADERS["conti.csv"], account_rows),
+        "conti.csv": _csv_bytes(SCHEMA6_CSV_HEADERS["conti.csv"], account_rows),
         "salvadanai.csv": _csv_bytes(
-            SCHEMA5_CSV_HEADERS["salvadanai.csv"], savings_rows
+            SCHEMA6_CSV_HEADERS["salvadanai.csv"], savings_rows
         ),
         "movimenti.csv": _csv_bytes(
-            SCHEMA5_CSV_HEADERS["movimenti.csv"], transaction_rows
+            SCHEMA6_CSV_HEADERS["movimenti.csv"], transaction_rows
         ),
         "righe.csv": _csv_bytes(LINE_HEADER, line_rows),
         "categorie.csv": _csv_bytes(
-            SCHEMA5_CSV_HEADERS["categorie.csv"], category_rows
+            SCHEMA6_CSV_HEADERS["categorie.csv"], category_rows
         ),
-        "tag.csv": _csv_bytes(SCHEMA5_CSV_HEADERS["tag.csv"], tag_rows),
+        "tag.csv": _csv_bytes(SCHEMA6_CSV_HEADERS["tag.csv"], tag_rows),
         "movimento_tag.csv": _csv_bytes(MOVTAG_HEADER, movtag_rows),
         "automazioni.csv": _csv_bytes(AUTOMATION_HEADER, automation_rows),
         "esecuzioni_automazioni.csv": _csv_bytes(
@@ -708,7 +791,7 @@ def build_archive(profile: Profile) -> bytes:
             "righe": counts[name.removesuffix(".csv")],
             "sha256": hashlib.sha256(files[name]).hexdigest(),
         }
-        for name in SCHEMA5_CSV_HEADERS
+        for name in SCHEMA6_CSV_HEADERS
     }
     profile_bytes = json.dumps(
         _profile_payload(profile), ensure_ascii=False, indent=2
@@ -756,19 +839,28 @@ def build_archive(profile: Profile) -> bytes:
             "Schema 4: UUID stabili, automazioni con storico ed esecuzioni, "
             "profilo (senza tema) e cestino escluso.",
             "Schema 5: ora dei movimenti (HH:MM) e icona delle categorie.",
+            "Schema 6: colore decorativo dei conti.",
         ],
     }
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in SCHEMA5_CSV_HEADERS:
+        for name in SCHEMA6_CSV_HEADERS:
             archive.writestr(name, files[name])
         archive.writestr(PROFILE_NAME, profile_bytes)
         archive.writestr(
             MANIFEST_NAME,
             json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
         )
-    return buffer.getvalue()
+    content = buffer.getvalue()
+    # BUG-073: never export an archive the importer would refuse for size.
+    if len(content) > MAX_ARCHIVE_BYTES:
+        _fail(
+            "L'archivio supera il limite di "
+            f"{MAX_ARCHIVE_BYTES // (1024 * 1024)} MB e non sarebbe "
+            "ripristinabile: riduci i dati prima di esportare."
+        )
+    return content
 
 
 # --------------------------------------------------------------------------- #
@@ -799,9 +891,17 @@ def _parse_number(value: str, where: str, places: Decimal) -> Decimal:
     else:
         text = text.replace(",", ".")
     try:
-        return Decimal(text).quantize(places, rounding=ROUND_HALF_UP)
+        value = Decimal(text).quantize(places, rounding=ROUND_HALF_UP)
     except InvalidOperation:
         _fail(f"{where}: importo non valido.")
+    # BUG-073: reject values that cannot fit the model fields instead of
+    # letting the database raise an overflow (500) at restore time.
+    limit = (
+        Decimal(10) ** 10 if places == MONEY_PLACES else Decimal(10) ** 16
+    )
+    if abs(value) >= limit:
+        _fail(f"{where}: importo troppo grande.")
+    return value
 
 
 def _parse_decimal(value: str, where: str) -> Decimal:
@@ -863,6 +963,8 @@ def _parse_bool(value: str, where: str) -> bool:
 def _csv_rows(contents: dict[str, bytes], name: str, schema: int) -> list[list[str]]:
     if name == "movimenti.csv" and schema < 3:
         header = TRANSACTION_HEADER
+    elif schema >= 6:
+        header = SCHEMA6_CSV_HEADERS[name]
     elif schema >= 5:
         header = SCHEMA5_CSV_HEADERS[name]
     elif schema >= 4:
@@ -949,7 +1051,12 @@ def _check_checksums(
     files = manifest.get("file")
     if not isinstance(files, dict):
         _fail("Il manifest non contiene l'elenco dei file.")
-    for name in csv_names:
+    # BUG-073: profilo.json identity data is restored too, so its checksum
+    # (written at export time) must be verified like every CSV.
+    names = list(csv_names)
+    if PROFILE_NAME in contents:
+        names.append(PROFILE_NAME)
+    for name in names:
         entry = files.get(name)
         if not isinstance(entry, dict):
             _fail(f"Il manifest non descrive {name}.")
@@ -959,7 +1066,7 @@ def _check_checksums(
         actual = hashlib.sha256(contents[name]).hexdigest()
         if not hmac.compare_digest(expected, actual):
             _fail(f"Il file {name} non corrisponde al checksum del manifest.")
-        if entry.get("righe") != len(rows[name]):
+        if name in rows and entry.get("righe") != len(rows[name]):
             _fail(f"Il numero di righe di {name} non corrisponde al manifest.")
 
 
@@ -967,7 +1074,10 @@ def _parse_accounts(rows: list[list[str]], schema: int = 3) -> list[dict]:
     result = []
     seen: set[int] = set()
     types = set(Account.Type.values)
-    expected = len(ACCOUNT_HEADER) + (1 if schema >= 4 else 0)
+    colors = set(Account.Color.values) | {""}
+    expected = (
+        len(ACCOUNT_HEADER) + (1 if schema >= 4 else 0) + (1 if schema >= 6 else 0)
+    )
     for number, row in enumerate(rows, start=2):
         where = f"conti.csv, riga {number}"
         if len(row) != expected:
@@ -985,6 +1095,9 @@ def _parse_accounts(rows: list[list[str]], schema: int = 3) -> list[dict]:
         initial = _parse_decimal(row[4], where)
         if initial < ZERO:
             _fail(f"{where}: saldo iniziale negativo.")
+        color = row[-1].strip() if schema >= 6 else ""
+        if color not in colors:
+            _fail(f"{where}: colore del conto non valido.")
         result.append(
             {
                 "id": account_id,
@@ -992,7 +1105,12 @@ def _parse_accounts(rows: list[list[str]], schema: int = 3) -> list[dict]:
                 "type": account_type,
                 "initial_balance": initial,
                 "archived": _parse_bool(row[6], where),
-                "uuid": _parse_uuid(row[-1], where) if schema >= 4 else None,
+                "uuid": (
+                    _parse_uuid(row[-2] if schema >= 6 else row[-1], where)
+                    if schema >= 4
+                    else None
+                ),
+                "color": color,
             }
         )
     return result
@@ -1237,6 +1355,8 @@ def _parse_positions(rows: list[list[str]], schema: int = 3) -> list[dict]:
         price = _parse_optional_quantity(row[5], where)
         if price is not None and price < ZERO:
             _fail(f"{where}: prezzo corrente negativo.")
+        if price is not None and price >= Decimal(10) ** 10:
+            _fail(f"{where}: prezzo corrente troppo grande.")
         price_date = _parse_optional_date(row[6], where)
         result.append(
             {
@@ -1327,6 +1447,17 @@ def _parse_automations(rows: list[list[str]]) -> list[dict]:
         amount = _parse_decimal(row[10], where)
         if amount <= ZERO:
             _fail(f"{where}: importo non valido.")
+        # BUG-073: enforce the model constraints here (400) instead of
+        # failing with IntegrityError (500) during bulk_create.
+        interval_count = _parse_int(row[12], where)
+        if interval_count < 1:
+            _fail(f"{where}: intervallo non valido.")
+        anchor_day = _parse_int(row[15], where)
+        if not 1 <= anchor_day <= 31:
+            _fail(f"{where}: giorno di ancoraggio non valido.")
+        advance_notice_days = _parse_int(row[16], where)
+        if not 0 <= advance_notice_days <= 30:
+            _fail(f"{where}: giorni di preavviso non validi.")
         result.append(
             {
                 "id": automation_id,
@@ -1344,10 +1475,10 @@ def _parse_automations(rows: list[list[str]]) -> list[dict]:
                 ),
                 "amount": amount,
                 "description": restore_csv_text(row[11]),
-                "interval_count": _parse_int(row[12], where),
+                "interval_count": interval_count,
                 "interval_unit": unit,
-                "anchor_day": _parse_int(row[15], where),
-                "advance_notice_days": _parse_int(row[16], where),
+                "anchor_day": anchor_day,
+                "advance_notice_days": advance_notice_days,
                 "next_run_on": _parse_date(row[17], where),
                 "status": status_value,
             }
@@ -1608,6 +1739,25 @@ def _validate(
     account_ids = {entry["id"] for entry in accounts}
     savings_ids = {entry["id"] for entry in savings}
     transaction_ids = {entry["id"] for entry in transactions}
+    # BUG-073: explicit UUIDs must be unique within each collection;
+    # otherwise bulk_create fails with a 500 on the unique constraint.
+    for label, entries in (
+        ("conti.csv", accounts),
+        ("salvadanai.csv", savings),
+        ("movimenti.csv", transactions),
+        ("categorie.csv", categories or []),
+        ("tag.csv", tags or []),
+        ("posizioni.csv", positions),
+        ("operazioni_investimenti.csv", operations),
+    ):
+        seen_uuids: set = set()
+        for entry in entries:
+            entry_uuid = entry.get("uuid")
+            if entry_uuid is None:
+                continue
+            if entry_uuid in seen_uuids:
+                _fail(f"{label}: UUID duplicato ({entry_uuid}).")
+            seen_uuids.add(entry_uuid)
     if schema >= 3:
         category_ids = {entry["id"] for entry in (categories or [])}
         for entry in transactions:
@@ -1644,6 +1794,39 @@ def _validate(
                 "nell'archivio."
             )
         lines_by_transaction[line["transaction_id"]].append(line)
+
+    # BUG-055 (DC-069): the rebuilt chronological balances of accounts and
+    # savings containers must never go negative. Applies to every schema,
+    # legacy included: the user decided on 2026-12-10 that there is no
+    # override for archives that would restore a negative balance.
+    transaction_dates = {entry["id"]: entry["date"] for entry in transactions}
+    account_names = {entry["id"]: entry["name"] for entry in accounts}
+    savings_names = {entry["id"]: entry["name"] for entry in savings}
+    timelines: dict[tuple[str, int], dict] = {}
+    for line in lines:
+        if line["account_id"] is not None:
+            key = ("conto", line["account_id"])
+            label = f"conto «{account_names[line['account_id']]}»"
+        elif line["savings_id"] is not None:
+            key = ("salvadanaio", line["savings_id"])
+            label = f"salvadanaio «{savings_names[line['savings_id']]}»"
+        else:  # pragma: no cover - guarded by the parser
+            continue
+        points = timelines.setdefault(key, {"label": label, "points": defaultdict(lambda: ZERO)})[
+            "points"
+        ]
+        points[transaction_dates[line["transaction_id"]]] += line["amount"]
+    for key in sorted(timelines, key=lambda item: timelines[item]["label"]):
+        entry = timelines[key]
+        running = ZERO
+        for day in sorted(entry["points"]):
+            running += entry["points"][day]
+            if running < ZERO:
+                _fail(
+                    f"righe.csv: l'archivio renderebbe negativo il saldo del "
+                    f"{entry['label']} al {day.isoformat()} "
+                    f"({running:.2f})."
+                )
 
     for operation in transactions:
         related = lines_by_transaction.get(operation["id"], [])
@@ -1715,6 +1898,8 @@ def _validate(
         savings_uuids = {entry["uuid"] for entry in savings}
         transaction_uuids = {entry["uuid"] for entry in transactions}
         automation_uuids = {entry["uuid"] for entry in (automations or [])}
+        savings_uuid_by_id = {entry["id"]: entry["uuid"] for entry in savings}
+        account_uuid_by_id = {entry["id"]: entry["uuid"] for entry in accounts}
         for entry in automations or []:
             if entry["kind"] == Automation.Kind.TRANSFER and entry["savings_id"] is None:
                 _fail(
@@ -1738,6 +1923,45 @@ def _validate(
                 _fail(
                     f"automazioni.csv: la regola {entry['id']} indica un conto "
                     "inesistente."
+                )
+            # BUG-073: restore links automations by UUID, so ID and UUID
+            # must agree; a mismatch would link the wrong container (or a
+            # transfer rule to no savings, violating a DB constraint).
+            if entry["savings_id"] is not None:
+                if entry.get("savings_uuid") is None:
+                    _fail(
+                        f"automazioni.csv: la regola {entry['id']} è senza "
+                        "UUID del salvadanaio."
+                    )
+                if entry["savings_uuid"] != savings_uuid_by_id.get(
+                    entry["savings_id"]
+                ):
+                    _fail(
+                        f"automazioni.csv: la regola {entry['id']} indica "
+                        "un salvadanaio incoerente (ID/UUID)."
+                    )
+            elif entry.get("savings_uuid") is not None:
+                _fail(
+                    f"automazioni.csv: la regola {entry['id']} indica un "
+                    "salvadanaio solo tramite UUID."
+                )
+            if entry["source_account_id"] is not None:
+                if entry.get("source_account_uuid") is None:
+                    _fail(
+                        f"automazioni.csv: la regola {entry['id']} è senza "
+                        "UUID del conto."
+                    )
+                if entry["source_account_uuid"] != account_uuid_by_id.get(
+                    entry["source_account_id"]
+                ):
+                    _fail(
+                        f"automazioni.csv: la regola {entry['id']} indica "
+                        "un conto incoerente (ID/UUID)."
+                    )
+            elif entry.get("source_account_uuid") is not None:
+                _fail(
+                    f"automazioni.csv: la regola {entry['id']} indica un "
+                    "conto solo tramite UUID."
                 )
         for entry in executions or []:
             if entry["automation_uuid"] is not None and entry["automation_uuid"] not in automation_uuids:
@@ -1794,12 +2018,16 @@ def _validate(
 
 
 def _profile_has_data(profile: Profile) -> bool:
+    # BUG-075: trashed rows are still data. Counting only active rows let
+    # a restore run on a profile whose trash referenced about-to-be
+    # deleted categories (PROTECT) or executions.
     return (
-        Account.objects.filter(profile=profile).exists()
-        or SavingsAccount.objects.filter(profile=profile).exists()
-        or Transaction.objects.filter(profile=profile).exists()
-        or InvestmentPosition.objects.filter(profile=profile).exists()
-        or Automation.objects.filter(profile=profile).exists()
+        Account.all_objects.filter(profile=profile).exists()
+        or SavingsAccount.all_objects.filter(profile=profile).exists()
+        or Transaction.all_objects.filter(profile=profile).exists()
+        or InvestmentPosition.all_objects.filter(profile=profile).exists()
+        or Automation.all_objects.filter(profile=profile).exists()
+        or AutomationExecution.objects.filter(profile=profile).exists()
     )
 
 
@@ -1831,6 +2059,7 @@ def _parse_archive(raw: bytes):
         3: SCHEMA3_CSV,
         4: SCHEMA4_CSV,
         5: SCHEMA5_CSV,
+        6: SCHEMA6_CSV,
     }[schema]
     expected_names = ARCHIVE_NAMES_BY_SCHEMA[schema]
     if set(contents) != expected_names:
@@ -2219,6 +2448,7 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
                 uuid=_entity_uuid(profile, "account", entry["id"], entry.get("uuid"), Account),
                 name=entry["name"],
                 type=entry["type"],
+                color=entry.get("color", ""),
                 initial_balance=entry["initial_balance"],
                 archived=entry["archived"],
             )

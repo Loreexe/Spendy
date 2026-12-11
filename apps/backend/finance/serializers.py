@@ -31,7 +31,9 @@ from .models import (
 )
 from .services import (
     assert_accounts_non_negative,
+    assert_savings_non_negative,
     current_local_time,
+    lock_container_rows,
     savings_balance,
 )
 
@@ -580,6 +582,11 @@ class TransactionWriteSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.01")
     )
+    # DC-035: optimistic-concurrency version (the updated_at the client
+    # read). Enforced in the view on PATCH; optional for old clients.
+    expected_updated_at = serializers.DateTimeField(
+        write_only=True, required=False
+    )
 
     account = serializers.PrimaryKeyRelatedField(
         queryset=Account.objects.all(), required=False, allow_null=True
@@ -621,6 +628,50 @@ class TransactionWriteSerializer(serializers.Serializer):
     def _check_active_account(self, account, label: str):
         if account is not None and account.archived:
             raise serializers.ValidationError({label: "Il conto è archiviato."})
+
+    def _check_savings_lines(self, lines, exclude):
+        """Savings balances after applying ``lines`` stay non-negative.
+
+        BUG-053: on update, containers from the old version are checked
+        too, not only those in the new lines.
+        """
+        candidates: dict[int, SavingsAccount] = {}
+        net_new: dict[int, Decimal] = {}
+        if exclude is not None:
+            for line in exclude.lines.select_related("savings").all():
+                if line.savings_id is not None:
+                    candidates[line.savings_id] = line.savings
+        for line in lines:
+            savings_obj = line.get("savings")
+            if savings_obj is not None:
+                candidates[savings_obj.id] = savings_obj
+                net_new[savings_obj.id] = (
+                    net_new.get(savings_obj.id, ZERO) + line["amount"]
+                )
+        for savings_id, savings_obj in candidates.items():
+            assert_savings_non_negative(
+                savings_obj,
+                exclude_transaction=exclude,
+                delta=net_new.get(savings_id, ZERO),
+            )
+
+    def _lock_and_recheck(self, lines, exclude, day):
+        """BUG-074: lock containers, then re-run the balance checks.
+
+        ``validate`` ran outside the write transaction; re-checking under
+        the row locks closes the race between concurrent writers.
+        """
+        lock_container_rows(
+            accounts=[line["account"] for line in lines if line.get("account")],
+            savings=[line["savings"] for line in lines if line.get("savings")],
+        )
+        affected = [
+            (line["account"], line["amount"], day)
+            for line in lines
+            if line.get("account") is not None
+        ]
+        assert_accounts_non_negative(affected, exclude_transaction=exclude)
+        self._check_savings_lines(lines, exclude)
 
     def validate(self, attrs):
         profile = self.context["profile"]
@@ -697,6 +748,17 @@ class TransactionWriteSerializer(serializers.Serializer):
                     }
                 )
             else:
+                # BUG-060: the backing account receives movement lines, so
+                # it must not be archived.
+                if savings.backing_account.archived:
+                    raise serializers.ValidationError(
+                        {
+                            "savings": (
+                                "Il conto di appoggio del salvadanaio è "
+                                "archiviato."
+                            )
+                        }
+                    )
                 available = savings_balance(savings, exclude_transaction=exclude)
                 if available < amount and not attrs.get("confirm_coverage"):
                     raise serializers.ValidationError(
@@ -834,33 +896,13 @@ class TransactionWriteSerializer(serializers.Serializer):
             affected, exclude_transaction=self.context.get("exclude_transaction")
         )
 
-        if exclude is not None:
-            affected: dict[int, Decimal] = {}
-            for line in lines:
-                savings_obj = line.get("savings")
-                if savings_obj is not None:
-                    affected[savings_obj.id] = (
-                        affected.get(savings_obj.id, ZERO) + line["amount"]
-                    )
-            for savings_id, net in affected.items():
-                savings_obj = SavingsAccount.objects.get(pk=savings_id)
-                available = savings_balance(
-                    savings_obj, exclude_transaction=exclude
-                )
-                if available + net < ZERO:
-                    raise serializers.ValidationError(
-                        {
-                            "savings": (
-                                "L'operazione renderebbe negativo il saldo del "
-                                "salvadanaio."
-                            )
-                        }
-                    )
+        self._check_savings_lines(lines, exclude)
 
         return attrs
 
     @transaction.atomic
     def create(self, validated_data):
+        self._lock_and_recheck(self._lines, None, validated_data["date"])
         profile = self.context["profile"]
         category = validated_data.get("category_id") or match_category(
             profile, ""
@@ -889,12 +931,18 @@ class TransactionWriteSerializer(serializers.Serializer):
 
     @transaction.atomic
     def update(self, instance, validated_data):
+        self._lock_and_recheck(
+            self._lines, instance, validated_data["date"]
+        )
         instance.kind = validated_data["kind"]
         instance.date = validated_data["date"]
         # PATCH senza ``time``: l'ora esistente resta invariata (DC-116).
         if "time" in validated_data:
             instance.time = validated_data["time"]
-        instance.description = validated_data.get("description", "")
+        # BUG-062: PATCH without description keeps the existing one.
+        instance.description = validated_data.get(
+            "description", instance.description
+        )
         instance.amount = validated_data["amount"]
         if "category_id" in validated_data:
             instance.category = validated_data[

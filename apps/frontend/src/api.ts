@@ -815,6 +815,8 @@ export interface TransactionPayload {
   confirm_coverage?: boolean;
   category_id?: number | null;
   tags?: string[];
+  /** DC-035: versione letta (updated_at) per il controllo ottimistico. */
+  expected_updated_at?: string;
 }
 
 export interface ImportIssue {
@@ -1339,6 +1341,7 @@ export const api = {
       type: AccountType;
       color: AccountColor;
       archived: boolean;
+      expected_updated_at: string;
     }>,
   ) =>
     request<Account>(`/api/finance/accounts/${id}/`, {

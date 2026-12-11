@@ -690,6 +690,12 @@ class GroupNotificationListView(GroupAPIView):
             user=request.user
         ).select_related("group")
         if group_id:
+            try:
+                group_id = int(group_id)
+            except (TypeError, ValueError):
+                raise ValidationError(
+                    {"group": "Il parametro group deve essere un numero."}
+                )
             queryset = queryset.filter(group_id=group_id)
         return Response(
             {"notifications": GroupNotificationSerializer(queryset, many=True).data}

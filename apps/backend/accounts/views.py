@@ -70,9 +70,29 @@ def _login_lockout_key(request, identifier: str) -> str:
 
 
 def _record_login_failure(key: str, attempts: int) -> int:
-    attempts += 1
-    cache.set(key, attempts, timeout=settings.LOGIN_LOCKOUT_SECONDS)
-    return attempts
+    # BUG-064: atomic increment (no read-modify-write race between
+    # concurrent requests); the fixed window starts at the first failure.
+    try:
+        return cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, timeout=settings.LOGIN_LOCKOUT_SECONDS)
+        return 1
+
+
+def _cross_site_origin(request) -> bool:
+    """True when an Origin header names a different host (BUG-065).
+
+    Browsers always send Origin on POST; native clients usually send none
+    and are unaffected. A cross-site form POST carries the attacker's
+    origin and is rejected, closing the login/setup CSRF hole on these
+    csrf-exempt views.
+    """
+    origin = (request.headers.get("Origin") or "").strip()
+    if not origin:
+        return False
+    from urllib.parse import urlparse
+
+    return urlparse(origin).netloc != request.get_host()
 
 
 def _too_many_attempts_response() -> Response:
@@ -101,6 +121,9 @@ def _issue_2fa_challenge(
     device_name: str = "",
     platform: str = "android",
 ) -> str:
+    # BUG-068: single-use challenge via a server-side jti marker.
+    jti = secrets.token_hex(16)
+    cache.set(f"2fa-challenge:{jti}", 1, timeout=TWO_FACTOR_CHALLENGE_MAX_AGE)
     return signing.dumps(
         {
             "uid": user.pk,
@@ -108,6 +131,7 @@ def _issue_2fa_challenge(
             "identifier": identifier,
             "dn": device_name[:100],
             "pf": platform[:32],
+            "jti": jti,
         },
         salt=TWO_FACTOR_CHALLENGE_SALT,
         compress=True,
@@ -127,6 +151,14 @@ def _load_2fa_challenge(raw: str) -> dict | None:
         return None
     if payload.get("mode") not in {"session", "token"}:
         return None
+    # BUG-068: the jti marker must exist; it is consumed only on a
+    # successful verification (see TwoFactorVerifyView), so a typo does
+    # not burn the challenge while a replay after success is rejected.
+    # Legacy challenges without jti (issued before this change, max 5
+    # minutes old) are still accepted.
+    jti = payload.get("jti")
+    if jti and not cache.get(f"2fa-challenge:{jti}"):
+        return None
     return payload
 
 
@@ -136,13 +168,26 @@ def _consume_second_factor(user: User, code: str) -> str | None:
     if user.totp_secret:
         counter = totp.verify_code(user.totp_secret, candidate)
         if counter is not None:
-            if (
-                user.totp_last_counter is not None
-                and counter <= user.totp_last_counter
-            ):
+            # BUG-068: conditional update makes the anti-replay check
+            # atomic; two concurrent uses of the same code cannot both win.
+            from django.db.models import Q
+
+            previous = user.totp_last_counter
+            if previous is not None and counter <= previous:
+                return None
+            condition = (
+                Q(totp_last_counter=previous)
+                if previous is not None
+                else Q(totp_last_counter__isnull=True)
+            )
+            updated = (
+                User.objects.filter(pk=user.pk)
+                .filter(condition)
+                .update(totp_last_counter=counter)
+            )
+            if not updated:
                 return None
             user.totp_last_counter = counter
-            user.save(update_fields=["totp_last_counter"])
             return "totp"
 
     with transaction.atomic():
@@ -227,7 +272,10 @@ def _token_payload(user: User, token: DeviceToken, raw_key: str) -> dict:
         "user": UserSerializer(user).data,
         "token": raw_key,
         "token_type": "Bearer",
-        "device": DeviceTokenSerializer(token).data,
+        # BUG-072: the just-issued device is the current one.
+        "device": DeviceTokenSerializer(
+            token, context={"current_token_id": token.pk}
+        ).data,
     }
 
 
@@ -282,6 +330,11 @@ class SetupView(APIView):
     authentication_classes: list = []
 
     def post(self, request):
+        if _cross_site_origin(request):
+            return Response(
+                {"detail": "Origine non consentita.", "code": "cross_site_origin"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         settings = GlobalSettings.load()
         if settings.setup_completed:
             return Response(
@@ -338,6 +391,11 @@ class LoginView(APIView):
     issue_token = False
 
     def post(self, request):
+        if _cross_site_origin(request):
+            return Response(
+                {"detail": "Origine non consentita.", "code": "cross_site_origin"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         identifier = serializer.validated_data["identifier"].strip()
@@ -458,6 +516,12 @@ class TokenLogoutView(APIView):
         token = request.auth
         if isinstance(token, DeviceToken):
             token.revoke()
+            record_audit(
+                request,
+                AuditEvent.Action.DEVICE_REVOKED,
+                actor=request.user,
+                target=token.name or token.platform,
+            )
         if getattr(request, "session", None) and request.session.session_key:
             logout(request)
         return Response({"detail": "Dispositivo disconnesso."})
@@ -488,6 +552,12 @@ class TwoFactorVerifyView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # BUG-068: wrong TOTP codes feed the same per-account lockout as
+        # wrong passwords, instead of being unlimited beyond IP throttle.
+        lockout_key = _login_lockout_key(request, payload.get("identifier", ""))
+        attempts = cache.get(lockout_key, 0)
+        if attempts >= settings.LOGIN_MAX_ATTEMPTS:
+            return _too_many_attempts_response()
         user = User.objects.filter(pk=payload["uid"]).first()
         if user is None or not user.is_active or not user.has_2fa:
             return Response(
@@ -498,6 +568,7 @@ class TwoFactorVerifyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if _consume_second_factor(user, serializer.validated_data["code"]) is None:
+            _record_login_failure(lockout_key, attempts)
             record_audit(
                 request,
                 AuditEvent.Action.TWO_FACTOR_FAILED,
@@ -509,6 +580,8 @@ class TwoFactorVerifyView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if payload.get("jti"):
+            cache.delete(f"2fa-challenge:{payload['jti']}")
         record_audit(
             request,
             AuditEvent.Action.TWO_FACTOR_VERIFIED,
@@ -662,6 +735,8 @@ class TwoFactorConfirmView(APIView):
 
 class TwoFactorDisableView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def post(self, request):
         user = request.user
@@ -709,6 +784,8 @@ class TwoFactorDisableView(APIView):
 
 class TwoFactorRecoveryCodesView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def post(self, request):
         user = request.user
@@ -834,6 +911,8 @@ class McpCatalogView(APIView):
 
 class McpTokenListCreateView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def get(self, request):
         tokens = request.user.mcp_tokens.all()
@@ -877,6 +956,8 @@ class McpTokenListCreateView(APIView):
 
 class McpTokenDetailView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def _get(self, request, token_id: int) -> McpToken:
         return get_object_or_404(request.user.mcp_tokens, pk=token_id)
@@ -912,6 +993,8 @@ class McpTokenDetailView(APIView):
 
 class McpTokenRevokeView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def post(self, request, token_id: int):
         token = get_object_or_404(
@@ -992,6 +1075,9 @@ class MeView(APIView):
             data=request.data, context={"request": request}
         )
         serializer.is_valid(raise_exception=True)
+        # BUG-071: collect changes and save once, atomically, so a racing
+        # duplicate email/username cannot leave a partial update behind.
+        update_fields: list[str] = []
         if "email" in serializer.validated_data:
             email = serializer.validated_data["email"]
             if not email and not user.is_global_admin:
@@ -1000,7 +1086,7 @@ class MeView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             user.email = email or None
-            user.save(update_fields=["email", "updated_at"])
+            update_fields.append("email")
         if "username" in serializer.validated_data:
             if user.is_global_admin:
                 return Response(
@@ -1012,7 +1098,7 @@ class MeView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             user.username = serializer.validated_data["username"] or None
-            user.save(update_fields=["username", "updated_at"])
+            update_fields.append("username")
         name_fields = [
             field
             for field in ("first_name", "last_name")
@@ -1023,7 +1109,19 @@ class MeView(APIView):
                 setattr(
                     user, field, serializer.validated_data[field].strip()
                 )
-            user.save(update_fields=[*name_fields, "updated_at"])
+            update_fields.extend(name_fields)
+        if update_fields:
+            try:
+                with transaction.atomic():
+                    user.save(update_fields=[*update_fields, "updated_at"])
+            except IntegrityError:
+                return Response(
+                    {
+                        "detail": "Email o username già in uso.",
+                        "code": "duplicate_identity",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
         return Response({"user": UserSerializer(user).data})
 
 
@@ -1097,6 +1195,8 @@ class AvatarView(APIView):
 
 class PasswordChangeView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ClientIpScopedRateThrottle]
+    throttle_scope = "password"
 
     def post(self, request):
         serializer = PasswordChangeSerializer(
@@ -1239,7 +1339,19 @@ class AdminUserDecisionView(APIView):
             return Response(
                 {"detail": "Decisione non valida."}, status=status.HTTP_400_BAD_REQUEST
             )
-        user.save(update_fields=["status", "updated_at"])
+        with transaction.atomic():
+            user.save(update_fields=["status", "updated_at"])
+            if decision == "reject":
+                # BUG-071: rejection must not leave live credentials that
+                # a later approval would silently reactivate.
+                now = timezone.now()
+                user.device_tokens.filter(revoked_at__isnull=True).update(
+                    revoked_at=now
+                )
+                user.mcp_tokens.filter(revoked_at__isnull=True).update(
+                    revoked_at=now
+                )
+                _invalidate_other_sessions(user, None)
         record_audit(
             request,
             AuditEvent.Action.ADMIN_APPROVE
@@ -1434,9 +1546,18 @@ class PairingApproveView(APIView):
                 {"detail": "Il pairing non è in attesa di approvazione."},
                 status=status.HTTP_409_CONFLICT,
             )
+        # BUG-071: conditional update makes the transition atomic.
+        approved_at = timezone.now()
+        updated = DevicePairing.objects.filter(
+            pk=pairing.pk, status=DevicePairing.Status.CLAIMED
+        ).update(status=DevicePairing.Status.APPROVED, approved_at=approved_at)
+        if not updated:
+            return Response(
+                {"detail": "Il pairing non è in attesa di approvazione."},
+                status=status.HTTP_409_CONFLICT,
+            )
         pairing.status = DevicePairing.Status.APPROVED
-        pairing.approved_at = timezone.now()
-        pairing.save(update_fields=["status", "approved_at"])
+        pairing.approved_at = approved_at
         record_audit(
             request,
             AuditEvent.Action.PAIRING_APPROVED,
@@ -1459,8 +1580,21 @@ class PairingRejectView(APIView):
                 {"detail": "Solo il dispositivo che ha generato il QR può rifiutare."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # BUG-071: only a pending/claimed pairing can be rejected; final
+        # states (approved/consumed) are never overwritten.
+        updated = DevicePairing.objects.filter(
+            pk=pairing.pk,
+            status__in=[
+                DevicePairing.Status.PENDING,
+                DevicePairing.Status.CLAIMED,
+            ],
+        ).update(status=DevicePairing.Status.REJECTED)
+        if not updated:
+            return Response(
+                {"detail": "Il pairing non è più rifiutabile.", "code": "pairing_final"},
+                status=status.HTTP_409_CONFLICT,
+            )
         pairing.status = DevicePairing.Status.REJECTED
-        pairing.save(update_fields=["status"])
         record_audit(
             request,
             AuditEvent.Action.PAIRING_REJECTED,
@@ -1510,15 +1644,22 @@ class PairingClaimView(APIView):
             or "android"
         )
         pairing.claimed_at = timezone.now()
-        pairing.save(
-            update_fields=[
-                "claim_hash",
-                "status",
-                "new_device_name",
-                "new_device_platform",
-                "claimed_at",
-            ]
+        # BUG-071: only one concurrent claim can win the PENDING -> CLAIMED
+        # transition.
+        updated = DevicePairing.objects.filter(
+            pk=pairing.pk, status=DevicePairing.Status.PENDING
+        ).update(
+            claim_hash=pairing.claim_hash,
+            status=DevicePairing.Status.CLAIMED,
+            new_device_name=pairing.new_device_name,
+            new_device_platform=pairing.new_device_platform,
+            claimed_at=pairing.claimed_at,
         )
+        if not updated:
+            return Response(
+                {"detail": "Codice di pairing già utilizzato.", "code": "pairing_used"},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(
             {
                 "pairing": DevicePairingSerializer(pairing).data,
@@ -1570,14 +1711,41 @@ class PairingCompleteView(APIView):
                 {"detail": "Pairing non ancora approvato.", "code": "pairing_not_approved"},
                 status=status.HTTP_409_CONFLICT,
             )
+        # BUG-067: the global admin uses the web panel only; pairing must
+        # not mint a bearer device token for it (mirrors TokenLoginView).
+        if pairing.user.is_global_admin:
+            return Response(
+                {
+                    "detail": "L'amministratore globale usa il pannello web.",
+                    "code": "admin_uses_web",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        # BUG-071: claim the APPROVED -> CONSUMED transition atomically
+        # before issuing the token, so concurrent completions cannot
+        # mint two tokens from one pairing.
+        claimed = DevicePairing.objects.filter(
+            pk=pairing.pk, status=DevicePairing.Status.APPROVED
+        ).update(
+            status=DevicePairing.Status.CONSUMED, consumed_at=timezone.now()
+        )
+        if not claimed:
+            return Response(
+                {"detail": "Pairing già completato.", "code": "pairing_used"},
+                status=status.HTTP_409_CONFLICT,
+            )
         token, raw_key = DeviceToken.issue(
             pairing.user,
             name=pairing.new_device_name,
             platform=pairing.new_device_platform or "android",
         )
-        pairing.status = DevicePairing.Status.CONSUMED
-        pairing.consumed_at = timezone.now()
-        pairing.save(update_fields=["status", "consumed_at"])
+        record_audit(
+            request,
+            AuditEvent.Action.TOKEN_LOGIN,
+            actor=pairing.user,
+            target=token.name,
+            metadata={"platform": token.platform, "pairing": str(pairing.pk)},
+        )
         return Response(
             _token_payload(pairing.user, token, raw_key),
             status=status.HTTP_201_CREATED,

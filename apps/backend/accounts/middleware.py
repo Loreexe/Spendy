@@ -12,16 +12,20 @@ from .mcp_context import reset_current_mcp_token
 from .models import AuditEvent
 
 ACTIVITY_KEY = "last_activity"
+ABSOLUTE_KEY = "abs_created"
 UPDATE_INTERVAL_SECONDS = 60
 
 
 class SessionIdleTimeoutMiddleware:
     """Chiude la sessione dopo ``SESSION_IDLE_TIMEOUT_SECONDS`` di inattività.
 
-    La durata assoluta resta gestita da ``SESSION_COOKIE_AGE``. Per le API la
-    scadenza risponde ``401`` con codice ``session_expired``; il frontend
-    reindirizza al login. L'attività viene aggiornata al massimo una volta al
-    minuto per non scrivere la sessione a ogni richiesta.
+    BUG-069: la durata assoluta (``SESSION_COOKIE_AGE``) è applicata qui
+    tramite il marcatore ``abs_created``, perché da sola sarebbe sliding.
+    Le richieste con header Authorization Bearer sono esonerate: l'utente
+    della sessione non deve bloccare l'autenticazione a token. Per le API
+    la scadenza risponde ``401`` con codice ``session_expired``; il
+    frontend reindirizza al login. L'attività viene aggiornata al massimo
+    una volta al minuto per non scrivere la sessione a ogni richiesta.
     """
 
     def __init__(self, get_response):
@@ -29,18 +33,37 @@ class SessionIdleTimeoutMiddleware:
 
     def __call__(self, request):
         user = getattr(request, "user", None)
-        if user is not None and user.is_authenticated:
+        if (
+            user is not None
+            and user.is_authenticated
+            and not request.headers.get("Authorization")
+        ):
             now = time.time()
             last = request.session.get(ACTIVITY_KEY)
             try:
                 last_value = float(last) if last is not None else None
             except (TypeError, ValueError):
                 last_value = None
+            absolute = request.session.get(ABSOLUTE_KEY)
+            try:
+                absolute_value = float(absolute) if absolute is not None else None
+            except (TypeError, ValueError):
+                absolute_value = None
+            if absolute_value is None:
+                request.session[ABSOLUTE_KEY] = now
+                absolute_value = now
 
             timeout = int(
                 getattr(settings, "SESSION_IDLE_TIMEOUT_SECONDS", 7200)
             )
-            if last_value is not None and now - last_value > timeout:
+            absolute_timeout = int(
+                getattr(settings, "SESSION_COOKIE_AGE", 43200)
+            )
+            expired_idle = (
+                last_value is not None and now - last_value > timeout
+            )
+            expired_absolute = now - absolute_value > absolute_timeout
+            if expired_idle or expired_absolute:
                 record_audit(
                     request,
                     AuditEvent.Action.SESSION_EXPIRED,

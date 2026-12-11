@@ -3,6 +3,7 @@
 Configuration comes from environment variables so the same image runs in
 development, CI and the Docker Compose deployment.
 """
+import importlib.util
 import os
 from pathlib import Path
 
@@ -163,7 +164,9 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
-# Durata assoluta della sessione web e timeout di inattività (Fase S).
+# BUG-069: SESSION_COOKIE_AGE alone is sliding (Django refreshes the expiry
+# on every session save); the absolute cap is enforced by
+# SessionIdleTimeoutMiddleware via the abs_created marker (Fase S).
 SESSION_COOKIE_AGE = int(os.environ.get("SESSION_COOKIE_AGE", "43200"))
 SESSION_EXPIRE_AT_BROWSER_CLOSE = env_bool(
     "SESSION_EXPIRE_AT_BROWSER_CLOSE", False
@@ -207,8 +210,29 @@ REST_FRAMEWORK = {
         "register": "5/hour",
         "pairing": "20/min",
         "two_factor": "10/min",
+        # BUG-068: endpoints that verify the current password.
+        "password": "15/hour",
     },
 }
+
+# BUG-064: login lockout and throttles must be shared across the gunicorn
+# workers. With REDIS_URL (set in Compose) the cache lives in Redis;
+# otherwise a larger per-process LocMemCache is used (local dev/tests).
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+if REDIS_URL and importlib.util.find_spec("redis") is not None:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "OPTIONS": {"MAX_ENTRIES": 10000},
+        }
+    }
 
 # Per-IP and per-identifier failed-login lockout. This complements DRF's
 # request throttling and is kept in the cache.
@@ -242,9 +266,13 @@ AUTOMATION_RETRY_DELAYS = [
 ]
 
 # Proxies whose X-Forwarded-For header is trusted (frontend container / NPM).
+# BUG-063: only localhost and the Docker network are trusted by default.
+# Trusting the whole LAN lets a LAN client spoof X-Forwarded-For (and thus
+# look like 127.0.0.1 to the setup gate). Add the exact NPM address here
+# if NPM sits on the LAN.
 TRUSTED_PROXY_CIDRS = env_list(
     "TRUSTED_PROXY_CIDRS",
-    "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+    "127.0.0.0/8,172.16.0.0/12",
 )
 
 # Networks allowed to complete the first-run admin setup (DC-052):

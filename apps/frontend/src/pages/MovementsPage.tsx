@@ -617,6 +617,8 @@ export function MovementsPage() {
     setBusy(true);
     try {
       if (editingId) {
+        const original = transactions.find((item) => item.id === editingId);
+        if (original) payload.expected_updated_at = original.updated_at;
         await api.updateTransaction(editingId, payload);
         setMessage("Movimento aggiornato.");
       } else {

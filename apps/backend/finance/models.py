@@ -5,6 +5,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, Sum
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 ZERO = Decimal("0.00")
@@ -334,7 +335,13 @@ def purge_trash() -> int:
                 entry
             ):
                 continue
-            entry.delete()
+            try:
+                entry.delete()
+            except ProtectedError:
+                # BUG-057: a row still referenced by PROTECT relations (e.g.
+                # a category used by a trashed movement) stays in the trash
+                # instead of aborting the whole purge run with a 500.
+                continue
             removed += 1
     return removed
 
@@ -607,7 +614,8 @@ def account_can_be_purged(account: Account) -> bool:
     """
     if Transaction.all_objects.filter(lines__account=account).exists():
         return False
-    if account.savings_accounts.exists():
+    # BUG-057: a trashed savings still PROTECTs its backing account.
+    if SavingsAccount.all_objects.filter(backing_account=account).exists():
         return False
     return not Automation.all_objects.filter(source_account=account).exists()
 

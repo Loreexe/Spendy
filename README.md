@@ -8,7 +8,7 @@ senza integrazioni bancarie.
 
 ![CI](https://github.com/Loreexe/Spendy/actions/workflows/ci.yml/badge.svg)![Release](https://img.shields.io/github/v/release/Loreexe/Spendy?label=release)![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)
 
-> **Stato:** release `v0.12.0`. Livello
+> **Stato:** release `v0.12.1`. Livello
 > operativo del **design system** in `design/` (catalogo componenti, token, layout,
 > matrice piattaforme, verifiche) e controlli automatici in CI. La **Dashboard**
 > diventa **Home**: portafoglio nella card saldo, grafici, elenchi di conti e salvadanai
@@ -17,6 +17,7 @@ senza integrazioni bancarie.
 > un catalogo Lucide. Su Android la barra ha **Home, Movimenti, Salvadanai,
 > Investimenti, Automazioni**, l'avatar è in alto a destra e i Conti si aprono dal
 > portafoglio; l'archivio personale passa allo **schema 5** con ora e icone.
+> La **0.12.1** corregge saldi, backup personale e sicurezza dopo una scansione approfondita del backend: eliminare o modificare un movimento non può più rendere negativo un salvadanaio; il backup personale esportato resta ripristinabile dopo le normali operazioni (salvadanai, tag, automazioni eliminate) e il ripristino rifiuta archivi con saldi negativi, con archivio allo **schema 6** (colore dei conti incluso); reimportare un CSV non duplica più il saldo di apertura; cestino, parametri non validi e protezioni dal login non producono più errori 500; login/setup protetti da CSRF, throttle sulle verifiche della password, pairing non più utilizzabile dall'amministratore globale, rate limit MCP effettivo e cache condivisa tra i worker. Le modifiche a conti e movimenti sono inoltre serializzate con lock e controllo di versione ottimistico (conflitti segnalati invece di sovrascritture silenziose) su web e Android. APK `versionCode 22`, aggiornabile in place dalla `0.12.0`.
 > La **0.12.0** introduce i **Gruppi in beta** su web e Android: gruppi con ruoli e inviti, conti e cassa comune, spese condivise con quote, pareggiamenti, richieste di cassa e notifiche in-app. Su Android la sezione è raggiungibile dal menu dell'avatar, funziona solo in modalità server ed è etichettata **beta**. Restano fuori, in questa fase, notifiche push/email e alcune rifiniture dei flussi gruppo.
 > La **0.11.2** corregge investimenti, cestino e archivio: acquisti, vendite e dividendi compaiono nel **registro Movimenti in sola lettura** con il nome della posizione e un collegamento alla pagina Investimenti, e le operazioni si possono modificare anche dall'app Android; il **ripristino di un salvadanaio** non duplica più il saldo residuo, i ripristini non possono portare i conti sotto zero, «Svuota cestino» e la pulizia a 30 giorni non si bloccano più, e gli **archivi con investimenti pagati da salvadanaio** si ripristinano correttamente. Migrazione `finance.0016`; APK aggiornabile in place dalla `0.11.1`.
 > La **0.11.1** è una release dell'app Android: il mazzo dei **Conti** diventa **circolare** (dopo l'ultima carta si riparte dalla prima e viceversa) e il pulsante **+** delle tab resta sopra la barra inferiore anche sui dispositivi con navigazione di sistema. Nessuna modifica al server: l'APK si aggiorna in place dalla `0.11.0`.
