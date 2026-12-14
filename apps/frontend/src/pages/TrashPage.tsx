@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type TrashItem, type TrashType } from "../api";
 import { ConfirmModal } from "../components/ConfirmModal";
@@ -29,6 +29,7 @@ function formatDate(iso: string | null): string {
 export function TrashPage() {
   const { notify } = useToast();
   const [items, setItems] = useState<TrashItem[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [filterType, setFilterType] = useState<"" | TrashType>("");
   const [filterFrom, setFilterFrom] = useState("");
   const [filterTo, setFilterTo] = useState("");
@@ -37,17 +38,25 @@ export function TrashPage() {
   const [error, setError] = useState<string | null>(null);
   const [confirmPurge, setConfirmPurge] = useState<TrashItem | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await api.trash(filterType || undefined);
+      const [data, allData] = await Promise.all([
+        api.trash(filterType || undefined),
+        filterType ? api.trash() : Promise.resolve(null),
+      ]);
+      if (seq !== loadSeq.current) return;
       setItems(data.items);
+      setTotalCount(allData ? allData.count : data.count);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err instanceof Error ? err.message : "Caricamento non riuscito.");
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [filterType]);
 
@@ -86,7 +95,8 @@ export function TrashPage() {
     }
   }
 
-  async function handleEmpty() {    setError(null);
+  async function handleEmpty() {
+    setError(null);
     setBusy(true);
     try {
       const result = await api.emptyTrash();
@@ -117,14 +127,14 @@ export function TrashPage() {
           <p className="eyebrow">Cestino</p>
           <h1>Elementi eliminati</h1>
         </div>
-        {items.length > 0 && (
+        {totalCount > 0 && (
           <button
             type="button"
             className="danger"
-            disabled={busy}
+            disabled={busy || loading}
             onClick={() => setConfirmEmpty(true)}
           >
-            Svuota cestino
+            Svuota tutto il cestino
           </button>
         )}
       </section>
@@ -181,25 +191,37 @@ export function TrashPage() {
             </div>
           )}
         </div>
+        {hasFilters && totalCount > 0 && (
+          <p className="muted small">
+            I filtri non limitano «Svuota tutto il cestino»: verranno eliminati
+            tutti i {totalCount} elementi presenti nel cestino.
+          </p>
+        )}
         {loading ? (
           <SkeletonLines rows={4} label="Caricamento cestino" />
-        ) : items.length === 0 ? (
-          <EmptyState
-            illustration="trash"
-            title="Il cestino è vuoto"
-            description="Gli elementi eliminati restano qui per 30 giorni prima della rimozione definitiva."
-          />
         ) : visibleItems.length === 0 ? (
           <EmptyState
             illustration="trash"
-            title="Nessun elemento per questo filtro"
-            description="Prova a cambiare tipo o intervallo di date per trovare gli elementi eliminati."
-            actionLabel="Mostra tutto"
-            onAction={() => {
-              setFilterType("");
-              setFilterFrom("");
-              setFilterTo("");
-            }}
+            title={
+              totalCount === 0
+                ? "Il cestino è vuoto"
+                : "Nessun elemento per questo filtro"
+            }
+            description={
+              totalCount === 0
+                ? "Gli elementi eliminati restano qui per 30 giorni prima della rimozione definitiva."
+                : "Prova a cambiare tipo o intervallo di date per trovare gli elementi eliminati."
+            }
+            actionLabel={totalCount === 0 ? undefined : "Mostra tutto"}
+            onAction={
+              totalCount === 0
+                ? undefined
+                : () => {
+                    setFilterType("");
+                    setFilterFrom("");
+                    setFilterTo("");
+                  }
+            }
           />
         ) : (
           <ul className="entity-list">
@@ -256,11 +278,20 @@ export function TrashPage() {
       )}
       {confirmEmpty && (
         <ConfirmModal
-          title="Svuotare il cestino?"
+          title="Svuotare tutto il cestino?"
           summary={[
-            `Tutti gli ${items.length} elementi saranno eliminati definitivamente.`,
+            totalCount === 1
+              ? "L'unico elemento presente nel cestino sarà eliminato definitivamente."
+              : `Tutti i ${totalCount} elementi presenti nel cestino saranno eliminati definitivamente.`,
+            ...(hasFilters
+              ? [
+                  "I filtri attivi non limitano l'operazione: viene svuotato l'intero cestino.",
+                ]
+              : []),
             "L'operazione non si può annullare.",
           ]}
+          confirmLabel="Svuota tutto"
+          busyLabel="Svuotamento…"
           busy={busy}
           onConfirm={() => void handleEmpty()}
           onCancel={() => setConfirmEmpty(false)}

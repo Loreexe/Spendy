@@ -8,6 +8,90 @@ const MONTHS = [
 ];
 const WEEKDAYS = ["L", "M", "M", "G", "V", "S", "D"];
 
+const VIEWPORT_MARGIN = 8;
+const POPOVER_GAP = 8;
+const POPOVER_WIDTH = 320;
+const FOCUSABLE =
+  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+type PopoverCoords = {
+  left: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+};
+
+function getPopoverCoords(
+  trigger: HTMLElement,
+  options: { naturalHeight: number; align: "left" | "right" },
+): PopoverCoords {
+  const rect = trigger.getBoundingClientRect();
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const width = Math.min(
+    POPOVER_WIDTH,
+    Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2),
+  );
+  const preferredLeft =
+    options.align === "left" ? rect.left : rect.right - width;
+  const left = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(preferredLeft, viewportWidth - width - VIEWPORT_MARGIN),
+  );
+  const spaceBelow = Math.max(
+    0,
+    viewportHeight - rect.bottom - POPOVER_GAP - VIEWPORT_MARGIN,
+  );
+  const spaceAbove = Math.max(
+    0,
+    rect.top - POPOVER_GAP - VIEWPORT_MARGIN,
+  );
+  const placeAbove =
+    spaceBelow < options.naturalHeight && spaceAbove > spaceBelow;
+  if (placeAbove) {
+    return {
+      left,
+      bottom: viewportHeight - rect.top + POPOVER_GAP,
+      maxHeight: spaceAbove,
+    };
+  }
+  return {
+    left,
+    top: rect.bottom + POPOVER_GAP,
+    maxHeight: spaceBelow,
+  };
+}
+
+function trapPopoverTab(event: KeyboardEvent, popover: HTMLElement) {
+  if (event.key !== "Tab") return;
+  const focusables = Array.from(
+    popover.querySelectorAll<HTMLElement>(FOCUSABLE),
+  ).filter((element) => element.getClientRects().length > 0);
+  if (focusables.length === 0) {
+    event.preventDefault();
+    popover.focus();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  const inside = active !== popover && popover.contains(active);
+  if (!inside) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
+  if (event.shiftKey) {
+    if (active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function parseISO(value: string): { y: number; m: number; d: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
@@ -33,18 +117,19 @@ export function DateField({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCoords(null);
+      return;
+    }
     const update = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = 320;
-      setCoords({
-        top: rect.bottom + 8,
-        left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      });
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      setCoords(
+        getPopoverCoords(trigger, { naturalHeight: 360, align: "left" }),
+      );
     };
     update();
     window.addEventListener("resize", update);
@@ -57,14 +142,20 @@ export function DateField({
 
   useEffect(() => {
     if (!open) return;
-    const parsed = parseISO(value);
-    if (parsed) setView({ y: parsed.y, m: parsed.m });
     const onOutside = (event: MouseEvent) => {
       const target = event.target as Node;
       if (!wrapperRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      const popover = popoverRef.current;
+      if (!popover) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      trapPopoverTab(event, popover);
     };
     document.addEventListener("mousedown", onOutside);
     document.addEventListener("keydown", onKey);
@@ -72,12 +163,34 @@ export function DateField({
       document.removeEventListener("mousedown", onOutside);
       document.removeEventListener("keydown", onKey);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // A popover montato, il focus entra nel calendario (giorno selezionato o contenitore).
+  useEffect(() => {
+    if (!open || !coords) return;
+    const popover = popoverRef.current;
+    if (!popover || popover.contains(document.activeElement)) return;
+    const target =
+      popover.querySelector<HTMLElement>(".dt-day.selected") ?? popover;
+    target.focus({ preventScroll: true });
+  }, [open, coords]);
 
   const selected = parseISO(value);
   const daysInMonth = new Date(view.y, view.m + 1, 0).getDate();
   const start = (new Date(view.y, view.m, 1).getDay() + 6) % 7;
+
+  function toggleOpen() {
+    if (!open) {
+      const parsed = parseISO(value);
+      if (parsed) setView({ y: parsed.y, m: parsed.m });
+    }
+    setOpen((current) => !current);
+  }
+
+  function closeAndRestoreFocus() {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }
 
   function move(delta: number) {
     const next = new Date(view.y, view.m + delta, 1);
@@ -86,7 +199,7 @@ export function DateField({
 
   function choose(day: number) {
     onChange(isoDate(view.y, view.m, day));
-    setOpen(false);
+    closeAndRestoreFocus();
   }
 
   return (
@@ -99,7 +212,7 @@ export function DateField({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={ariaLabel}
-        onClick={() => setOpen((current) => !current)}
+        onClick={toggleOpen}
       >
         <Calendar size={17} aria-hidden="true" />
         <span>{value ? value.split("-").reverse().join("/") : "Scegli data"}</span>
@@ -110,7 +223,13 @@ export function DateField({
           className="dt-popover dt-popover-portal"
           role="dialog"
           aria-label="Calendario"
-          style={{ top: coords.top, left: coords.left }}
+          tabIndex={-1}
+          style={{
+            left: coords.left,
+            top: coords.top ?? "auto",
+            bottom: coords.bottom ?? "auto",
+            maxHeight: coords.maxHeight,
+          }}
         >
           <div className="dt-popover-head">
             <div className="dt-nav">
@@ -120,7 +239,7 @@ export function DateField({
               <button type="button" className="dt-nav-btn" aria-label="Mese successivo" onClick={() => move(1)}>›</button>
               <button type="button" className="dt-nav-btn" aria-label="Anno successivo" onClick={() => move(12)}>»</button>
             </div>
-            <button type="button" className="dt-close" aria-label="Chiudi" onClick={() => setOpen(false)}>
+            <button type="button" className="dt-close" aria-label="Chiudi" onClick={closeAndRestoreFocus}>
               <X size={16} aria-hidden="true" />
             </button>
           </div>
@@ -169,20 +288,21 @@ export function TimeField({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const hourRef = useRef<HTMLDivElement | null>(null);
   const minuteRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [coords, setCoords] = useState<PopoverCoords | null>(null);
   const hour = Number(value.slice(0, 2)) || 0;
   const minute = Number(value.slice(3, 5)) || 0;
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCoords(null);
+      return;
+    }
     const update = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = 320;
-      setCoords({
-        top: rect.bottom + 8,
-        left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
-      });
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      setCoords(
+        getPopoverCoords(trigger, { naturalHeight: 360, align: "right" }),
+      );
     };
     update();
     window.addEventListener("resize", update);
@@ -200,7 +320,15 @@ export function TimeField({
       if (!wrapperRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      const popover = popoverRef.current;
+      if (!popover) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      trapPopoverTab(event, popover);
     };
     document.addEventListener("mousedown", onOutside);
     document.addEventListener("keydown", onKey);
@@ -210,8 +338,19 @@ export function TimeField({
     };
   }, [open]);
 
+  // A popover montato, il focus entra nell'orario (ora selezionata o contenitore).
   useEffect(() => {
-    if (!open) return;
+    if (!open || !coords) return;
+    const popover = popoverRef.current;
+    if (!popover || popover.contains(document.activeElement)) return;
+    const target =
+      popover.querySelector<HTMLElement>(".dt-time-scroll button.selected") ??
+      popover;
+    target.focus({ preventScroll: true });
+  }, [open, coords]);
+
+  useEffect(() => {
+    if (!open || !coords) return;
     const scrollToSelected = (container: HTMLDivElement | null, selector: string) => {
       const selected = container?.querySelector<HTMLElement>(selector);
       if (selected && container) {
@@ -220,7 +359,12 @@ export function TimeField({
     };
     scrollToSelected(hourRef.current, "[data-hour].selected");
     scrollToSelected(minuteRef.current, "[data-minute].selected");
-  }, [open, hour, minute]);
+  }, [open, coords, hour, minute]);
+
+  function closeAndRestoreFocus() {
+    setOpen(false);
+    triggerRef.current?.focus();
+  }
 
   function setTime(nextHour: number, nextMinute: number) {
     onChange(`${String(nextHour).padStart(2, "0")}:${String(nextMinute).padStart(2, "0")}`);
@@ -247,11 +391,17 @@ export function TimeField({
           className="dt-popover dt-time-popover dt-popover-portal"
           role="dialog"
           aria-label="Orario"
-          style={{ top: coords.top, left: coords.left }}
+          tabIndex={-1}
+          style={{
+            left: coords.left,
+            top: coords.top ?? "auto",
+            bottom: coords.bottom ?? "auto",
+            maxHeight: coords.maxHeight,
+          }}
         >
           <div className="dt-popover-head">
             <strong>Orario</strong>
-            <button type="button" className="dt-close" aria-label="Chiudi" onClick={() => setOpen(false)}>
+            <button type="button" className="dt-close" aria-label="Chiudi" onClick={closeAndRestoreFocus}>
               <X size={16} aria-hidden="true" />
             </button>
           </div>

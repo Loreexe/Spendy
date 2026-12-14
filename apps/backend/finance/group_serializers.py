@@ -15,6 +15,7 @@ from .models import (
     GroupNotification,
     GroupSettlement,
     GroupShare,
+    Transaction,
 )
 
 
@@ -145,6 +146,7 @@ class GroupInvitationSerializer(serializers.ModelSerializer):
 
 class GroupAccountSerializer(serializers.ModelSerializer):
     balance = serializers.SerializerMethodField()
+    has_movements = serializers.SerializerMethodField()
     type_label = serializers.CharField(source="get_type_display", read_only=True)
 
     class Meta:
@@ -158,12 +160,16 @@ class GroupAccountSerializer(serializers.ModelSerializer):
             "color",
             "archived",
             "balance",
+            "has_movements",
             "created_at",
             "updated_at",
         )
 
     def get_balance(self, obj: Account) -> str:
         return money(obj.balance)
+
+    def get_has_movements(self, obj: Account) -> bool:
+        return Transaction.all_objects.filter(lines__account=obj).exists()
 
 
 class GroupShareSerializer(serializers.ModelSerializer):

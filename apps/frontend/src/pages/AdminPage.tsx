@@ -13,7 +13,7 @@ import { useAuth } from "../auth";
 import { InlineMessage } from "../components/InlineMessage";
 import { AdminPageSkeleton } from "../components/PageSkeletons";
 
-const AUDIT_LABEL: Record<string, string> = {
+const AUDIT_LABEL = {
   setup_completed: "Setup completato",
   login_success: "Accesso riuscito",
   login_failed: "Accesso fallito",
@@ -33,7 +33,18 @@ const AUDIT_LABEL: Record<string, string> = {
   pairing_rejected: "Pairing rifiutato",
   sessions_revoked: "Sessioni revocate",
   session_expired: "Sessione scaduta",
-};
+  mcp_call: "Chiamata MCP",
+  mcp_token_created: "Token MCP creato",
+  mcp_token_revoked: "Token MCP revocato",
+  mcp_permissions_changed: "Permessi MCP modificati",
+  mcp_service_toggle: "Servizio MCP acceso/spento",
+} as const satisfies Record<string, string>;
+
+function auditActionLabel(action: string): string {
+  return action in AUDIT_LABEL
+    ? AUDIT_LABEL[action as keyof typeof AUDIT_LABEL]
+    : action;
+}
 
 const STATUS_LABEL: Record<UserStatus, string> = {
   pending: "In attesa",
@@ -128,6 +139,7 @@ export function AdminPage() {
     setMcpError(null);
     try {
       setMcp(await api.adminMcpToggle(!(mcp?.enabled ?? false)));
+      await loadAudit();
     } catch (err) {
       setMcpError(
         err instanceof Error ? err.message : "Cambio stato non riuscito.",
@@ -149,6 +161,7 @@ export function AdminPage() {
           ? "Registrazione con approvazione attiva."
           : "Registrazione aperta attiva.",
       );
+      await loadAudit();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Salvataggio non riuscito.");
     } finally {
@@ -194,7 +207,7 @@ export function AdminPage() {
           ? `Account ${user.email ?? user.username} approvato.`
           : `Account ${user.email ?? user.username} rifiutato.`,
       );
-      await load();
+      await Promise.all([load(), loadAudit()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Operazione non riuscita.");
     } finally {
@@ -435,9 +448,13 @@ export function AdminPage() {
           </button>
         </div>
         {auditError && <InlineMessage tone="error">{auditError}</InlineMessage>}
-        {audit.length === 0 ? (
+        {auditBusy && audit.length === 0 && (
+          <p className="muted">Caricamento del registro…</p>
+        )}
+        {!auditBusy && !auditError && audit.length === 0 && (
           <p className="muted">Nessun evento registrato.</p>
-        ) : (
+        )}
+        {audit.length > 0 && (
           <div className="table-wrap">
             <table>
               <thead>
@@ -453,7 +470,7 @@ export function AdminPage() {
                 {audit.map((event) => (
                   <tr key={event.id}>
                     <td>{formatDateTime(event.created_at)}</td>
-                    <td>{AUDIT_LABEL[event.action] ?? event.action}</td>
+                    <td>{auditActionLabel(event.action)}</td>
                     <td>{event.actor_label || "—"}</td>
                     <td>{event.target || "—"}</td>
                     <td>{event.ip || "—"}</td>

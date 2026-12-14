@@ -177,6 +177,7 @@ fun AppNavHost(
     )
 
     var loginNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var removedGroupId by rememberSaveable { mutableStateOf<Int?>(null) }
 
     // Dopo login, cambio account o uscita si riparte con uno stack pulito: così
     // i ViewModel vengono ricreati e leggono il profilo attivo dal SessionStore.
@@ -318,6 +319,8 @@ fun AppNavHost(
                 onOpenGroup = { groupId ->
                     navController.navigate("groups/$groupId")
                 },
+                removedGroupId = removedGroupId,
+                onRemovedConsumed = { removedGroupId = null },
             )
         }
         composable(
@@ -327,6 +330,10 @@ fun AppNavHost(
             GroupDetailScreen(
                 groupId = entry.arguments?.getInt("groupId") ?: 0,
                 onBack = { navController.popBackStack() },
+                onGroupExited = { groupId ->
+                    removedGroupId = groupId
+                    navController.popBackStack()
+                },
             )
         }
         composable(Routes.ACCOUNTS) {
@@ -403,6 +410,7 @@ fun AppNavHost(
                         }
                 },
                 onIgnore = updateViewModel::ignore,
+                onDismiss = updateViewModel::dismissForSession,
             )
         }
     }

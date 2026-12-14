@@ -26,9 +26,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,8 +55,12 @@ import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.ui.components.EmptyState
 import com.loreexe.spendy.ui.components.LocalBottomBarInset
+import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
+import com.loreexe.spendy.ui.util.FormParsers
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,7 +79,8 @@ data class AutomationsUiState(
     val savings: List<SavingsData> = emptyList(),
     val executions: List<ExecutionData> = emptyList(),
     val notifications: List<NotificationData> = emptyList(),
-    val error: String? = null,
+    val loadError: String? = null,
+    val actionError: String? = null,
     val saving: Boolean = false,
     val dialog: String? = null,
     val editing: AutomationData? = null,
@@ -86,61 +93,165 @@ class AutomationsViewModel @Inject constructor(
     private val _state = MutableStateFlow(AutomationsUiState())
     val state: StateFlow<AutomationsUiState> = _state.asStateFlow()
 
-    init { load() }
+    private var loadJob: Job? = null
+    private val gate = LatestRequestGate()
+
+    /** Ricarica quando la tab/schermata torna attiva (AND-FIN-01). */
+    fun onActive() {
+        if (loadJob?.isActive == true) return
+        loadInternal(showLoading = _state.value.automations.isEmpty() && _state.value.accounts.isEmpty())
+    }
 
     fun load() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+        loadInternal(showLoading = true)
+    }
+
+    private fun loadInternal(showLoading: Boolean) {
+        loadJob?.cancel()
+        val request = gate.begin()
+        loadJob = viewModelScope.launch {
+            if (showLoading) {
+                _state.update { it.copy(loading = true, loadError = null) }
+            } else {
+                _state.update { it.copy(loadError = null) }
+            }
             coroutineScope {
                 val automations = async { repository.automations() }
                 val accounts = async { repository.accounts() }
                 val savings = async { repository.savings() }
                 val executions = async { repository.automationExecutions() }
                 val notifications = async { repository.notifications() }
-                accounts.await().onSuccess { list -> _state.update { it.copy(accounts = list) } }
-                savings.await().onSuccess { list -> _state.update { it.copy(savings = list) } }
-                executions.await().onSuccess { list -> _state.update { it.copy(executions = list) } }
-                notifications.await().onSuccess { list -> _state.update { it.copy(notifications = list) } }
-                automations.await()
-                    .onSuccess { list -> _state.update { it.copy(loading = false, automations = list) } }
-                    .onFailure { error -> _state.update { it.copy(loading = false, error = error.message) } }
+                val accountsResult = accounts.await()
+                val savingsResult = savings.await()
+                val executionsResult = executions.await()
+                val notificationsResult = notifications.await()
+                val automationsResult = automations.await()
+                if (!gate.isCurrent(request)) return@coroutineScope
+                val failures = mutableListOf<String>()
+                accountsResult.onSuccess { list ->
+                    if (gate.isCurrent(request)) _state.update { it.copy(accounts = list) }
+                }.onFailure {
+                    failures += it.message ?: "Errore nel caricamento dei conti."
+                }
+                savingsResult.onSuccess { list ->
+                    if (gate.isCurrent(request)) _state.update { it.copy(savings = list) }
+                }.onFailure {
+                    failures += it.message ?: "Errore nel caricamento dei salvadanai."
+                }
+                executionsResult.onSuccess { list ->
+                    if (gate.isCurrent(request)) _state.update { it.copy(executions = list) }
+                }.onFailure {
+                    failures += it.message ?: "Errore nel caricamento delle esecuzioni."
+                }
+                notificationsResult.onSuccess { list ->
+                    if (gate.isCurrent(request)) _state.update { it.copy(notifications = list) }
+                }.onFailure {
+                    failures += it.message ?: "Errore nel caricamento delle notifiche."
+                }
+                automationsResult.onSuccess { list ->
+                    if (!gate.isCurrent(request)) return@onSuccess
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            automations = list,
+                            loadError = null,
+                            actionError = failures.firstOrNull() ?: it.actionError,
+                        )
+                    }
+                }.onFailure { error ->
+                    if (!gate.isCurrent(request)) return@onFailure
+                    val message = error.message ?: "Errore nel caricamento."
+                    _state.update {
+                        if (it.automations.isEmpty()) {
+                            it.copy(loading = false, loadError = message)
+                        } else {
+                            it.copy(loading = false, actionError = message)
+                        }
+                    }
+                }
+                if (gate.isCurrent(request)) {
+                    _state.update { it.copy(loading = false) }
+                }
             }
         }
     }
 
-    fun openCreate() = _state.update { it.copy(dialog = "create", editing = null) }
-    fun openEdit(automation: AutomationData) = _state.update { it.copy(dialog = "edit", editing = automation) }
-    fun close() = _state.update { it.copy(dialog = null, editing = null) }
+    fun openCreate() = _state.update {
+        it.copy(dialog = "create", editing = null, actionError = null)
+    }
+    fun openEdit(automation: AutomationData) = _state.update {
+        it.copy(dialog = "edit", editing = automation, actionError = null)
+    }
+    fun close() {
+        if (_state.value.saving) return
+        _state.update { it.copy(dialog = null, editing = null, actionError = null) }
+    }
 
     fun save(automation: NewAutomation) {
+        if (_state.value.saving) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             val editing = _state.value.editing
             (if (editing == null) repository.createAutomation(automation)
             else repository.updateAutomation(editing, automation))
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null, editing = null) }; load() }
-                .onFailure { error -> _state.update { it.copy(saving = false, error = error.message) } }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            dialog = null,
+                            editing = null,
+                            actionError = null,
+                        )
+                    }
+                    loadInternal(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            actionError = error.message ?: "Errore nel salvataggio.",
+                        )
+                    }
+                }
         }
     }
 
     fun delete(automation: AutomationData) {
         viewModelScope.launch {
-            repository.deleteAutomation(automation).onSuccess { load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+            _state.update { it.copy(actionError = null) }
+            repository.deleteAutomation(automation)
+                .onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Errore nell'eliminazione.")
+                    }
+                }
         }
     }
 
     fun run(automation: AutomationData) {
         viewModelScope.launch {
-            repository.runAutomation(automation).onSuccess { load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+            _state.update { it.copy(actionError = null) }
+            repository.runAutomation(automation)
+                .onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Esecuzione non riuscita.")
+                    }
+                }
         }
     }
 
     fun runAll() {
         viewModelScope.launch {
-            repository.runAllAutomations().onSuccess { load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+            _state.update { it.copy(actionError = null) }
+            repository.runAllAutomations()
+                .onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Esecuzione non riuscita.")
+                    }
+                }
         }
     }
 
@@ -159,14 +270,25 @@ class AutomationsViewModel @Inject constructor(
             status = if (automation.status == "active") "paused" else "active",
         )
         viewModelScope.launch {
-            repository.updateAutomation(automation, updated).onSuccess { load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+            _state.update { it.copy(actionError = null) }
+            repository.updateAutomation(automation, updated)
+                .onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Modifica non riuscita.")
+                    }
+                }
         }
     }
 
     fun readAllNotifications() {
         viewModelScope.launch {
-            repository.readNotifications().onSuccess { load() }
+            repository.readNotifications().onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Operazione non riuscita.")
+                    }
+                }
         }
     }
 }
@@ -176,9 +298,11 @@ class AutomationsViewModel @Inject constructor(
 fun AutomationsScreen(
     modifier: Modifier = Modifier,
     showTopBar: Boolean = true,
+    active: Boolean = true,
     viewModel: AutomationsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    RefreshWhenActive(active = active) { viewModel.onActive() }
     val bottomInset = LocalBottomBarInset.current
     Scaffold(
         modifier = modifier,
@@ -230,8 +354,8 @@ fun AutomationsScreen(
                 modifier = Modifier.fillMaxSize(),
                 rows = 3,
             )
-            state.error != null -> Column(Modifier.padding(24.dp)) {
-                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.loadError != null && state.automations.isEmpty() -> Column(Modifier.padding(24.dp)) {
+                Text(state.loadError.orEmpty(), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = viewModel::load) { Text(stringResource(R.string.retry)) }
             }
             else -> LazyColumn(
@@ -244,6 +368,26 @@ fun AutomationsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                state.actionError?.let { error ->
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = error,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.loadError != null || state.automations.isNotEmpty()) {
+                                TextButton(onClick = viewModel::load) {
+                                    Text(stringResource(R.string.retry))
+                                }
+                            }
+                        }
+                    }
+                }
                 if (state.automations.isEmpty()) {
                     item {
                         EmptyState(
@@ -325,6 +469,7 @@ fun AutomationsScreen(
                 accounts = state.accounts,
                 savings = state.savings,
                 saving = state.saving,
+                error = state.actionError,
                 onDismiss = viewModel::close,
                 onSave = viewModel::save,
             )
@@ -391,25 +536,85 @@ private fun AutomationDialog(
     accounts: List<AccountData>,
     savings: List<SavingsData>,
     saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onSave: (NewAutomation) -> Unit,
 ) {
-    var kind by remember(automation) { mutableStateOf(automation?.kind ?: "expense") }
-    var source by remember(automation) {
-        mutableStateOf(automation?.sourceAccountUuid ?: accounts.firstOrNull()?.uuid ?: "")
+    val activeAccounts = remember(accounts) { FormParsers.activeAccounts(accounts) }
+    val formKey = automation?.uuid ?: "new"
+    var kind by rememberSaveable(formKey) { mutableStateOf(automation?.kind ?: "expense") }
+    val effectiveKind = automation?.kind ?: kind
+    var source by rememberSaveable(formKey) {
+        mutableStateOf(
+            automation?.sourceAccountUuid
+                ?.takeIf { uuid -> activeAccounts.any { it.uuid == uuid } }
+                ?: activeAccounts.firstOrNull()?.uuid.orEmpty(),
+        )
     }
-    var savingsUuid by remember(automation) { mutableStateOf(automation?.savingsUuid ?: "") }
-    var amount by remember(automation) {
-        mutableStateOf(automation?.let { String.format(java.util.Locale.US, "%.2f", it.amountCents / 100.0) } ?: "")
+    var savingsUuid by rememberSaveable(formKey) {
+        mutableStateOf(
+            automation?.savingsUuid
+                ?.takeIf { uuid -> savings.any { it.uuid == uuid } }
+                ?: savings.firstOrNull()?.uuid.orEmpty(),
+        )
     }
-    var description by remember(automation) { mutableStateOf(automation?.description ?: "") }
-    var intervalCount by remember(automation) { mutableStateOf(automation?.intervalCount?.toString() ?: "1") }
-    var intervalUnit by remember(automation) { mutableStateOf(automation?.intervalUnit ?: "month") }
-    var nextRunOn by remember(automation) { mutableStateOf(automation?.nextRunOn ?: LocalDate.now().toString()) }
-    var advance by remember(automation) { mutableStateOf(automation?.advanceNoticeDays?.toString() ?: "3") }
+    var amount by rememberSaveable(formKey) {
+        mutableStateOf(
+            automation?.let { FormParsers.formatMoneyInput(it.amountCents) } ?: "",
+        )
+    }
+    var description by rememberSaveable(formKey) {
+        mutableStateOf(automation?.description ?: "")
+    }
+    var intervalCount by rememberSaveable(formKey) {
+        mutableStateOf(automation?.intervalCount?.toString() ?: "1")
+    }
+    var intervalUnit by rememberSaveable(formKey) {
+        mutableStateOf(automation?.intervalUnit ?: "month")
+    }
+    var nextRunOn by rememberSaveable(formKey) {
+        mutableStateOf(automation?.nextRunOn ?: LocalDate.now().toString())
+    }
+    var advance by rememberSaveable(formKey) {
+        mutableStateOf(automation?.advanceNoticeDays?.toString() ?: "3")
+    }
+    LaunchedEffect(activeAccounts) {
+        if (activeAccounts.none { it.uuid == source }) {
+            source = activeAccounts.firstOrNull()?.uuid.orEmpty()
+        }
+    }
+    LaunchedEffect(savings) {
+        if (effectiveKind == "transfer" && savings.none { it.uuid == savingsUuid }) {
+            savingsUuid = savings.firstOrNull()?.uuid.orEmpty()
+        }
+    }
+    val input = AutomationFormPolicy.Input(
+        kind = effectiveKind,
+        sourceAccountUuid = source,
+        activeAccountUuids = activeAccounts.map { it.uuid }.toSet(),
+        savingsUuid = savingsUuid,
+        savingsUuids = savings.map { it.uuid }.toSet(),
+        amount = amount,
+        intervalCount = intervalCount,
+        intervalUnit = intervalUnit,
+        nextRunOn = nextRunOn,
+        advanceDays = advance,
+        description = description,
+        editingAnchorDay = automation?.anchorDay,
+        status = automation?.status ?: "active",
+    )
+    val validationError = AutomationFormPolicy.validate(input)
+    val showValidation = validationError != null && (
+        (amount.isNotBlank() && FormParsers.parsePositiveMoneyCents(amount) == null) ||
+            FormParsers.parsePositiveInt(intervalCount) == null ||
+            FormParsers.parseNonNegativeInt(advance) == null ||
+            !FormParsers.isValidIsoDate(nextRunOn) ||
+            source.isBlank() ||
+            (effectiveKind == "transfer" && savingsUuid.isBlank())
+        )
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(
                 if (automation == null) stringResource(R.string.automations_add)
@@ -418,30 +623,52 @@ private fun AutomationDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { kind = "expense" }) {
-                        Text(
-                            "Spesa",
-                            color = if (kind == "expense") MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                if (automation == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                kind = "expense"
+                                savingsUuid = ""
+                            },
+                            enabled = !saving,
+                        ) {
+                            Text(
+                                "Spesa",
+                                color = if (effectiveKind == "expense") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                kind = "transfer"
+                                if (savingsUuid.isBlank()) {
+                                    savingsUuid = savings.firstOrNull()?.uuid.orEmpty()
+                                }
+                            },
+                            enabled = !saving,
+                        ) {
+                            Text(
+                                "Versamento",
+                                color = if (effectiveKind == "transfer") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    TextButton(onClick = { kind = "transfer" }) {
-                        Text(
-                            "Versamento",
-                            color = if (kind == "transfer") MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                } else {
+                    Text(
+                        text = "Tipo: " + if (effectiveKind == "transfer") "Versamento" else "Spesa",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Selector(
                     "Conto di partenza",
-                    accounts.firstOrNull { it.uuid == source }?.name ?: "—",
-                    accounts.map { it.uuid to it.name },
+                    activeAccounts.firstOrNull { it.uuid == source }?.name ?: "—",
+                    activeAccounts.map { it.uuid to it.name },
                     onSelect = { source = it },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (kind == "transfer") {
+                if (effectiveKind == "transfer") {
                     Selector(
                         "Salvadanaio",
                         savings.firstOrNull { it.uuid == savingsUuid }?.name ?: "—",
@@ -449,51 +676,105 @@ private fun AutomationDialog(
                         onSelect = { savingsUuid = it },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (savings.isEmpty()) {
+                        Text(
+                            "Crea prima un salvadanaio per il versamento.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
-                OutlinedTextField(amount, { amount = it }, label = { Text(stringResource(R.string.movement_amount)) }, singleLine = true)
-                OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.movement_description)) }, singleLine = true)
+                OutlinedTextField(
+                    amount,
+                    { amount = it },
+                    label = { Text(stringResource(R.string.movement_amount)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = amount.isNotBlank() &&
+                        FormParsers.parsePositiveMoneyCents(amount) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    description,
+                    { description = it },
+                    label = { Text(stringResource(R.string.movement_description)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         intervalCount,
                         { intervalCount = it },
                         label = { Text("Ogni") },
                         singleLine = true,
+                        enabled = !saving,
+                        isError = FormParsers.parsePositiveInt(intervalCount) == null,
                         modifier = Modifier.weight(1f),
                     )
                     Selector(
                         "Unità",
                         intervalUnit,
-                        listOf("day" to "giorni", "week" to "settimane", "month" to "mesi", "year" to "anni"),
+                        AutomationFormPolicy.intervalUnits.map { unit ->
+                            unit to when (unit) {
+                                "day" -> "giorni"
+                                "week" -> "settimane"
+                                "month" -> "mesi"
+                                else -> "anni"
+                            }
+                        },
                         onSelect = { intervalUnit = it },
                         modifier = Modifier.weight(1f),
                     )
                 }
-                OutlinedTextField(nextRunOn, { nextRunOn = it }, label = { Text("Prossima esecuzione") }, singleLine = true)
-                OutlinedTextField(advance, { advance = it }, label = { Text("Preavviso (giorni)") }, singleLine = true)
+                OutlinedTextField(
+                    nextRunOn,
+                    { nextRunOn = it },
+                    label = { Text("Prossima esecuzione") },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = !FormParsers.isValidIsoDate(nextRunOn),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    advance,
+                    { advance = it },
+                    label = { Text("Preavviso (giorni)") },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = FormParsers.parseNonNegativeInt(advance) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (showValidation) {
+                    validationError?.let { message ->
+                        Text(
+                            message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(
-                        NewAutomation(
-                            kind = kind,
-                            savingsUuid = if (kind == "transfer") savingsUuid.ifBlank { null } else null,
-                            sourceAccountUuid = source,
-                            amountCents = parseMoneyToCents(amount),
-                            description = description,
-                            intervalCount = intervalCount.toIntOrNull() ?: 1,
-                            intervalUnit = intervalUnit,
-                            anchorDay = 1,
-                            advanceNoticeDays = advance.toIntOrNull() ?: 3,
-                            nextRunOn = nextRunOn,
-                            status = automation?.status ?: "active",
-                        ),
-                    )
+                    AutomationFormPolicy.build(input)?.let(onSave)
                 },
-                enabled = source.isNotBlank() && amount.isNotBlank() && !saving,
+                enabled = validationError == null && !saving,
             ) { Text(stringResource(R.string.save)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
 }

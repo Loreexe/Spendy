@@ -141,7 +141,12 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-/** Il mazzo verticale del telefono/web mobile: scroll con snap e presa/messa sotto. */
+/**
+ * Il mazzo verticale del telefono/web mobile: scroll con snap e presa/messa
+ * sotto. Con più conti il mazzo è circolare come su Android: una tappa
+ * sentinella prima del primo conto e una dopo l'ultimo vengono recentrate in
+ * modo silenzioso sulla carta reale corrispondente, senza duplicare le carte.
+ */
 export const AccountsDeck = forwardRef(function AccountsDeck(
   {
     accounts,
@@ -171,21 +176,25 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
   const selectedIdRef = useRef<number | null>(selectedId);
   const activeRef = useRef(-1);
   const frameRef = useRef<number | null>(null);
+  const recenteringRef = useRef(false);
   const [progress, setProgress] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   selectedIdRef.current = selectedId;
+  const circular = accounts.length > 1;
 
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || accounts.length === 0) return;
     const count = accounts.length;
+    const wrap = count > 1;
+    const positionFor = (index: number) => (wrap ? index + 1 : index);
 
     const preferred = Math.max(
       0,
       accounts.findIndex((account) => account.id === selectedIdRef.current),
     );
     activeRef.current = preferred;
-    scroller.scrollTo({ top: preferred * STEP, behavior: "auto" });
+    scroller.scrollTo({ top: positionFor(preferred) * STEP, behavior: "auto" });
     setProgress(preferred);
     setActiveIndex(preferred);
     if (accounts[preferred].id !== selectedIdRef.current) {
@@ -193,6 +202,35 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
     }
 
     let settleTimer: number | null = null;
+    let restoreSnapFrame: number | null = null;
+    let pointerActive = false;
+    const clearSettleTimer = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
+    const scheduleSettle = (delay: number) => {
+      if (pointerActive) return;
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        settle();
+      }, delay);
+    };
+    const recenterTo = (position: number) => {
+      recenteringRef.current = true;
+      scroller.style.scrollSnapType = "none";
+      scroller.scrollTop = position * STEP;
+      if (restoreSnapFrame !== null) {
+        window.cancelAnimationFrame(restoreSnapFrame);
+      }
+      restoreSnapFrame = window.requestAnimationFrame(() => {
+        restoreSnapFrame = null;
+        scroller.style.scrollSnapType = "";
+        recenteringRef.current = false;
+      });
+    };
     const publish = (index: number) => {
       setProgress(index);
       if (index !== activeRef.current) {
@@ -202,24 +240,39 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       }
     };
     const settle = () => {
-      if (settleTimer !== null) {
-        window.clearTimeout(settleTimer);
-        settleTimer = null;
+      clearSettleTimer();
+      if (pointerActive) return;
+      const rawPosition = Math.round(scroller.scrollTop / STEP);
+      if (!wrap) {
+        publish(0);
+        return;
       }
-      const index = Math.min(
-        count - 1,
-        Math.max(0, Math.round(scroller.scrollTop / STEP)),
-      );
-      publish(index);
+      const position = Math.min(count + 1, Math.max(0, rawPosition));
+      if (position === 0) {
+        recenterTo(count * STEP);
+        publish(count - 1);
+        return;
+      }
+      if (position === count + 1) {
+        recenterTo(STEP);
+        publish(0);
+        return;
+      }
+      publish(position - 1);
     };
 
     const update = () => {
-      const raw = Math.min(count - 1, Math.max(0, scroller.scrollTop / STEP));
-      setProgress(raw);
-      const index = Math.floor(raw);
-      const fraction = raw - index;
+      if (recenteringRef.current) return;
+      const raw = scroller.scrollTop / STEP;
+      const offset = wrap ? raw - 1 : raw;
+      const floor = Math.floor(offset);
+      const base = ((floor % count) + count) % count;
+      const fraction = offset - floor;
       const under = fraction >= 0.78;
-      const next = Math.min(count - 1, index + (under ? 1 : 0));
+      const next = wrap
+        ? (base + (under ? 1 : 0)) % count
+        : Math.min(count - 1, Math.max(0, base + (under ? 1 : 0)));
+      setProgress(wrap ? offset : Math.min(count - 1, Math.max(0, offset)));
       if (next !== activeRef.current) {
         activeRef.current = next;
         setActiveIndex(next);
@@ -228,17 +281,22 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
     };
 
     if (!reducedMotion) update();
-    if (reducedMotion) scroller.addEventListener("scrollend", settle);
+    scroller.addEventListener("scrollend", settle);
 
+    const onPointerDown = () => {
+      pointerActive = true;
+      clearSettleTimer();
+    };
+    const onPointerEnd = () => {
+      pointerActive = false;
+      scheduleSettle(reducedMotion ? 140 : 160);
+    };
     const onScroll = () => {
       if (reducedMotion) {
-        if (settleTimer !== null) window.clearTimeout(settleTimer);
-        settleTimer = window.setTimeout(() => {
-          settleTimer = null;
-          settle();
-        }, 140);
+        scheduleSettle(140);
         return;
       }
+      scheduleSettle(160);
       if (frameRef.current !== null) return;
       frameRef.current = window.requestAnimationFrame(() => {
         frameRef.current = null;
@@ -246,26 +304,39 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       });
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("pointerdown", onPointerDown);
+    scroller.addEventListener("pointerup", onPointerEnd);
+    scroller.addEventListener("pointercancel", onPointerEnd);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
       scroller.removeEventListener("scrollend", settle);
-      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      scroller.removeEventListener("pointerdown", onPointerDown);
+      scroller.removeEventListener("pointerup", onPointerEnd);
+      scroller.removeEventListener("pointercancel", onPointerEnd);
+      clearSettleTimer();
       if (frameRef.current !== null) {
         window.cancelAnimationFrame(frameRef.current);
         frameRef.current = null;
       }
+      if (restoreSnapFrame !== null) {
+        window.cancelAnimationFrame(restoreSnapFrame);
+        restoreSnapFrame = null;
+      }
+      scroller.style.scrollSnapType = "";
+      recenteringRef.current = false;
     };
   }, [accounts, onSelect, reducedMotion]);
 
   const goTo = (index: number) => {
     const scroller = scrollRef.current;
-    if (!scroller) return;
+    if (!scroller || accounts.length === 0) return;
     const target = Math.max(0, Math.min(accounts.length - 1, index));
+    const position = circular ? target + 1 : target;
     const reduce =
       reducedMotion ||
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     scroller.scrollTo({
-      top: target * STEP,
+      top: position * STEP,
       behavior: reduce ? "auto" : "smooth",
     });
     if (reduce) {
@@ -282,8 +353,9 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
 
   const active = accounts[Math.min(activeIndex, accounts.length - 1)];
   const material = accountMaterial(active, accounts);
-  const current = Math.min(accounts.length - 1, Math.floor(progress));
-  const fraction = progress - current;
+  const progressFloor = Math.floor(progress);
+  const current = ((progressFloor % accounts.length) + accounts.length) % accounts.length;
+  const fraction = progress - progressFloor;
   const distribution = accounts
     .map((account) => `${account.name} ${money(account.balance)}`)
     .join(". ");
@@ -299,6 +371,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
         aria-label="Mazzo dei conti: scorri per cambiare conto"
         tabIndex={0}
       >
+        {circular && <div className="accounts-deck-step" aria-hidden="true" />}
         {accounts.map((account) => (
           <div
             className="accounts-deck-step"
@@ -306,6 +379,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
             aria-hidden="true"
           />
         ))}
+        {circular && <div className="accounts-deck-step" aria-hidden="true" />}
         <div className="accounts-deck-tail" aria-hidden="true" />
       </div>
 

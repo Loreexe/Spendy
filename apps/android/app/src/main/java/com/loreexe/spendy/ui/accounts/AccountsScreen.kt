@@ -109,6 +109,8 @@ import com.loreexe.spendy.ui.components.EmptyState
 import com.loreexe.spendy.ui.components.SkeletonBlock
 import com.loreexe.spendy.ui.components.SkeletonLine
 import com.loreexe.spendy.ui.theme.SpendyMotion
+import com.loreexe.spendy.ui.util.AccountDeckPolicy
+import com.loreexe.spendy.ui.util.FormParsers
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatLastUsedAt
 import com.loreexe.spendy.util.parseMoneyToCents
@@ -187,9 +189,16 @@ class AccountsViewModel @Inject constructor(
 
     fun create(name: String, type: String, color: String, initialBalance: String) {
         if (name.isBlank()) return
+        val initialCents = FormParsers.parseMoneyCentsOrNull(initialBalance)
+        if (initialCents == null) {
+            _state.update {
+                it.copy(dialogError = "Importo iniziale non valido: controlla il valore.")
+            }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(saving = true, dialogError = null) }
-            repository.createAccount(name, type, color, parseMoneyToCents(initialBalance))
+            repository.createAccount(name, type, color, initialCents)
                 .onSuccess {
                     _state.update {
                         it.copy(
@@ -460,7 +469,10 @@ fun AccountsScreen(
                 // schermi bassi o con font grande la pagina può scorrere e il
                 // foglio «Tutti i conti» resta la via accessibile.
                 val fontScale = LocalDensity.current.fontScale
-                val needsScroll = maxHeight < 640.dp || fontScale > 1.2f
+                val needsScroll = AccountDeckPolicy.needsPageScroll(
+                    maxHeightDp = maxHeight.value,
+                    fontScale = fontScale,
+                )
                 val scrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
@@ -485,6 +497,10 @@ fun AccountsScreen(
                             accounts = activeAccounts,
                             selectedIndex = selectedIndex,
                             reducedMotion = reducedMotion,
+                            gestureEnabled = AccountDeckPolicy.deckGestureEnabled(
+                                accountCount = activeAccounts.size,
+                                needsScroll = needsScroll,
+                            ),
                             onSelectIndex = { index ->
                                 activeAccounts.getOrNull(index)?.let { selectedUuid = it.uuid }
                             },
@@ -683,6 +699,7 @@ private fun AccountMazzo(
     accounts: List<AccountData>,
     selectedIndex: Int,
     reducedMotion: Boolean,
+    gestureEnabled: Boolean,
     onSelectIndex: (Int) -> Unit,
     onEdit: (AccountData) -> Unit,
     onActions: (AccountData) -> Unit,
@@ -757,7 +774,8 @@ private fun AccountMazzo(
                         contentDescription = description
                         customActions = actions
                     }
-                    .pointerInput(accounts.size, selectedIndex, deckHeightPx) {
+                    .pointerInput(gestureEnabled, accounts.size, selectedIndex, deckHeightPx) {
+                        if (!gestureEnabled) return@pointerInput
                         var direction = 0
                         var accumulated = 0f
                         detectVerticalDragGestures(
@@ -1580,16 +1598,18 @@ private fun AccountDialog(
         "other" -> "other"
         else -> "cash"
     }
-    var name by remember(account) { mutableStateOf(account?.name ?: "") }
-    var type by remember(account) { mutableStateOf(initialType) }
-    var color by remember(account) {
+    val formKey = account?.uuid ?: "new"
+    var name by rememberSaveable(formKey) { mutableStateOf(account?.name ?: "") }
+    var type by rememberSaveable(formKey) { mutableStateOf(initialType) }
+    var color by rememberSaveable(formKey) {
         mutableStateOf(
             account?.color?.ifBlank { defaultAccountColor(initialType) }
                 ?: defaultAccountColor(initialType),
         )
     }
-    var initial by remember(account) { mutableStateOf("0.00") }
-    var archived by remember(account) { mutableStateOf(account?.archived ?: false) }
+    var initial by rememberSaveable(formKey) { mutableStateOf("0.00") }
+    var archived by rememberSaveable(formKey) { mutableStateOf(account?.archived ?: false) }
+    val initialCents = if (account == null) FormParsers.parseMoneyCentsOrNull(initial) else 0L
     val types = listOf(
         "cash" to R.string.account_type_cash,
         "checking" to R.string.account_type_checking,
@@ -1686,6 +1706,12 @@ private fun AccountDialog(
                         label = { Text(stringResource(R.string.account_initial)) },
                         singleLine = true,
                         enabled = !saving,
+                        isError = initial.isNotBlank() && initialCents == null,
+                        supportingText = {
+                            if (initial.isNotBlank() && initialCents == null) {
+                                Text("Importo non valido.")
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1720,7 +1746,9 @@ private fun AccountDialog(
                     if (account == null) onCreate(name, type, color, initial)
                     else onUpdate(account, name, type, color, archived)
                 },
-                enabled = name.isNotBlank() && !saving,
+                enabled = name.isNotBlank() &&
+                    (account != null || initialCents != null) &&
+                    !saving,
             ) {
                 if (saving) {
                     CircularProgressIndicator(

@@ -33,11 +33,14 @@ import com.loreexe.spendy.data.MigrationManager
 import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.ui.components.SpendyInlineSkeleton
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import javax.inject.Inject
@@ -73,7 +76,7 @@ class DataViewModel @Inject constructor(
     fun analyzeCsv(bytes: ByteArray) {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, analysis = null) }
-            repository.analyzeCsv(bytes)
+            withContext(Dispatchers.IO) { repository.analyzeCsv(bytes) }
                 .onSuccess { obj ->
                     csvAnalysis = obj
                     archiveBytes = null
@@ -86,7 +89,7 @@ class DataViewModel @Inject constructor(
     fun analyzeArchive(bytes: ByteArray) {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null, analysis = null) }
-            repository.analyzeArchive(bytes)
+            withContext(Dispatchers.IO) { repository.analyzeArchive(bytes) }
                 .onSuccess { obj ->
                     archiveBytes = bytes
                     csvAnalysis = null
@@ -142,6 +145,15 @@ class DataViewModel @Inject constructor(
         }
     }
 
+    /** Mostra un errore I/O o di esportazione/importazione non silenzioso (AND-SYS-11). */
+    fun reportError(message: String) {
+        _state.update { it.copy(loading = false, error = message) }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(error = null) }
+    }
+
     companion object {
         const val LOCAL_TO_SERVER = "local_to_server"
         const val SERVER_TO_LOCAL = "server_to_local"
@@ -150,17 +162,20 @@ class DataViewModel @Inject constructor(
     fun confirm() {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
-            val result = if (archiveBytes != null) {
-                repository.confirmArchive(archiveBytes!!)
-            } else {
-                csvAnalysis?.let { repository.confirmCsv(it) }
-                    ?: Result.failure(IllegalStateException("Nessuna analisi da confermare."))
+            val result = withContext(Dispatchers.IO) {
+                if (archiveBytes != null) {
+                    repository.confirmArchive(archiveBytes!!)
+                } else {
+                    csvAnalysis?.let { repository.confirmCsv(it) }
+                        ?: Result.failure(IllegalStateException("Nessuna analisi da confermare."))
+                }
             }
             result
                 .onSuccess { obj ->
                     _state.update {
                         it.copy(
                             loading = false,
+                            analysis = null,
                             message = Json { prettyPrint = true }.encodeToString(
                                 JsonObject.serializer(),
                                 obj,
@@ -187,10 +202,24 @@ fun DataScreen(
         ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri: Uri? ->
         if (uri != null) scope.launch {
-            viewModel.exportCsv().onSuccess { bytes ->
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            }.onFailure { error ->
-                // mostrato nel messaggio sotto
+            viewModel.clearError()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = viewModel.exportCsv().getOrThrow()
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Impossibile aprire il file di destinazione.")
+                    stream.use { it.write(bytes) }
+                    Result.success(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure<Unit>(error)
+                }
+            }
+            result.onFailure { error ->
+                viewModel.reportError(
+                    "Esportazione CSV non riuscita: ${error.message ?: "errore di scrittura."}",
+                )
             }
         }
     }
@@ -198,8 +227,24 @@ fun DataScreen(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri: Uri? ->
         if (uri != null) scope.launch {
-            viewModel.exportArchive().onSuccess { bytes ->
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            viewModel.clearError()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = viewModel.exportArchive().getOrThrow()
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Impossibile aprire il file di destinazione.")
+                    stream.use { it.write(bytes) }
+                    Result.success(Unit)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure<Unit>(error)
+                }
+            }
+            result.onFailure { error ->
+                viewModel.reportError(
+                    "Esportazione archivio non riuscita: ${error.message ?: "errore di scrittura."}",
+                )
             }
         }
     }
@@ -207,16 +252,50 @@ fun DataScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) scope.launch {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) viewModel.analyzeCsv(bytes)
+            viewModel.clearError()
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Impossibile aprire il file selezionato.")
+                    val bytes = stream.use { it.readBytes() }
+                    Result.success(bytes)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure<ByteArray>(error)
+                }
+            }
+            read.onSuccess { bytes -> viewModel.analyzeCsv(bytes) }
+                .onFailure { error ->
+                    viewModel.reportError(
+                        "Lettura CSV non riuscita: ${error.message ?: "errore di lettura."}",
+                    )
+                }
         }
     }
     val openZip = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) scope.launch {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) viewModel.analyzeArchive(bytes)
+            viewModel.clearError()
+            val read = withContext(Dispatchers.IO) {
+                try {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Impossibile aprire il file selezionato.")
+                    val bytes = stream.use { it.readBytes() }
+                    Result.success(bytes)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.failure<ByteArray>(error)
+                }
+            }
+            read.onSuccess { bytes -> viewModel.analyzeArchive(bytes) }
+                .onFailure { error ->
+                    viewModel.reportError(
+                        "Lettura archivio non riuscita: ${error.message ?: "errore di lettura."}",
+                    )
+                }
         }
     }
 

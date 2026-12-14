@@ -450,6 +450,7 @@ export interface GroupAccount {
   color: AccountColor | "";
   archived: boolean;
   balance: string;
+  has_movements?: boolean;
   created_at: string;
   updated_at: string;
 }

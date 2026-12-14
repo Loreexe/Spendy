@@ -11,6 +11,7 @@ import com.loreexe.spendy.data.LocalFinanceRepository
 import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.data.model.DashboardData
 import com.loreexe.spendy.data.model.SeriesData
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -51,6 +52,7 @@ data class DashboardUiState(
     val data: DashboardData? = null,
     val series: SeriesData? = null,
     val error: String? = null,
+    val seriesError: String? = null,
     val mode: AppMode = AppMode.SERVER,
     val serverName: String? = null,
     val period: DashboardPeriod = DashboardPeriod.CURRENT_MONTH,
@@ -81,19 +83,33 @@ class DashboardViewModel @Inject constructor(
     val state: StateFlow<DashboardUiState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private val requests = LatestRequestGate()
 
-    init {
-        load()
-        refreshUser()
+    /**
+     * Ricarica dashboard e grafici quando la Home torna visibile (risveglio,
+     * ritorno da un'altra schermata o tab Home riselezionata) senza doppi
+     * caricamenti all'avvio (AND-FIN-01).
+     */
+    fun onActive() {
+        if (loadJob?.isActive == true) return
+        refresh(
+            period = _state.value.period,
+            resetPeriod = false,
+            silent = _state.value.data != null,
+        )
     }
 
     /** Ricarica dashboard e grafici per il periodo attualmente selezionato. */
-    fun load() = refresh(_state.value.period)
+    fun load() = refresh(
+        period = _state.value.period,
+        resetPeriod = false,
+        silent = _state.value.data != null,
+    )
 
     /** Cambia preset e ricarica subito dashboard e serie per il nuovo intervallo. */
     fun setPeriod(period: DashboardPeriod) {
         if (period == _state.value.period) return
-        refresh(period, resetPeriod = true)
+        refresh(period, resetPeriod = true, silent = false)
     }
 
     /**
@@ -162,14 +178,24 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    private fun refresh(period: DashboardPeriod, resetPeriod: Boolean = false) {
+    private fun refresh(
+        period: DashboardPeriod,
+        resetPeriod: Boolean = false,
+        silent: Boolean = false,
+    ) {
         loadJob?.cancel()
+        val request = requests.begin()
+        val keepContent = silent && _state.value.data != null && !resetPeriod
         loadJob = viewModelScope.launch {
             val (start, end) = period.range()
             _state.update {
                 it.copy(
-                    loading = true,
+                    loading = !keepContent,
                     error = null,
+                    seriesError = null,
+                    // Al cambio periodo il grafico vecchio non va mostrato:
+                    // si azzera subito e si attende la nuova serie (AND-FIN-10).
+                    series = if (resetPeriod) null else it.series,
                     period = if (resetPeriod) period else it.period,
                 )
             }
@@ -178,16 +204,38 @@ class DashboardViewModel @Inject constructor(
                 val series = async { repository.series(start, end) }
                 val dashboardResult = dashboard.await()
                 val seriesResult = series.await()
+                if (!requests.isCurrent(request)) return@coroutineScope
                 dashboardResult
-                    .onSuccess { data -> _state.update { it.copy(data = data) } }
+                    .onSuccess { data ->
+                        if (!requests.isCurrent(request)) return@onSuccess
+                        _state.update { it.copy(data = data) }
+                    }
                     .onFailure { error ->
-                        _state.update {
-                            it.copy(error = error.message ?: "Errore nel caricamento.")
+                        if (!requests.isCurrent(request)) return@onFailure
+                        if (_state.value.data == null) {
+                            _state.update {
+                                it.copy(error = error.message ?: "Errore nel caricamento.")
+                            }
                         }
                     }
                 seriesResult
-                    .onSuccess { data -> _state.update { it.copy(series = data) } }
-                _state.update { it.copy(loading = false) }
+                    .onSuccess { data ->
+                        if (!requests.isCurrent(request)) return@onSuccess
+                        _state.update { it.copy(series = data, seriesError = null) }
+                    }
+                    .onFailure { error ->
+                        if (!requests.isCurrent(request)) return@onFailure
+                        _state.update {
+                            it.copy(
+                                series = null,
+                                seriesError = error.message
+                                    ?: "Errore nel caricamento dei grafici.",
+                            )
+                        }
+                    }
+                if (requests.isCurrent(request)) {
+                    _state.update { it.copy(loading = false) }
+                }
             }
         }
     }

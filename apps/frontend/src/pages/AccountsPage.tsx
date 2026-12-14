@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import { Archive } from "lucide-react";
-import { api, type Account } from "../api";
+import { api, ApiError, type Account } from "../api";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { InlineMessage } from "../components/InlineMessage";
@@ -43,10 +43,26 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function isVersionConflict(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    (error.code === "version_conflict" || error.code === undefined)
+  );
+}
+
+function conflictUpdatedAt(error: ApiError): string | null {
+  const data = error.data;
+  if (!data || typeof data !== "object") return null;
+  const value = (data as Record<string, unknown>).current_updated_at;
+  return typeof value === "string" ? value : null;
+}
+
 export function AccountsPage() {
   const { notify } = useToast();
   const isMobile = useMediaQuery("(max-width: 760px)");
   const deckRef = useRef<AccountsDeckHandle | null>(null);
+  const loadSeqRef = useRef(0);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -69,9 +85,11 @@ export function AccountsPage() {
 
   const load = useCallback(
     async (options?: { silent?: boolean; preferredId?: number }) => {
+      const seq = ++loadSeqRef.current;
       if (!options?.silent) setLoading(true);
       try {
         const data = await api.accounts();
+        if (seq !== loadSeqRef.current) return null;
         setAccounts(data.accounts);
         const active = data.accounts.filter((account) => !account.archived);
         setSelectedId((previous) => {
@@ -87,8 +105,10 @@ export function AccountsPage() {
           return active[0]?.id ?? null;
         });
         setError(null);
+        setActionError(null);
         return data.accounts;
       } catch (err) {
+        if (seq !== loadSeqRef.current) return null;
         const message = messageOf(err, "Caricamento non riuscito.");
         if (options?.silent) {
           setActionError(message);
@@ -97,8 +117,34 @@ export function AccountsPage() {
         }
         return null;
       } finally {
-        if (!options?.silent) setLoading(false);
+        if (!options?.silent && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
+    },
+    [],
+  );
+
+  const applyAccount = useCallback((account: Account) => {
+    setAccounts((previous) => {
+      const exists = previous.some((item) => item.id === account.id);
+      return exists
+        ? previous.map((item) => (item.id === account.id ? account : item))
+        : [...previous, account];
+    });
+  }, []);
+
+  const removeAccount = useCallback((id: number) => {
+    setAccounts((previous) => previous.filter((item) => item.id !== id));
+  }, []);
+
+  const patchAccountVersion = useCallback(
+    (id: number, updatedAt: string) => {
+      setAccounts((previous) =>
+        previous.map((item) =>
+          item.id === id ? { ...item, updated_at: updatedAt } : item,
+        ),
+      );
     },
     [],
   );
@@ -156,6 +202,103 @@ export function AccountsPage() {
     setListOpen(true);
   }
 
+  async function reloadConflictAccount(accountId: number, error: ApiError) {
+    const fallbackUpdatedAt = conflictUpdatedAt(error);
+    const list = await load({ silent: true, preferredId: accountId });
+    const fresh = list?.find((item) => item.id === accountId) ?? null;
+    if (!fresh && fallbackUpdatedAt) {
+      patchAccountVersion(accountId, fallbackUpdatedAt);
+    }
+    return { fresh, fallbackUpdatedAt };
+  }
+
+  async function handleEditConflict(accountId: number, error: ApiError) {
+    const { fresh, fallbackUpdatedAt } = await reloadConflictAccount(
+      accountId,
+      error,
+    );
+    setForm((previous) => {
+      if (
+        !previous ||
+        previous.mode !== "edit" ||
+        previous.account.id !== accountId
+      ) {
+        return previous;
+      }
+      if (fresh) return { mode: "edit", account: fresh };
+      if (fallbackUpdatedAt) {
+        return {
+          mode: "edit",
+          account: { ...previous.account, updated_at: fallbackUpdatedAt },
+        };
+      }
+      return previous;
+    });
+    setFormError(
+      fresh || fallbackUpdatedAt
+        ? "Il conto è stato modificato in un'altra sessione. I dati sono stati aggiornati: controlla e salva di nuovo."
+        : "Il conto è stato modificato in un'altra sessione. Ricarica i dati e riprova.",
+    );
+  }
+
+  async function handleArchiveConflict(
+    account: Account,
+    fromForm: boolean,
+    error: ApiError,
+  ) {
+    const { fresh, fallbackUpdatedAt } = await reloadConflictAccount(
+      account.id,
+      error,
+    );
+    const refreshed = fresh
+      ? "Il conto è stato modificato in un'altra sessione. I dati sono stati aggiornati: riprova ad archiviare."
+      : fallbackUpdatedAt
+        ? "Il conto è stato modificato in un'altra sessione. Riprova ad archiviare."
+        : "Il conto è stato modificato in un'altra sessione. Ricarica i dati e riprova.";
+    if (fromForm) {
+      setForm((previous) => {
+        if (
+          !previous ||
+          previous.mode !== "edit" ||
+          previous.account.id !== account.id
+        ) {
+          return previous;
+        }
+        if (fresh) return { mode: "edit", account: fresh };
+        if (fallbackUpdatedAt) {
+          return {
+            mode: "edit",
+            account: { ...previous.account, updated_at: fallbackUpdatedAt },
+          };
+        }
+        return previous;
+      });
+      setFormError(refreshed);
+    } else {
+      setActionsAccount((previous) => {
+        if (!previous || previous.id !== account.id) return previous;
+        if (fresh) return fresh;
+        if (fallbackUpdatedAt) {
+          return { ...previous, updated_at: fallbackUpdatedAt };
+        }
+        return previous;
+      });
+      setActionError(refreshed);
+    }
+  }
+
+  async function handleReactivateConflict(account: Account, error: ApiError) {
+    const { fresh, fallbackUpdatedAt } = await reloadConflictAccount(
+      account.id,
+      error,
+    );
+    setArchivedError(
+      fresh || fallbackUpdatedAt
+        ? "Il conto è stato modificato in un'altra sessione. I dati sono stati aggiornati: riprova a riattivare."
+        : "Il conto è stato modificato in un'altra sessione. Ricarica i dati e riprova.",
+    );
+  }
+
   async function handleFormSubmit(values: AccountFormValues) {
     if (!form) return;
     setBusy(true);
@@ -169,19 +312,32 @@ export function AccountsPage() {
           color: values.color,
           initial_balance: values.initial_balance,
         });
-        await load({ silent: true, preferredId: created.id });
+        applyAccount(created);
+        setSelectedId(created.id);
+        setForm(null);
         notify("Conto creato.");
+        await load({ silent: true, preferredId: created.id });
       } else {
-        const updated = await api.updateAccount(form.account.id, {
-          name: values.name,
-          type: values.type,
-          color: values.color,
-          expected_updated_at: form.account.updated_at,
-        });
-        await load({ silent: true, preferredId: updated.id });
+        let updated: Account;
+        try {
+          updated = await api.updateAccount(form.account.id, {
+            name: values.name,
+            type: values.type,
+            color: values.color,
+            expected_updated_at: form.account.updated_at,
+          });
+        } catch (err) {
+          if (isVersionConflict(err)) {
+            await handleEditConflict(form.account.id, err);
+            return;
+          }
+          throw err;
+        }
+        applyAccount(updated);
+        setForm(null);
         notify("Conto aggiornato.");
+        await load({ silent: true, preferredId: updated.id });
       }
-      setForm(null);
     } catch (err) {
       setFormError(messageOf(err, "Salvataggio non riuscito."));
     } finally {
@@ -194,13 +350,27 @@ export function AccountsPage() {
     setActionError(null);
     setFormError(null);
     try {
-      await api.updateAccount(account.id, {
-        archived: true,
-        expected_updated_at: account.updated_at,
-      });
-      await load({ silent: true });
-      notify("Conto archiviato.");
+      let updated: Account;
+      try {
+        updated = await api.updateAccount(account.id, {
+          archived: true,
+          expected_updated_at: account.updated_at,
+        });
+      } catch (err) {
+        if (isVersionConflict(err)) {
+          await handleArchiveConflict(account, fromForm, err);
+          return;
+        }
+        throw err;
+      }
+      applyAccount(updated);
+      setSelectedId((previous) => (previous === account.id ? null : previous));
+      setActionsAccount((previous) =>
+        previous && previous.id === account.id ? null : previous,
+      );
       if (fromForm) setForm(null);
+      notify("Conto archiviato.");
+      await load({ silent: true });
     } catch (err) {
       const message = messageOf(err, "Archiviazione non riuscita.");
       if (fromForm) {
@@ -218,12 +388,23 @@ export function AccountsPage() {
     setArchivedError(null);
     setActionError(null);
     try {
-      await api.updateAccount(account.id, {
-        archived: false,
-        expected_updated_at: account.updated_at,
-      });
-      await load({ silent: true, preferredId: selected?.id });
+      let updated: Account;
+      try {
+        updated = await api.updateAccount(account.id, {
+          archived: false,
+          expected_updated_at: account.updated_at,
+        });
+      } catch (err) {
+        if (isVersionConflict(err)) {
+          await handleReactivateConflict(account, err);
+          return;
+        }
+        throw err;
+      }
+      applyAccount(updated);
+      if (!selected) setSelectedId(updated.id);
       notify("Conto riattivato.");
+      await load({ silent: true, preferredId: selected?.id ?? updated.id });
     } catch (err) {
       setArchivedError(messageOf(err, "Riattivazione non riuscita."));
     } finally {
@@ -253,6 +434,7 @@ export function AccountsPage() {
     setDeleteError(null);
     try {
       await api.deleteAccount(account.id);
+      removeAccount(account.id);
       setConfirmDelete(null);
       notify(`Conto «${account.name}» eliminato.`, {
         label: "Annulla",
@@ -260,8 +442,11 @@ export function AccountsPage() {
           api
             .restoreTrash("account", account.id)
             .then(async () => {
-              await load({ silent: true, preferredId: account.id });
-              notify("Conto ripristinato.");
+              const restored = await load({
+                silent: true,
+                preferredId: account.id,
+              });
+              if (restored) notify("Conto ripristinato.");
             })
             .catch((err) =>
               setActionError(messageOf(err, "Ripristino non riuscito.")),

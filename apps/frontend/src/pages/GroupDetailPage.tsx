@@ -37,6 +37,19 @@ function isAdminRole(role: string | null): boolean {
   return role === "admin" || role === "permanent_admin";
 }
 
+function cashRequestAmounts(request: GroupCashRequest) {
+  const amountCents = Math.round(Number(request.amount) * 100);
+  const paidCents = Math.max(
+    0,
+    Math.round(Number(request.paid_amount ?? "0") * 100),
+  );
+  return {
+    paidCents,
+    paid: paidCents / 100,
+    remaining: Math.max(0, amountCents - paidCents) / 100,
+  };
+}
+
 type FeedEntry =
   | { kind: "expense"; at: string; expense: GroupExpense }
   | { kind: "settlement"; at: string; settlement: GroupSettlement }
@@ -53,6 +66,7 @@ export function GroupDetailPage() {
   const [cashRequests, setCashRequests] = useState<GroupCashRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -80,8 +94,17 @@ export function GroupDetailPage() {
         setSettlements(settlementsData.settlements);
         setCashRequests(cashData.requests);
         setError(null);
+        setRefreshError(null);
       } catch (err) {
-        setError(errorText(err, "Caricamento del gruppo non riuscito."));
+        const message = errorText(
+          err,
+          "Caricamento del gruppo non riuscito.",
+        );
+        if (silent) {
+          setRefreshError(message);
+        } else {
+          setError(message);
+        }
       } finally {
         if (!silent) setLoading(false);
       }
@@ -291,6 +314,22 @@ export function GroupDetailPage() {
 
       <GroupTabs groupId={group.id} active="overview" />
 
+      {refreshError && (
+        <div className="error error-stack" role="alert">
+          <span>{refreshError}</span>
+          <span className="muted small">
+            I dati mostrati sono quelli dell’ultimo caricamento riuscito.
+          </span>
+          <button
+            type="button"
+            className="secondary small-button"
+            onClick={() => void load(true)}
+          >
+            Riprova
+          </button>
+        </div>
+      )}
+
       {message && <InlineMessage>{message}</InlineMessage>}
       {actionError && <InlineMessage tone="error">{actionError}</InlineMessage>}
 
@@ -488,6 +527,8 @@ export function GroupDetailPage() {
 
                 const request = entry.request;
                 const isOwnRequest = request.member_id === ownMember?.id;
+                const { paidCents, paid, remaining } =
+                  cashRequestAmounts(request);
                 return (
                   <li className="feed-card" key={`cash-${request.id}`}>
                     <div className="feed-head">
@@ -512,9 +553,12 @@ export function GroupDetailPage() {
                     </div>
                     <div className="feed-body">
                       <div className="big">{money(request.amount)}</div>
-                      {Number(request.paid_amount) !== Number(request.amount) && (
+                      {paidCents > 0 && (
                         <div className="muted small">
-                          Pagato: {money(request.paid_amount)}
+                          Pagato: {money(paid)}
+                          {remaining > 0 && request.status === "pending"
+                            ? ` · Residuo: ${money(remaining)}`
+                            : ""}
                         </div>
                       )}
                     </div>
@@ -803,65 +847,75 @@ export function GroupDetailPage() {
                       </div>
                     </li>
                   ))}
-                  {pendingCashRequests.map((request) => (
-                    <li key={`pending-cash-${request.id}`}>
-                      <div className="group-row">
-                        <MemberAvatar
-                          name={
-                            group.members.find(
-                              (member) => member.id === request.member_id,
-                            )?.display_name ?? "Cassa"
-                          }
-                          tone={avatarTone(request.member_id ?? request.id)}
-                        />
-                        <div className="group-meta">
-                          <strong>
-                            {request.kind_label} · {money(request.amount)}
-                          </strong>
-                          <span className="muted small">
-                            {request.description || "Richiesta di cassa"}
-                          </span>
-                        </div>
-                        <div className="group-share-actions">
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={busy === `reject-${request.id}`}
-                            onClick={() =>
-                              void run(
-                                `reject-${request.id}`,
-                                () =>
-                                  api.rejectGroupCashRequest(
-                                    group.id,
-                                    request.id,
-                                  ),
-                                "Richiesta rifiutata.",
-                              )
+                  {pendingCashRequests.map((request) => {
+                    const { paidCents, paid, remaining } =
+                      cashRequestAmounts(request);
+                    return (
+                      <li key={`pending-cash-${request.id}`}>
+                        <div className="group-row">
+                          <MemberAvatar
+                            name={
+                              group.members.find(
+                                (member) => member.id === request.member_id,
+                              )?.display_name ?? "Cassa"
                             }
-                          >
-                            Rifiuta
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy === `approve-${request.id}`}
-                            onClick={() =>
-                              void run(
-                                `approve-${request.id}`,
-                                () =>
-                                  api.approveGroupCashRequest(
-                                    group.id,
-                                    request.id,
-                                  ),
-                                "Richiesta approvata.",
-                              )
-                            }
-                          >
-                            Approva
-                          </button>
+                            tone={avatarTone(request.member_id ?? request.id)}
+                          />
+                          <div className="group-meta">
+                            <strong>
+                              {request.kind_label} · {money(request.amount)}
+                            </strong>
+                            <span className="muted small">
+                              {request.description || "Richiesta di cassa"}
+                              {paidCents > 0
+                                ? ` · Pagato ${money(paid)}`
+                                : ""}
+                              {paidCents > 0 && remaining > 0
+                                ? ` · Residuo ${money(remaining)}`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="group-share-actions">
+                            <button
+                              type="button"
+                              className="secondary"
+                              disabled={busy === `reject-${request.id}`}
+                              onClick={() =>
+                                void run(
+                                  `reject-${request.id}`,
+                                  () =>
+                                    api.rejectGroupCashRequest(
+                                      group.id,
+                                      request.id,
+                                    ),
+                                  "Richiesta rifiutata.",
+                                )
+                              }
+                            >
+                              Rifiuta
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy === `approve-${request.id}`}
+                              onClick={() =>
+                                void run(
+                                  `approve-${request.id}`,
+                                  () =>
+                                    api.approveGroupCashRequest(
+                                      group.id,
+                                      request.id,
+                                    ),
+                                  "Richiesta approvata.",
+                                )
+                              }
+                            >
+                              Approva
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                   {contestedShares.map(({ expense, share }) => (
                     <li key={`contested-${share.id}`}>
                       <div className="group-row">

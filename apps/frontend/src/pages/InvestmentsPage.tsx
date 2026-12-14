@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Archive, X } from "lucide-react";
 import {
@@ -478,7 +478,7 @@ function PositionDetail({
   onDeleted,
 }: {
   position: InvestmentPosition;
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<boolean>;
   onDeleted: () => Promise<void>;
 }) {
   const [detail, setDetail] = useState<InvestmentPositionDetail | null>(null);
@@ -486,6 +486,7 @@ function PositionDetail({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
   const [editingPosition, setEditingPosition] = useState(false);
   const [operationForm, setOperationForm] = useState<{
     kind: InvestmentOperationKind;
@@ -503,10 +504,41 @@ function PositionDetail({
   const [identifier, setIdentifier] = useState(position.identifier);
   const [currentPrice, setCurrentPrice] = useState(position.current_price ?? "");
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadDetail = useCallback(async () => {
     const data = await api.investmentPosition(position.id);
-    setDetail(data);
+    if (mountedRef.current) setDetail(data);
   }, [position.id]);
+
+  async function refreshAfterMutation() {
+    let detailFailed = false;
+    let parentFailed = false;
+    try {
+      await loadDetail();
+    } catch {
+      detailFailed = true;
+    }
+    try {
+      const updated = await onChanged();
+      if (updated === false) parentFailed = true;
+    } catch {
+      parentFailed = true;
+    }
+    if (mountedRef.current) {
+      setRefreshWarning(
+        detailFailed || parentFailed
+          ? "L'operazione è riuscita, ma non è stato possibile aggiornare tutti i dati. Ricarica la pagina."
+          : null,
+      );
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -551,6 +583,7 @@ function PositionDetail({
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       const data: InvestmentPositionUpdatePayload = {
         name: name.trim(),
@@ -559,12 +592,15 @@ function PositionDetail({
         current_price: currentPrice.trim() ? currentPrice : null,
       };
       await api.updateInvestmentPosition(position.id, data);
-      setEditingPosition(false);
-      setMessage("Posizione aggiornata.");
-      await loadDetail();
-      await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Salvataggio non riuscito.");
+      setBusy(false);
+      return;
+    }
+    setEditingPosition(false);
+    setMessage("Posizione aggiornata.");
+    try {
+      await refreshAfterMutation();
     } finally {
       setBusy(false);
     }
@@ -574,14 +610,18 @@ function PositionDetail({
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       await api.updateInvestmentPosition(position.id, { archived: !archived });
-      setMessage(archived ? "Posizione riattivata." : "Posizione archiviata.");
-      setConfirmArchive(false);
-      await loadDetail();
-      await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Operazione non riuscita.");
+      setBusy(false);
+      return;
+    }
+    setMessage(archived ? "Posizione riattivata." : "Posizione archiviata.");
+    setConfirmArchive(false);
+    try {
+      await refreshAfterMutation();
     } finally {
       setBusy(false);
     }
@@ -591,28 +631,32 @@ function PositionDetail({
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       await api.deleteInvestmentPosition(position.id);
-      notify(`Posizione «${position.name}» eliminata.`, {
-        label: "Annulla",
-        onClick: () => {
-          api
-            .restoreTrash("position", position.id)
-            .then(() => onChanged())
-            .catch((err) =>
-              setError(
-                err instanceof Error ? err.message : "Ripristino non riuscito.",
-              ),
-            );
-        },
-      });
-      setConfirmDeletePosition(false);
-      await onDeleted();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Eliminazione non riuscita.");
-    } finally {
       setBusy(false);
+      return;
     }
+    notify(`Posizione «${position.name}» eliminata.`, {
+      label: "Annulla",
+      onClick: () => {
+        api
+          .restoreTrash("position", position.id)
+          .then(() => onChanged())
+          .catch((err) => {
+            if (mountedRef.current) {
+              setError(
+                err instanceof Error ? err.message : "Ripristino non riuscito.",
+              );
+            }
+          });
+      },
+    });
+    setConfirmDeletePosition(false);
+    setBusy(false);
+    await onDeleted();
   }
 
   async function submitOperation(
@@ -621,6 +665,7 @@ function PositionDetail({
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       if (operationForm?.editing) {
         const {
@@ -646,46 +691,56 @@ function PositionDetail({
         await api.createInvestmentOperation(position.id, payload);
         setMessage("Operazione registrata.");
       }
-      setOperationForm(null);
-      await loadDetail();
-      await onChanged();
-      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Operazione non riuscita.");
+      setBusy(false);
       return false;
+    }
+    setOperationForm(null);
+    try {
+      await refreshAfterMutation();
     } finally {
       setBusy(false);
     }
+    return true;
   }
 
   async function removeOperation(operation: InvestmentOperation) {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       await api.deleteInvestmentOperation(operation.id);
-      notify("Operazione eliminata; i totali sono stati ricalcolati.", {
-        label: "Annulla",
-        onClick: () => {
-          api
-            .restoreTrash("operation", operation.id)
-            .then(() => {
-              loadDetail();
-              onChanged();
-            })
-            .catch((err) =>
-              setError(
-                err instanceof Error ? err.message : "Ripristino non riuscito.",
-              ),
-            );
-        },
-      });
-      setConfirmDeleteOperation(null);
-      setMessage("Operazione eliminata; i totali sono stati ricalcolati.");
-      await loadDetail();
-      await onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Eliminazione non riuscita.");
+      setBusy(false);
+      return;
+    }
+    notify("Operazione eliminata; i totali sono stati ricalcolati.", {
+      label: "Annulla",
+      onClick: () => {
+        api
+          .restoreTrash("operation", operation.id)
+          .then(() => {
+            if (mountedRef.current) {
+              setMessage("Operazione ripristinata.");
+            }
+            return refreshAfterMutation();
+          })
+          .catch((err) => {
+            if (mountedRef.current) {
+              setError(
+                err instanceof Error ? err.message : "Ripristino non riuscito.",
+              );
+            }
+          });
+      },
+    });
+    setConfirmDeleteOperation(null);
+    setMessage("Operazione eliminata; i totali sono stati ricalcolati.");
+    try {
+      await refreshAfterMutation();
     } finally {
       setBusy(false);
     }
@@ -746,6 +801,7 @@ function PositionDetail({
       </div>
 
       {message && <p className="notice success">{message}</p>}
+      {refreshWarning && <p className="notice warning">{refreshWarning}</p>}
       {error && <p className="error">{error}</p>}
       {archived && (
         <p className="notice warning">
@@ -1054,6 +1110,7 @@ export function InvestmentsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const [portfolioData, accountsData, savingsData] = await Promise.all([
@@ -1141,11 +1198,20 @@ export function InvestmentsPage() {
     }
   }
 
-  async function reload() {
+  async function reload(): Promise<boolean> {
     try {
       await refresh();
+      setRefreshWarning(null);
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Aggiornamento non riuscito.");
+      const detail =
+        err instanceof Error
+          ? err.message
+          : "Aggiornamento non riuscito.";
+      setRefreshWarning(
+        `L'operazione è riuscita, ma il ricaricamento dei dati non è riuscito (${detail}). Ricarica la pagina.`,
+      );
+      return false;
     }
   }
 
@@ -1154,16 +1220,21 @@ export function InvestmentsPage() {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
     try {
       const [kind, rawId] = sourceChoice.split(":");
       const id = rawId ? Number(rawId) : null;
       await api.setInvestmentSource(
         kind === "savings" ? { savings: id } : { account: id },
       );
-      setMessage("Fonte degli investimenti aggiornata.");
-      await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Salvataggio non riuscito.");
+      setBusy(false);
+      return;
+    }
+    setMessage("Fonte degli investimenti aggiornata.");
+    try {
+      await reload();
     } finally {
       setBusy(false);
     }
@@ -1175,16 +1246,21 @@ export function InvestmentsPage() {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setRefreshWarning(null);
+    let position: InvestmentPosition;
     try {
-      const position = await api.createInvestmentPosition(payload);
-      setShowNew(false);
-      setMessage(`Posizione "${position.name}" creata.`);
-      await reload();
-      setSelectedId(position.id);
-      return true;
+      position = await api.createInvestmentPosition(payload);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Creazione non riuscita.");
+      setBusy(false);
       return false;
+    }
+    setShowNew(false);
+    setMessage(`Posizione "${position.name}" creata.`);
+    try {
+      const refreshed = await reload();
+      if (refreshed) setSelectedId(position.id);
+      return true;
     } finally {
       setBusy(false);
     }
@@ -1226,6 +1302,7 @@ export function InvestmentsPage() {
         </div>      </section>
 
       {message && <p className="notice success">{message}</p>}
+      {refreshWarning && <p className="notice warning">{refreshWarning}</p>}
       {error && <p className="error">{error}</p>}
 
       {showNew && (

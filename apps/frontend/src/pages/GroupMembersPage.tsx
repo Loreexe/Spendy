@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api,
@@ -50,6 +57,12 @@ export function GroupMembersPage() {
   const [groupName, setGroupName] = useState("");
   const [defaultAccountId, setDefaultAccountId] = useState("");
   const [personalAccountId, setPersonalAccountId] = useState("");
+  const dirtyRef = useRef({
+    groupName: false,
+    defaultAccount: false,
+    personalAccount: false,
+  });
+  const loadedGroupIdRef = useRef<number | null>(null);
 
   const load = useCallback(
     async (silent = false) => {
@@ -57,6 +70,14 @@ export function GroupMembersPage() {
         setError("Gruppo non valido.");
         setLoading(false);
         return;
+      }
+      if (loadedGroupIdRef.current !== groupId) {
+        loadedGroupIdRef.current = groupId;
+        dirtyRef.current = {
+          groupName: false,
+          defaultAccount: false,
+          personalAccount: false,
+        };
       }
       if (!silent) setLoading(true);
       try {
@@ -69,27 +90,33 @@ export function GroupMembersPage() {
           (account) => !account.archived,
         );
         setPersonalAccounts(activePersonal);
-        setGroupName(groupData.name);
+        if (!dirtyRef.current.groupName) {
+          setGroupName(groupData.name);
+        }
         const activeGroupAccounts = groupData.accounts.filter(
           (account) => !account.archived,
         );
-        setDefaultAccountId(
-          activeGroupAccounts.some(
-            (account) => account.id === groupData.default_account?.id,
-          )
-            ? String(groupData.default_account?.id)
-            : "",
-        );
+        if (!dirtyRef.current.defaultAccount) {
+          setDefaultAccountId(
+            activeGroupAccounts.some(
+              (account) => account.id === groupData.default_account?.id,
+            )
+              ? String(groupData.default_account?.id)
+              : "",
+          );
+        }
         const own = groupData.members.find(
           (member) => member.user === user?.id && member.is_active,
         );
-        setPersonalAccountId(
-          activePersonal.some(
-            (account) => account.id === own?.personal_account,
-          )
-            ? String(own?.personal_account)
-            : "",
-        );
+        if (!dirtyRef.current.personalAccount) {
+          setPersonalAccountId(
+            activePersonal.some(
+              (account) => account.id === own?.personal_account,
+            )
+              ? String(own?.personal_account)
+              : "",
+          );
+        }
         if (isAdminRole(groupData.role)) {
           try {
             const invitationData = await api.groupInvitationsForGroup(groupId);
@@ -137,12 +164,14 @@ export function GroupMembersPage() {
     key: string,
     action: () => Promise<unknown>,
     success: string,
+    onSuccess?: () => void,
   ): Promise<boolean> {
     setBusy(key);
     setActionError(null);
     setMessage(null);
     try {
       await action();
+      onSuccess?.();
       setMessage(success);
       setConfirmState(null);
       await load(true);
@@ -189,6 +218,8 @@ export function GroupMembersPage() {
           ? Number(defaultAccountId)
           : null,
       });
+      dirtyRef.current.groupName = false;
+      dirtyRef.current.defaultAccount = false;
       notify("Gruppo aggiornato.");
       await load(true);
     } catch (err) {
@@ -210,6 +241,9 @@ export function GroupMembersPage() {
             : null,
         }),
       "Conto personale aggiornato.",
+      () => {
+        dirtyRef.current.personalAccount = false;
+      },
     );
   }
 
@@ -499,7 +533,10 @@ export function GroupMembersPage() {
                 Conto usato nel gruppo
                 <select
                   value={personalAccountId}
-                  onChange={(event) => setPersonalAccountId(event.target.value)}
+                  onChange={(event) => {
+                    dirtyRef.current.personalAccount = true;
+                    setPersonalAccountId(event.target.value);
+                  }}
                 >
                   <option value="">Nessun conto predefinito</option>
                   {personalAccounts.map((account) => (
@@ -549,7 +586,10 @@ export function GroupMembersPage() {
                   Nome
                   <input
                     value={groupName}
-                    onChange={(event) => setGroupName(event.target.value)}
+                    onChange={(event) => {
+                      dirtyRef.current.groupName = true;
+                      setGroupName(event.target.value);
+                    }}
                     maxLength={100}
                     required
                   />
@@ -558,9 +598,10 @@ export function GroupMembersPage() {
                   Conto predefinito
                   <select
                     value={defaultAccountId}
-                    onChange={(event) =>
-                      setDefaultAccountId(event.target.value)
-                    }
+                    onChange={(event) => {
+                      dirtyRef.current.defaultAccount = true;
+                      setDefaultAccountId(event.target.value);
+                    }}
                   >
                     <option value="">Nessun conto predefinito</option>
                     {group.accounts

@@ -29,10 +29,14 @@ export function DashboardPage() {
   const [series, setSeries] = useState<DashboardSeries | null>(null);
   const [start, setStart] = useState(firstOfMonthISO());
   const [end, setEnd] = useState(todayISO());
+  const [draftStart, setDraftStart] = useState(start);
+  const [draftEnd, setDraftEnd] = useState(end);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
   const load = useCallback(async (from: string, to: string) => {
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
     try {
@@ -40,12 +44,14 @@ export function DashboardPage() {
         api.dashboard(from, to),
         api.dashboardSeries(from, to),
       ]);
+      if (seq !== requestSeq.current) return;
       setData(dashboardData);
       setSeries(seriesData);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(err instanceof Error ? err.message : "Caricamento non riuscito.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, []);
 
@@ -53,13 +59,36 @@ export function DashboardPage() {
     if (user && !user.is_global_admin) {
       void load(start, end);
     } else {
+      requestSeq.current += 1;
       setLoading(false);
     }
+    return () => {
+      requestSeq.current += 1;
+    };
   }, [load, start, end, user]);
 
   function applyPreset(from: string, to: string) {
-    setStart(from);
-    setEnd(to);
+    setDraftStart(from);
+    setDraftEnd(to);
+    if (from !== start || to !== end) {
+      setStart(from);
+      setEnd(to);
+    }
+  }
+
+  const rangeMessage =
+    !draftStart || !draftEnd
+      ? "Indica sia la data iniziale sia la data finale."
+      : draftStart > draftEnd
+        ? "La data iniziale non può essere successiva alla data finale."
+        : null;
+  const rangeInvalid = rangeMessage !== null;
+  const draftChanged = draftStart !== start || draftEnd !== end;
+
+  function applyRange() {
+    if (rangeInvalid || !draftChanged) return;
+    setStart(draftStart);
+    setEnd(draftEnd);
   }
 
   function previousMonthData() {
@@ -189,8 +218,9 @@ export function DashboardPage() {
             <input
               type="date"
               aria-label="Data iniziale"
-              value={start}
-              onChange={(event) => setStart(event.target.value)}
+              value={draftStart}
+              onChange={(event) => setDraftStart(event.target.value)}
+              aria-invalid={rangeInvalid || undefined}
             />
           </label>
           <span className="dash-range-sep" aria-hidden="true">
@@ -201,19 +231,27 @@ export function DashboardPage() {
             <input
               type="date"
               aria-label="Data finale"
-              value={end}
-              onChange={(event) => setEnd(event.target.value)}
+              value={draftEnd}
+              onChange={(event) => setDraftEnd(event.target.value)}
+              aria-invalid={rangeInvalid || undefined}
             />
           </label>
           <button
             type="button"
             className="secondary dash-apply"
-            onClick={() => void load(start, end)}
+            onClick={applyRange}
+            disabled={rangeInvalid || !draftChanged || loading}
           >
             Applica
           </button>
         </div>
       </section>
+
+      {rangeMessage && (
+        <p className="error-text" role="alert">
+          {rangeMessage}
+        </p>
+      )}
 
       <div
         className={`dash-content${loading && data ? " is-updating" : ""}`}
@@ -234,6 +272,7 @@ export function DashboardPage() {
               type="button"
               className="secondary small-button"
               onClick={() => void load(start, end)}
+              disabled={loading}
             >
               Riprova
             </button>

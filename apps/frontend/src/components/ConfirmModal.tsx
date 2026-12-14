@@ -27,6 +27,7 @@ export function ConfirmModal({
   const summaryId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
 
   // Focus iniziale su "Annulla" e ripristino sull'elemento precedente.
   useEffect(() => {
@@ -42,12 +43,12 @@ export function ConfirmModal({
     };
   }, []);
 
-  // Esc chiude; Tab e Shift+Tab ciclano dentro la finestra.
+  // Esc chiude (tranne durante un'operazione in corso); Tab e Shift+Tab ciclano dentro la finestra.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCancel();
+        if (!busy) onCancel();
         return;
       }
       if (event.key !== "Tab") return;
@@ -76,10 +77,21 @@ export function ConfirmModal({
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onCancel]);
+  }, [onCancel, busy]);
 
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <div
+      className="modal-backdrop"
+      onPointerDown={(event) => {
+        backdropPointerDownRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const startedOnBackdrop = backdropPointerDownRef.current;
+        backdropPointerDownRef.current = false;
+        if (startedOnBackdrop && !busy) onCancel();
+      }}
+    >
       <div
         ref={dialogRef}
         className="modal"
@@ -108,7 +120,9 @@ export function ConfirmModal({
             type="button"
             className="danger"
             disabled={busy}
-            onClick={onConfirm}
+            onClick={() => {
+              if (!busy) onConfirm();
+            }}
           >
             {busy ? (busyLabel ?? `${confirmLabel}…`) : confirmLabel}
           </button>
@@ -117,7 +131,9 @@ export function ConfirmModal({
             type="button"
             className="secondary"
             disabled={busy}
-            onClick={onCancel}
+            onClick={() => {
+              if (!busy) onCancel();
+            }}
           >
             Annulla
           </button>

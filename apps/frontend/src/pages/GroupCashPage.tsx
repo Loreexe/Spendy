@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
+  ApiError,
   api,
   errorText,
   type AccountColor,
@@ -33,6 +34,27 @@ import { formatDate, money, todayISO } from "../format";
 
 function isAdminRole(role: string | null): boolean {
   return role === "admin" || role === "permanent_admin";
+}
+
+type GroupAccountWithMovements = GroupAccount & {
+  has_movements?: boolean;
+};
+
+function hasConfirmedNoMovements(account: GroupAccount): boolean {
+  return (account as GroupAccountWithMovements).has_movements === false;
+}
+
+function cashRequestAmounts(request: GroupCashRequest) {
+  const amountCents = Math.round(Number(request.amount) * 100);
+  const paidCents = Math.max(
+    0,
+    Math.round(Number(request.paid_amount ?? "0") * 100),
+  );
+  return {
+    paidCents,
+    paid: paidCents / 100,
+    remaining: Math.max(0, amountCents - paidCents) / 100,
+  };
 }
 
 export function GroupCashPage() {
@@ -280,7 +302,19 @@ export function GroupCashPage() {
       notify("Conto eliminato.");
       await load(true);
     } catch (err) {
-      setActionError(errorText(err, "Eliminazione non riuscita."));
+      const message = errorText(err, "Eliminazione non riuscita.");
+      const hasMovements =
+        err instanceof ApiError &&
+        err.status === 400 &&
+        (err.code === "has_movements" ||
+          message.toLowerCase().includes("moviment"));
+      if (hasMovements) {
+        setActionError(
+          "Il conto ha movimenti e non può essere eliminato: puoi solo archiviarlo.",
+        );
+      } else {
+        setActionError(message);
+      }
     } finally {
       setBusy(null);
     }
@@ -524,18 +558,20 @@ export function GroupCashPage() {
                               Riattiva
                             </button>
                           )}
-                          {admin && Number(account.balance) === 0 && (
-                            <button
-                              type="button"
-                              className="danger"
-                              onClick={() => {
-                                setActionError(null);
-                                setDeleteTarget(account);
-                              }}
-                            >
-                              Elimina
-                            </button>
-                          )}
+                          {admin &&
+                            Number(account.balance) === 0 &&
+                            hasConfirmedNoMovements(account) && (
+                              <button
+                                type="button"
+                                className="danger"
+                                onClick={() => {
+                                  setActionError(null);
+                                  setDeleteTarget(account);
+                                }}
+                              >
+                                Elimina
+                              </button>
+                            )}
                         </div>
                       </div>
                     </div>
@@ -558,6 +594,8 @@ export function GroupCashPage() {
                   const member = group.members.find(
                     (entry) => entry.id === request.member_id,
                   );
+                  const { paidCents, paid, remaining } =
+                    cashRequestAmounts(request);
                   return (
                     <li key={request.id}>
                       <div className="group-row">
@@ -574,6 +612,14 @@ export function GroupCashPage() {
                             {request.description || "Richiesta di cassa"} ·{" "}
                             {formatDate(request.date)}
                           </span>
+                          {paidCents > 0 && (
+                            <span className="muted small">
+                              Pagato: {money(paid)}
+                              {remaining > 0 && request.status === "pending"
+                                ? ` · Residuo: ${money(remaining)}`
+                                : ""}
+                            </span>
+                          )}
                         </div>
                         <span className={cashBadgeClass(request.status)}>
                           {request.status_label}

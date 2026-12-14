@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,11 +55,14 @@ import com.loreexe.spendy.data.model.GroupInvitationDto
 import com.loreexe.spendy.data.model.GroupNotificationDto
 import com.loreexe.spendy.data.model.GroupSummaryDto
 import com.loreexe.spendy.ui.components.EmptyState
+import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatIsoDateItalian
 import com.loreexe.spendy.util.parseMoneyToCents
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -84,6 +88,8 @@ data class GroupsUiState(
     val notifications: List<GroupNotificationDto> = emptyList(),
     val localMode: Boolean = false,
     val error: String? = null,
+    val sectionErrors: Map<String, String> = emptyMap(),
+    val actionError: String? = null,
     val message: String? = null,
     val saving: Boolean = false,
     val createOpen: Boolean = false,
@@ -99,84 +105,192 @@ class GroupsViewModel @Inject constructor(
     )
     val state: StateFlow<GroupsUiState> = _state.asStateFlow()
 
+    private var loadJob: Job? = null
+    private val gate = LatestRequestGate()
+    private var lastMeId: Int? = null
+    private var loadedOnce = false
+
     init { load() }
+
+    /** Ricarica al ritorno dal dettaglio o al resume, senza skeleton inutile. */
+    fun onActive() {
+        if (_state.value.localMode) return
+        if (loadJob?.isActive == true) return
+        loadInternal(showLoading = !loadedOnce)
+    }
 
     fun load() {
         if (_state.value.localMode) {
+            loadedOnce = true
             _state.update { it.copy(loading = false) }
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            val me = repository.me().getOrNull()
-            val groups = repository.groups()
-            groups.onFailure { error ->
-                _state.update { it.copy(loading = false, error = error.message) }
+        loadInternal(showLoading = !loadedOnce)
+    }
+
+    fun retry() = load()
+
+    private fun loadInternal(showLoading: Boolean) {
+        loadJob?.cancel()
+        val request = gate.begin()
+        loadJob = viewModelScope.launch {
+            if (showLoading) {
+                _state.update { it.copy(loading = true, error = null) }
+            } else {
+                _state.update { it.copy(error = null) }
+            }
+            val previous = _state.value
+            val meResult = repository.me()
+            meResult.onSuccess { user -> lastMeId = user?.id ?: lastMeId }
+            val meId = meResult.getOrNull()?.id ?: lastMeId
+            val groupsResult = repository.groups()
+            if (!gate.isCurrent(request)) return@launch
+            if (groupsResult.isFailure) {
+                val message = groupsResult.exceptionOrNull()?.message
+                    ?: "Errore nel caricamento dei gruppi."
+                val hasData = previous.cards.isNotEmpty() ||
+                    previous.invitations.isNotEmpty() ||
+                    previous.notifications.isNotEmpty()
+                loadedOnce = true
+                _state.update {
+                    if (hasData) {
+                        it.copy(
+                            loading = false,
+                            error = null,
+                            sectionErrors = it.sectionErrors + ("Gruppi" to message),
+                        )
+                    } else {
+                        it.copy(
+                            loading = false,
+                            error = message,
+                            sectionErrors = emptyMap(),
+                        )
+                    }
+                }
                 return@launch
             }
-            val cards = coroutineScope {
-                groups.getOrThrow().map { group ->
+            val summaries = groupsResult.getOrThrow()
+            val previousById = previous.cards.associateBy { it.summary.id }
+            val newErrors = mutableMapOf<String, String>()
+            meResult.onFailure {
+                newErrors["Profilo"] = it.message ?: "Profilo non aggiornato."
+            }
+            coroutineScope {
+                val invitationsAsync = async { repository.invitations() }
+                val notificationsAsync = async { repository.notifications() }
+                val cardsAsync = summaries.map { group ->
                     async {
-                        val detail = repository.group(group.id).getOrNull()
-                        val expenses = repository.expenses(group.id).getOrNull().orEmpty()
+                        val localErrors = mutableMapOf<String, String>()
+                        val prev = previousById[group.id]
+                        val detailResult = repository.group(group.id)
+                        val expensesResult = repository.expenses(group.id)
+                        val detail = GroupLoadPolicy.merge(
+                            previous = prev?.detail,
+                            result = detailResult,
+                            errors = localErrors,
+                            section = "Dettaglio ${group.name}",
+                            fallbackMessage = "Dettaglio non aggiornato.",
+                        )
                         val ownMember = detail?.members?.firstOrNull {
-                            it.isActive && it.user == me?.id
+                            it.isActive && it.user == meId
                         }
-                        GroupListCard(
-                            summary = group,
-                            detail = detail,
-                            pendingShares = ownMember?.let { member ->
+                        var computedPending: Int? = null
+                        expensesResult.onSuccess { expenses ->
+                            computedPending = ownMember?.let { member ->
                                 expenses.sumOf { expense ->
                                     expense.shares.count { share ->
                                         share.debtorMemberId == member.id &&
                                             share.status == "pending"
                                     }
                                 }
-                            } ?: 0,
-                            netCents = parseMoneyToCents(
+                            } ?: 0
+                        }.onFailure { error ->
+                            localErrors["Spese ${group.name}"] =
+                                error.message ?: "Spese non aggiornate."
+                        }
+                        val netCents = if (detailResult.isSuccess) {
+                            parseMoneyToCents(
                                 detail?.balances?.members
-                                    ?.firstOrNull { it.userId == me?.id }
+                                    ?.firstOrNull { it.userId == meId }
                                     ?.net,
-                            ),
-                            cashCents = parseMoneyToCents(detail?.balances?.total),
-                        )
+                            )
+                        } else {
+                            prev?.netCents ?: 0L
+                        }
+                        val cashCents = if (detailResult.isSuccess) {
+                            parseMoneyToCents(detail?.balances?.total)
+                        } else {
+                            prev?.cashCents ?: 0L
+                        }
+                        val pendingShares = computedPending ?: prev?.pendingShares ?: 0
+                        GroupListCard(
+                            summary = group,
+                            detail = detail,
+                            pendingShares = pendingShares,
+                            netCents = netCents,
+                            cashCents = cashCents,
+                        ) to localErrors
                     }
-                }.awaitAll()
-            }
-            val invitations = repository.invitations().getOrDefault(emptyList())
-            val notifications = repository.notifications().getOrDefault(emptyList())
-            _state.update {
-                it.copy(
-                    loading = false,
-                    cards = cards,
-                    invitations = invitations,
-                    notifications = notifications,
-                    error = null,
+                }
+                val invitationsResult = invitationsAsync.await()
+                val notificationsResult = notificationsAsync.await()
+                if (!gate.isCurrent(request)) return@coroutineScope
+                val cardsWithErrors = cardsAsync.awaitAll()
+                cardsWithErrors.forEach { (_, errors) -> newErrors.putAll(errors) }
+                val invitations = GroupLoadPolicy.merge(
+                    previous = previous.invitations,
+                    result = invitationsResult,
+                    errors = newErrors,
+                    section = "Inviti",
+                    fallbackMessage = "Inviti non aggiornati.",
                 )
+                val notifications = GroupLoadPolicy.merge(
+                    previous = previous.notifications,
+                    result = notificationsResult,
+                    errors = newErrors,
+                    section = "Notifiche",
+                    fallbackMessage = "Notifiche non aggiornate.",
+                )
+                loadedOnce = true
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        cards = cardsWithErrors.map { pair -> pair.first },
+                        invitations = invitations,
+                        notifications = notifications,
+                        error = null,
+                        sectionErrors = newErrors,
+                    )
+                }
             }
         }
     }
 
-    fun openCreate() = _state.update { it.copy(createOpen = true, message = null) }
-    fun closeCreate() = _state.update { it.copy(createOpen = false) }
+    fun openCreate() = _state.update {
+        it.copy(createOpen = true, message = null, actionError = null)
+    }
+    fun closeCreate() {
+        if (_state.value.saving) return
+        _state.update { it.copy(createOpen = false) }
+    }
 
     fun createGroup(name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.createGroup(name.trim())
                 .onSuccess {
                     _state.update {
                         it.copy(saving = false, createOpen = false, message = "Gruppo creato.")
                     }
-                    load()
+                    loadInternal(showLoading = false)
                 }
                 .onFailure { error ->
                     _state.update {
                         it.copy(
                             saving = false,
                             createOpen = false,
-                            error = error.message,
+                            actionError = error.message ?: "Creazione non riuscita.",
                         )
                     }
                 }
@@ -185,43 +299,66 @@ class GroupsViewModel @Inject constructor(
 
     fun acceptInvitation(invitation: GroupInvitationDto) {
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.acceptInvitation(invitation.id)
                 .onSuccess {
                     _state.update {
                         it.copy(saving = false, message = "Invito accettato.")
                     }
-                    load()
+                    loadInternal(showLoading = false)
                 }
                 .onFailure { error ->
-                    _state.update { it.copy(saving = false, error = error.message) }
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            actionError = error.message ?: "Operazione non riuscita.",
+                        )
+                    }
                 }
         }
     }
 
     fun declineInvitation(invitation: GroupInvitationDto) {
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.declineInvitation(invitation.id)
                 .onSuccess {
                     _state.update {
                         it.copy(saving = false, message = "Invito rifiutato.")
                     }
-                    load()
+                    loadInternal(showLoading = false)
                 }
                 .onFailure { error ->
-                    _state.update { it.copy(saving = false, error = error.message) }
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            actionError = error.message ?: "Operazione non riuscita.",
+                        )
+                    }
                 }
         }
     }
 
     fun markNotificationsRead() {
         viewModelScope.launch {
-            repository.markNotificationsRead().onSuccess { load() }
+            repository.markNotificationsRead()
+                .onSuccess { loadInternal(showLoading = false) }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Operazione non riuscita.")
+                    }
+                }
+        }
+    }
+
+    fun removeLocal(groupId: Int) {
+        _state.update { state ->
+            state.copy(cards = state.cards.filterNot { it.summary.id == groupId })
         }
     }
 
     fun clearMessage() = _state.update { it.copy(message = null) }
+    fun clearActionError() = _state.update { it.copy(actionError = null) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -229,9 +366,18 @@ class GroupsViewModel @Inject constructor(
 fun GroupsScreen(
     onBack: () -> Unit,
     onOpenGroup: (Int) -> Unit,
+    removedGroupId: Int? = null,
+    onRemovedConsumed: () -> Unit = {},
     viewModel: GroupsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    RefreshWhenActive { viewModel.onActive() }
+    LaunchedEffect(removedGroupId) {
+        if (removedGroupId != null) {
+            viewModel.removeLocal(removedGroupId)
+            onRemovedConsumed()
+        }
+    }
     val unread = state.notifications.count { !it.isRead }
 
     Scaffold(
@@ -306,6 +452,52 @@ fun GroupsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item { BetaNotice() }
+                GroupLoadPolicy.summary(state.sectionErrors)?.let { warning ->
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    warning,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                TextButton(onClick = viewModel::retry) { Text("Riprova") }
+                            }
+                        }
+                    }
+                }
+                state.actionError?.let { error ->
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    error,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                                TextButton(onClick = viewModel::clearActionError) {
+                                    Text("Chiudi")
+                                }
+                            }
+                        }
+                    }
+                }
                 state.message?.let { message ->
                     item {
                         Card(

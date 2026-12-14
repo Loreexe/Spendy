@@ -301,8 +301,24 @@ export function GroupsPage() {
                     const own = bundle.detail?.balances.members.find(
                       (entry) => entry.user_id === user?.id,
                     );
+                    const net = own ? Number(own.net) : null;
                     const pending = pendingShares(bundle, user?.id).length;
                     const accounts = bundle.detail?.accounts ?? [];
+                    const badge =
+                      net === null
+                        ? { className: "badge", label: "Saldo non disponibile" }
+                        : net > 0
+                          ? { className: "badge ok", label: "A tuo favore" }
+                          : net < 0
+                            ? { className: "badge pending", label: "Da coprire" }
+                            : pending > 0
+                              ? {
+                                  className: "badge pending",
+                                  label: `${pending} ${
+                                    pending === 1 ? "quota" : "quote"
+                                  }`,
+                                }
+                              : { className: "badge ok", label: "In pari" };
                     return (
                       <li className="feed-card" key={bundle.group.id}>
                         <div className="feed-head">
@@ -321,11 +337,13 @@ export function GroupsPage() {
                           </div>
                           <strong
                             className={
-                              Number(own?.net ?? 0) > 0
-                                ? "positive"
-                                : Number(own?.net ?? 0) < 0
-                                  ? "negative"
-                                  : "muted"
+                              net === null
+                                ? "muted"
+                                : net > 0
+                                  ? "positive"
+                                  : net < 0
+                                    ? "negative"
+                                    : "muted"
                             }
                           >
                             {own ? signedMoney(own.net) : "—"}
@@ -344,11 +362,9 @@ export function GroupsPage() {
                             : ""}
                         </div>
                         <div className="feed-foot">
-                          {pending > 0 ? (
-                            <span className="badge pending">{pending} quote</span>
-                          ) : (
-                            <span className="badge ok">In pari</span>
-                          )}
+                          <span className={badge.className}>
+                            {badge.label}
+                          </span>
                           <Link
                             to={`/groups/${bundle.group.id}`}
                             className="button secondary"

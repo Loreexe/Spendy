@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +72,20 @@ import java.time.LocalDate
 
 private val groupTabs = listOf("Bacheca", "Saldi", "Cassa", "Membri")
 
+private const val EXPENSES_PREVIEW = 12
+private const val SETTLEMENTS_PREVIEW = 10
+private const val CASH_PREVIEW = 10
+
+/** Anteprima espandibile: «Mostra tutti» mostra sempre l'elenco completo con il conteggio. */
+private fun <T> previewItems(items: List<T>, expanded: Boolean, limit: Int): List<T> =
+    if (expanded || items.size <= limit) items else items.subList(0, limit)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GroupDetailScreen(
     groupId: Int,
     onBack: () -> Unit,
+    onGroupExited: (Int) -> Unit = { onBack() },
     viewModel: GroupDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -89,9 +99,12 @@ fun GroupDetailScreen(
     var confirmTransfer by remember { mutableStateOf<GroupMemberDto?>(null) }
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmDeleteGroup by remember { mutableStateOf(false) }
+    var showAllExpenses by rememberSaveable { mutableStateOf(false) }
+    var showAllSettlements by rememberSaveable { mutableStateOf(false) }
+    var showAllCash by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.exited) {
-        if (state.exited) onBack()
+        if (state.exited) onGroupExited(groupId)
     }
 
     Scaffold(
@@ -171,6 +184,27 @@ fun GroupDetailScreen(
                 state.message?.let { message ->
                     MessageCard(message, onClose = viewModel::clearMessage)
                 }
+                GroupLoadPolicy.summary(state.sectionErrors)?.let { warning ->
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                warning,
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(onClick = viewModel::retry) { Text("Riprova") }
+                        }
+                    }
+                }
                 state.error?.let { error ->
                     Card(
                         colors = CardDefaults.cardColors(
@@ -188,6 +222,7 @@ fun GroupDetailScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                            TextButton(onClick = viewModel::retry) { Text("Riprova") }
                         }
                     }
                 }
@@ -202,6 +237,12 @@ fun GroupDetailScreen(
                             admin = admin,
                             ownMember = ownMember,
                             viewModel = viewModel,
+                            showAllExpenses = showAllExpenses,
+                            onShowAllExpenses = { showAllExpenses = true },
+                            showAllSettlements = showAllSettlements,
+                            onShowAllSettlements = { showAllSettlements = true },
+                            showAllCash = showAllCash,
+                            onShowAllCash = { showAllCash = true },
                             onDeleteExpense = { confirmDeleteExpense = it },
                         )
                         1 -> saldiContent(
@@ -214,6 +255,8 @@ fun GroupDetailScreen(
                             admin = admin,
                             ownMember = ownMember,
                             viewModel = viewModel,
+                            showAllCash = showAllCash,
+                            onShowAllCash = { showAllCash = true },
                         )
                         else -> membriContent(
                             state = state,
@@ -406,6 +449,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
     admin: Boolean,
     ownMember: GroupMemberDto?,
     viewModel: GroupDetailViewModel,
+    showAllExpenses: Boolean,
+    onShowAllExpenses: () -> Unit,
+    showAllSettlements: Boolean,
+    onShowAllSettlements: () -> Unit,
+    showAllCash: Boolean,
+    onShowAllCash: () -> Unit,
     onDeleteExpense: (GroupExpenseDto) -> Unit,
 ) {
     val group = state.group ?: return
@@ -547,7 +596,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
-                state.expenses.take(12).forEach { expense ->
+                val visible = previewItems(state.expenses, showAllExpenses, EXPENSES_PREVIEW)
+                visible.forEach { expense ->
                     ExpenseRow(
                         expense = expense,
                         ownMember = ownMember,
@@ -557,6 +607,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
                         onApprove = { viewModel.approveExpense(expense.id) },
                         onDelete = { onDeleteExpense(expense) },
                     )
+                }
+                if (!showAllExpenses && state.expenses.size > EXPENSES_PREVIEW) {
+                    TextButton(onClick = onShowAllExpenses) {
+                        Text("Mostra tutti (${state.expenses.size})")
+                    }
                 }
             }
         }
@@ -571,8 +626,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
-                state.settlements.take(10).forEach { settlement ->
+                val visible = previewItems(
+                    state.settlements,
+                    showAllSettlements,
+                    SETTLEMENTS_PREVIEW,
+                )
+                visible.forEach { settlement ->
                     SettlementRow(settlement)
+                }
+                if (!showAllSettlements && state.settlements.size > SETTLEMENTS_PREVIEW) {
+                    TextButton(onClick = onShowAllSettlements) {
+                        Text("Mostra tutti (${state.settlements.size})")
+                    }
                 }
             }
         }
@@ -587,7 +652,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
-                state.cashRequests.take(10).forEach { request ->
+                val visible = previewItems(state.cashRequests, showAllCash, CASH_PREVIEW)
+                visible.forEach { request ->
                     CashRequestRow(
                         request = request,
                         ownMember = ownMember,
@@ -597,6 +663,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bachecaContent(
                         onReject = { viewModel.rejectCashRequest(request.id) },
                         onCancel = { viewModel.cancelCashRequest(request.id) },
                     )
+                }
+                if (!showAllCash && state.cashRequests.size > CASH_PREVIEW) {
+                    TextButton(onClick = onShowAllCash) {
+                        Text("Mostra tutti (${state.cashRequests.size})")
+                    }
                 }
             }
         }
@@ -699,6 +770,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cassaContent(
     admin: Boolean,
     ownMember: GroupMemberDto?,
     viewModel: GroupDetailViewModel,
+    showAllCash: Boolean,
+    onShowAllCash: () -> Unit,
 ) {
     val group = state.group ?: return
     val activeAccounts = group.accounts.filterNot { it.archived }
@@ -801,7 +874,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cassaContent(
                     style = MaterialTheme.typography.bodySmall,
                 )
             } else {
-                state.cashRequests.take(10).forEach { request ->
+                val visible = previewItems(state.cashRequests, showAllCash, CASH_PREVIEW)
+                visible.forEach { request ->
                     CashRequestRow(
                         request = request,
                         ownMember = ownMember,
@@ -811,6 +885,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.cassaContent(
                         onReject = { viewModel.rejectCashRequest(request.id) },
                         onCancel = { viewModel.cancelCashRequest(request.id) },
                     )
+                }
+                if (!showAllCash && state.cashRequests.size > CASH_PREVIEW) {
+                    TextButton(onClick = onShowAllCash) {
+                        Text("Mostra tutti (${state.cashRequests.size})")
+                    }
                 }
             }
         }

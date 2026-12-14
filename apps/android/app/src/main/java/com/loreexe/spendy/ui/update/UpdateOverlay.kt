@@ -57,10 +57,13 @@ fun UpdateOverlay(
     release: AppRelease,
     onDownload: () -> Unit,
     onIgnore: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val title = stringResource(R.string.update_eyebrow)
     Dialog(
-        onDismissRequest = onIgnore,
+        // Indietro/tocco fuori chiude solo per questa sessione (AND-SYS-12);
+        // «Ignora» resta l'azione esplicita che salva la versione.
+        onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnBackPress = true,

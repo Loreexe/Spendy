@@ -15,9 +15,12 @@ import {
   type ImportRow,
   type ImportRowInput,
 } from "../api";
+import { ConfirmModal } from "../components/ConfirmModal";
 import { money } from "../format";
 
 type Step = "upload" | "review" | "summary" | "done";
+
+type EditableRow = ImportRowInput & { rowKey: number };
 
 function toInput(row: ImportRow): ImportRowInput {
   const time = row.time?.trim();
@@ -36,7 +39,15 @@ function toInput(row: ImportRow): ImportRowInput {
 function sanitizeRows(rows: ImportRowInput[]): ImportRowInput[] {
   return rows.map((row) => {
     const time = row.time?.trim();
-    return time ? { ...row, time } : { ...row, time: undefined };
+    return {
+      date: row.date,
+      time: time || undefined,
+      description: row.description,
+      category: row.category,
+      account: row.account,
+      amount: row.amount,
+      not_duplicate: row.not_duplicate,
+    };
   });
 }
 
@@ -49,43 +60,104 @@ function kindLabel(row: ImportRow): string {
 
 export function ImportPage() {
   const [step, setStep] = useState<Step>("upload");
-  const [rows, setRows] = useState<ImportRowInput[]>([]);
+  const [rows, setRows] = useState<EditableRow[]>([]);
   const [analysis, setAnalysis] = useState<ImportAnalysis | null>(null);
+  const [analysisVersion, setAnalysisVersion] = useState(-1);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [stale, setStale] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [format, setFormat] = useState<ImportFormat | null>(null);
   const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [pendingDelimiter, setPendingDelimiter] = useState<string | null>(null);
   const pending = useRef(false);
   const formatRef = useRef<ImportFormat | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const rowKeySeq = useRef(0);
+  const rowsVersion = useRef(0);
+  const requestSeq = useRef(0);
 
-  const runAnalyze = useCallback(async (nextRows: ImportRowInput[]) => {
-    if (!nextRows.length) {
-      setAnalysis(null);
-      setRows([]);
-      setStep("upload");
-      setStale(false);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const data = await api.analyzeImportRows(sanitizeRows(nextRows), formatRef.current);
-      setAnalysis(data);
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-      setStale(false);
-    }
+  const editableRows = useCallback((data: ImportAnalysis): EditableRow[] => {
+    return data.rows.map((row) => ({
+      ...toInput(row),
+      rowKey: ++rowKeySeq.current,
+    }));
   }, []);
+
+  const reset = useCallback(() => {
+    requestSeq.current += 1;
+    rowsVersion.current += 1;
+    pending.current = false;
+    setStep("upload");
+    setRows([]);
+    setAnalysis(null);
+    setAnalysisVersion(-1);
+    setResult(null);
+    setFormat(null);
+    setSourceFile(null);
+    formatRef.current = null;
+    setError(null);
+    setStale(false);
+    setBusy(false);
+    setReading(false);
+    setDirty(false);
+    setPendingDelimiter(null);
+  }, []);
+
+  const invalidateAnalysis = useCallback(() => {
+    setAnalysisVersion(-1);
+    setStale(true);
+    setAnalysis((current) =>
+      current
+        ? {
+            ...current,
+            summary: { ...current.summary, can_confirm: false },
+          }
+        : current,
+    );
+  }, []);
+
+  const runAnalyze = useCallback(
+    async (nextRows: EditableRow[]) => {
+      if (!nextRows.length) {
+        reset();
+        return;
+      }
+      const version = rowsVersion.current;
+      const seq = ++requestSeq.current;
+      setBusy(true);
+      setReading(false);
+      setError(null);
+      try {
+        const data = await api.analyzeImportRows(
+          sanitizeRows(nextRows),
+          formatRef.current,
+        );
+        if (seq !== requestSeq.current || version !== rowsVersion.current) {
+          return;
+        }
+        setAnalysis(data);
+        setAnalysisVersion(version);
+        setStale(false);
+      } catch (err) {
+        if (seq !== requestSeq.current || version !== rowsVersion.current) {
+          return;
+        }
+        setError(errorText(err));
+        invalidateAnalysis();
+      } finally {
+        if (seq === requestSeq.current) setBusy(false);
+      }
+    },
+    [invalidateAnalysis, reset],
+  );
 
   useEffect(() => {
     if (!pending.current) return;
     const timer = window.setTimeout(() => {
+      if (!pending.current) return;
       pending.current = false;
       void runAnalyze(rows);
     }, 450);
@@ -93,12 +165,16 @@ export function ImportPage() {
   }, [rows, runAnalyze]);
 
   function updateRow(index: number, patch: Partial<ImportRowInput>) {
+    rowsVersion.current += 1;
     setRows((current) =>
       current.map((row, position) =>
         position === index ? { ...row, ...patch } : row,
       ),
     );
+    setAnalysisVersion(-1);
     setStale(true);
+    setError(null);
+    setDirty(true);
     pending.current = true;
   }
 
@@ -108,6 +184,7 @@ export function ImportPage() {
       reset();
       return;
     }
+    rowsVersion.current += 1;
     setRows(next);
     setAnalysis((current) =>
       current
@@ -118,29 +195,40 @@ export function ImportPage() {
           }
         : current,
     );
+    setAnalysisVersion(-1);
     setStale(true);
+    setError(null);
+    setDirty(true);
     pending.current = true;
   }
 
   async function handleFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
+    const seq = ++requestSeq.current;
     setReading(true);
+    setBusy(false);
     setError(null);
     try {
       const data = await api.analyzeImportFile(file);
+      if (seq !== requestSeq.current) return;
+      rowsVersion.current += 1;
       setAnalysis(data);
-      setRows(data.rows.map(toInput));
+      setAnalysisVersion(rowsVersion.current);
+      setRows(editableRows(data));
       setSourceFile(file);
       setFormat(data.format);
       formatRef.current = data.format;
       setStep("review");
       setStale(false);
+      setDirty(false);
+      setPendingDelimiter(null);
       pending.current = false;
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(errorText(err));
     } finally {
-      setReading(false);
+      if (seq === requestSeq.current) setReading(false);
       if (fileInput.current) fileInput.current.value = "";
     }
   }
@@ -154,63 +242,92 @@ export function ImportPage() {
     }
   }
 
+  function requestFormatChange(patch: Partial<ImportFormat>) {
+    if (busy || reading) return;
+    if (
+      patch.delimiter &&
+      sourceFile &&
+      dirty &&
+      patch.delimiter !== format?.delimiter
+    ) {
+      setPendingDelimiter(patch.delimiter);
+      return;
+    }
+    void changeFormat(patch);
+  }
+
   async function changeFormat(patch: Partial<ImportFormat>) {
     if (!format) return;
     const next = { ...format, ...patch };
-    setFormat(next);
-    formatRef.current = next;
     setError(null);
     if (patch.delimiter && sourceFile) {
+      const version = rowsVersion.current;
+      const seq = ++requestSeq.current;
       setReading(true);
+      setBusy(false);
       setStale(true);
+      setAnalysisVersion(-1);
       try {
         const data = await api.analyzeImportFile(sourceFile, next);
+        if (seq !== requestSeq.current || version !== rowsVersion.current) {
+          return;
+        }
+        rowsVersion.current += 1;
         setAnalysis(data);
-        setRows(data.rows.map(toInput));
+        setAnalysisVersion(rowsVersion.current);
+        setRows(editableRows(data));
         setFormat(data.format);
         formatRef.current = data.format;
         setStale(false);
+        setDirty(false);
+        setPendingDelimiter(null);
         pending.current = false;
       } catch (err) {
+        if (seq !== requestSeq.current || version !== rowsVersion.current) {
+          return;
+        }
         setError(errorText(err));
+        invalidateAnalysis();
       } finally {
-        setReading(false);
+        if (seq === requestSeq.current) setReading(false);
       }
       return;
     }
+    setFormat(next);
+    formatRef.current = next;
     await runAnalyze(rows);
   }
 
   async function confirmImport() {
+    if (!canConfirm) return;
+    const seq = ++requestSeq.current;
     setBusy(true);
+    setReading(false);
     setError(null);
     try {
       const data = await api.confirmImport(sanitizeRows(rows), format);
+      if (seq !== requestSeq.current) return;
       setResult(data);
       setStep("done");
+      setDirty(false);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(errorText(err));
     } finally {
-      setBusy(false);
+      if (seq === requestSeq.current) setBusy(false);
     }
   }
 
-  function reset() {
-    setStep("upload");
-    setRows([]);
-    setAnalysis(null);
-    setResult(null);
-    setFormat(null);
-    setSourceFile(null);
-    formatRef.current = null;
-    setError(null);
-    setStale(false);
-    pending.current = false;
-  }
-
-  const canAdvance = Boolean(
-    analysis && analysis.summary.can_confirm && !stale && !busy,
+  const canConfirm = Boolean(
+    analysis &&
+      analysis.summary.can_confirm &&
+      analysisVersion === rowsVersion.current &&
+      rows.length === analysis.rows.length &&
+      !stale &&
+      !busy &&
+      !reading,
   );
+  const canAdvance = canConfirm && !error;
 
   return (
     <div className="stack-page">
@@ -220,7 +337,12 @@ export function ImportPage() {
           <h1>Importa movimenti</h1>
         </div>
         {step !== "upload" && step !== "done" && (
-          <button type="button" className="secondary" onClick={reset}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={reset}
+            disabled={busy || reading}
+          >
             Annulla
           </button>
         )}
@@ -266,8 +388,12 @@ export function ImportPage() {
               </span>
             </div>
 
-            {stale || busy ? (
+            {busy ? (
               <p className="muted small">Verifica in corso…</p>
+            ) : stale && !error ? (
+              <p className="muted small">
+                Le modifiche alle righe non sono ancora state verificate.
+              </p>
             ) : null}
 
             {format && (
@@ -277,7 +403,7 @@ export function ImportPage() {
                   <select
                     value={format.delimiter}
                     onChange={(event) =>
-                      void changeFormat({ delimiter: event.target.value })
+                      requestFormatChange({ delimiter: event.target.value })
                     }
                     disabled={busy || reading}
                   >
@@ -292,7 +418,7 @@ export function ImportPage() {
                   <select
                     value={format.date_format}
                     onChange={(event) =>
-                      void changeFormat({ date_format: event.target.value })
+                      requestFormatChange({ date_format: event.target.value })
                     }
                     disabled={busy || reading}
                   >
@@ -310,7 +436,9 @@ export function ImportPage() {
                   <select
                     value={format.decimal_separator}
                     onChange={(event) =>
-                      void changeFormat({ decimal_separator: event.target.value })
+                      requestFormatChange({
+                        decimal_separator: event.target.value,
+                      })
                     }
                     disabled={busy || reading}
                   >
@@ -357,7 +485,7 @@ export function ImportPage() {
                 <tbody>
                   {analysis.rows.map((row, index) => (
                     <tr
-                      key={`${index}-${row.date}-${row.amount}`}
+                      key={rows[index]?.rowKey ?? `row-${row.row_number}`}
                       className={row.errors.length ? "row-error" : undefined}
                     >
                       <td className="muted small">{row.row_number}</td>
@@ -368,6 +496,7 @@ export function ImportPage() {
                             updateRow(index, { date: event.target.value })
                           }
                           aria-label={`Data riga ${row.row_number}`}
+                          disabled={reading}
                         />
                       </td>
                       <td>
@@ -377,6 +506,7 @@ export function ImportPage() {
                             updateRow(index, { description: event.target.value })
                           }
                           aria-label={`Descrizione riga ${row.row_number}`}
+                          disabled={reading}
                         />
                       </td>
                       <td>
@@ -394,6 +524,7 @@ export function ImportPage() {
                             updateRow(index, { account: event.target.value })
                           }
                           aria-label={`Conto riga ${row.row_number}`}
+                          disabled={reading}
                         />
                       </td>
                       <td>
@@ -403,6 +534,7 @@ export function ImportPage() {
                             updateRow(index, { amount: event.target.value })
                           }
                           aria-label={`Importo riga ${row.row_number}`}
+                          disabled={reading}
                         />
                       </td>
                       <td>
@@ -420,6 +552,7 @@ export function ImportPage() {
                             row.errors.some((issue) => issue.field === "time") ||
                             undefined
                           }
+                          disabled={reading}
                         />
                       </td>
                       <td className="small">{kindLabel(row)}</td>
@@ -448,6 +581,7 @@ export function ImportPage() {
                                   not_duplicate: event.target.checked,
                                 })
                               }
+                              disabled={reading}
                             />
                             Non è un duplicato
                           </label>
@@ -458,6 +592,7 @@ export function ImportPage() {
                           type="button"
                           className="danger"
                           onClick={() => discardRow(index)}
+                          disabled={busy || reading}
                         >
                           Scarta
                         </button>
@@ -550,7 +685,11 @@ export function ImportPage() {
             </button>
             {!canAdvance && (
               <span className="muted small">
-                Correggi o scarta le righe con errori per proseguire.
+                {busy || reading
+                  ? "Verifica in corso…"
+                  : error
+                    ? "Controlla le righe e riprova."
+                    : "Correggi o scarta le righe con errori per proseguire."}
               </span>
             )}
           </div>
@@ -608,14 +747,21 @@ export function ImportPage() {
             </ul>
 
             <div className="actions">
-              <button type="button" onClick={confirmImport} disabled={busy}>
+              <button
+                type="button"
+                onClick={confirmImport}
+                disabled={!canConfirm}
+              >
                 {busy ? "Importazione…" : "Conferma e importa"}
               </button>
               <button
                 type="button"
                 className="secondary"
-                onClick={() => setStep("review")}
-                disabled={busy}
+                onClick={() => {
+                  setError(null);
+                  setStep("review");
+                }}
+                disabled={busy || reading}
               >
                 Torna all&apos;anteprima
               </button>
@@ -682,6 +828,24 @@ export function ImportPage() {
             </button>
           </div>
         </section>
+      )}
+
+      {pendingDelimiter !== null && (
+        <ConfirmModal
+          title="Cambiare il separatore delle colonne?"
+          summary={[
+            "Le modifiche manuali alle righe andranno perse.",
+            "Le righe verranno rilette dal file caricato con il nuovo separatore.",
+          ]}
+          confirmLabel="Cambia separatore"
+          busyLabel="Rilettura…"
+          onConfirm={() => {
+            const delimiter = pendingDelimiter;
+            setPendingDelimiter(null);
+            void changeFormat({ delimiter });
+          }}
+          onCancel={() => setPendingDelimiter(null)}
+        />
       )}
     </div>
   );

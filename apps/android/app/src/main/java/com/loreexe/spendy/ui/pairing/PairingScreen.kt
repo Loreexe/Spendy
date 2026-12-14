@@ -21,7 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,7 +34,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.google.zxing.BarcodeFormat
@@ -42,11 +48,13 @@ import com.loreexe.spendy.data.model.PairingCreateDto
 import com.loreexe.spendy.data.model.PairingDto
 import com.loreexe.spendy.ui.components.SpendyInlineSkeleton
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -62,6 +70,7 @@ data class PairingUiState(
     val claiming: Boolean = false,
     val paired: Boolean = false,
     val authenticated: Boolean = false,
+    val saving: Boolean = false,
 )
 
 @HiltViewModel
@@ -72,6 +81,9 @@ class PairingViewModel @Inject constructor(
     private val _state = MutableStateFlow(PairingUiState())
     val state: StateFlow<PairingUiState> = _state.asStateFlow()
 
+    private var pollJob: Job? = null
+    private var refreshInFlight = false
+
     init {
         // In modalità "solo associazione" (prima di accedere) non c'è un token.
         val authenticated = sessionStore.token != null
@@ -79,40 +91,110 @@ class PairingViewModel @Inject constructor(
         if (authenticated) refresh()
     }
 
-    fun refresh() {
-        if (sessionStore.token == null) return
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            accounts.pairings()
-                .onSuccess { list -> _state.update { it.copy(loading = false, pending = list) } }
-                .onFailure { error -> _state.update { it.copy(loading = false, error = error.message) } }
+    override fun onCleared() {
+        stopPolling()
+        super.onCleared()
+    }
+
+    fun startPolling() {
+        if (sessionStore.token == null || pollJob?.isActive == true) return
+        pollJob = viewModelScope.launch {
+            while (isActive) {
+                delay(POLL_INTERVAL_MS)
+                refresh(showLoading = false)
+            }
         }
     }
+
+    fun stopPolling() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    fun refresh(showLoading: Boolean = true) {
+        if (sessionStore.token == null) return
+        if (!showLoading && (_state.value.saving || refreshInFlight)) return
+        refreshInFlight = true
+        viewModelScope.launch {
+            if (showLoading) {
+                _state.update { it.copy(loading = true, error = null) }
+            }
+            accounts.pairings()
+                .onSuccess { list ->
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            pending = list,
+                            error = if (showLoading) null else it.error,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _state.update {
+                        if (showLoading) {
+                            it.copy(loading = false, error = error.message)
+                        } else {
+                            it.copy(loading = false)
+                        }
+                    }
+                }
+            refreshInFlight = false
+        }
+    }
+
+    fun refreshPending() = refresh(showLoading = false)
 
     fun generate() {
         viewModelScope.launch {
             _state.update { it.copy(error = null, message = null) }
             accounts.createPairing()
                 .onSuccess { created ->
-                    _state.update { it.copy(created = created, message = "QR generato. Scade tra 5 minuti.") }
+                    _state.update {
+                        it.copy(
+                            created = created,
+                            message = "QR generato. Scade tra 5 minuti.",
+                        )
+                    }
                 }
                 .onFailure { error -> _state.update { it.copy(error = error.message) } }
         }
     }
 
     fun approve(pairing: PairingDto) {
+        if (_state.value.saving) return
         viewModelScope.launch {
+            _state.update { it.copy(saving = true, error = null, message = null) }
             accounts.approvePairing(pairing)
-                .onSuccess { _state.update { it.copy(message = "Dispositivo approvato.") }; refresh() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, message = "Dispositivo approvato.")
+                    }
+                    refresh(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, error = error.message)
+                    }
+                }
         }
     }
 
     fun reject(pairing: PairingDto) {
+        if (_state.value.saving) return
         viewModelScope.launch {
+            _state.update { it.copy(saving = true, error = null, message = null) }
             accounts.rejectPairing(pairing)
-                .onSuccess { _state.update { it.copy(message = "Pairing rifiutato.") }; refresh() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, message = "Pairing rifiutato.")
+                    }
+                    refresh(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, error = error.message)
+                    }
+                }
         }
     }
 
@@ -201,6 +283,10 @@ class PairingViewModel @Inject constructor(
             }
         }
     }
+
+    companion object {
+        const val POLL_INTERVAL_MS = 5_000L
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -213,6 +299,43 @@ fun PairingScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showScanner by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, standalone) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> if (!standalone) {
+                    viewModel.refreshPending()
+                    viewModel.startPolling()
+                }
+                Lifecycle.Event.ON_PAUSE -> viewModel.stopPolling()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (!standalone && lifecycleOwner.lifecycle.currentState
+                .isAtLeast(Lifecycle.State.RESUMED)
+        ) {
+            viewModel.refreshPending()
+            viewModel.startPolling()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopPolling()
+        }
+    }
+    val created = state.created
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(created?.pairing?.expiresAt) {
+        if (created != null) {
+            nowMillis = System.currentTimeMillis()
+            while (true) {
+                delay(1_000L)
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+    }
+    val qrExpired = created != null &&
+        PairingExpiry.isExpired(created.pairing.expiresAt, nowMillis)
     if (state.paired) {
         androidx.compose.runtime.LaunchedEffect(Unit) { onPaired() }
     }
@@ -265,30 +388,58 @@ fun PairingScreen(
                 Button(onClick = viewModel::generate, modifier = Modifier.fillMaxWidth()) {
                     Text("Genera QR")
                 }
-                state.created?.let { created ->
+                created?.let {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            QrImage(created.qrPayload)
-                            Text("Codice: ${created.code}", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Server: ${created.serverUrl}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Text(
-                                "Il codice scade dopo 5 minuti.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (qrExpired) {
+                                Text(
+                                    "QR scaduto: generalo di nuovo per associare un dispositivo.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            } else {
+                                QrImage(it.qrPayload)
+                                Text("Codice: ${it.code}", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Server: ${it.serverUrl}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Il codice scade dopo 5 minuti.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
 
-                Text("Richieste in attesa", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Richieste in attesa",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { viewModel.refreshPending() },
+                        enabled = !state.loading && !state.saving,
+                    ) { Text("Aggiorna") }
+                }
                 if (state.loading) SpendyInlineSkeleton(rows = 1)
+                if (!state.loading && state.pending.isEmpty()) {
+                    Text(
+                        "Nessuna richiesta in attesa.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 state.pending.forEach { pairing ->
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -298,12 +449,22 @@ fun PairingScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (state.saving) {
+                                Text(
+                                    "Operazione in corso…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TextButton(
                                     onClick = { viewModel.approve(pairing) },
-                                    enabled = pairing.status == "claimed",
+                                    enabled = pairing.status == "claimed" && !state.saving,
                                 ) { Text("Approva") }
-                                TextButton(onClick = { viewModel.reject(pairing) }) {
+                                TextButton(
+                                    onClick = { viewModel.reject(pairing) },
+                                    enabled = !state.saving,
+                                ) {
                                     Text("Rifiuta", color = MaterialTheme.colorScheme.error)
                                 }
                             }

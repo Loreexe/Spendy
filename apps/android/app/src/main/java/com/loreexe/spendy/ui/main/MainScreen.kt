@@ -70,6 +70,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +86,7 @@ import com.loreexe.spendy.data.model.SeriesData
 import com.loreexe.spendy.data.model.SeriesPoint
 import com.loreexe.spendy.ui.automations.AutomationsScreen
 import com.loreexe.spendy.ui.components.LocalBottomBarInset
+import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.components.SpendyDashboardSkeleton
 import com.loreexe.spendy.ui.components.ProfileAvatar
 import com.loreexe.spendy.ui.components.SpendyBottomBar
@@ -137,6 +140,9 @@ fun MainScreen(
     // Al ritorno da Profilo la composizione viene ricreata: rilegge foto e
     // identità senza duplicare il caricamento della dashboard.
     LaunchedEffect(Unit) { viewModel.refreshUser() }
+    // Home attiva (primo avvio, risveglio, ritorno da altre schermate o
+    // cambio tab): ricarica saldi, grafici e ultimi movimenti (AND-FIN-01).
+    RefreshWhenActive(active = pagerState.currentPage == 0) { viewModel.onActive() }
 
     val openNewMovement: (String) -> Unit = { kind ->
         pendingMovementKind = kind
@@ -200,6 +206,7 @@ fun MainScreen(
                             0 -> DashboardContent(
                                 state = state,
                                 onRetry = viewModel::load,
+                                onRetrySeries = viewModel::load,
                                 onSelectPeriod = viewModel::setPeriod,
                                 onOpenAccounts = onAccounts,
                                 onOpenMovement = openNewMovement,
@@ -214,18 +221,22 @@ fun MainScreen(
                                 onCategories = onCategories,
                                 pendingKind = pendingMovementKind,
                                 onPendingKindConsumed = { pendingMovementKind = null },
+                                active = pagerState.currentPage == 1,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             2 -> SavingsScreen(
                                 showTopBar = false,
+                                active = pagerState.currentPage == 2,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             3 -> InvestmentsScreen(
                                 showTopBar = false,
+                                active = pagerState.currentPage == 3,
                                 modifier = Modifier.fillMaxSize(),
                             )
                             4 -> AutomationsScreen(
                                 showTopBar = false,
+                                active = pagerState.currentPage == 4,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -374,6 +385,7 @@ private fun ProfileMenuEntry(
 private fun DashboardContent(
     state: DashboardUiState,
     onRetry: () -> Unit,
+    onRetrySeries: () -> Unit,
     onSelectPeriod: (DashboardPeriod) -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenMovement: (String) -> Unit,
@@ -407,6 +419,8 @@ private fun DashboardContent(
                 state.data == null -> DashboardDataContent(
                     data = DashboardData(0, 0, 0, 0, 0),
                     series = null,
+                    seriesError = state.seriesError,
+                    onRetrySeries = onRetrySeries,
                     period = state.period,
                     onOpenAccounts = onOpenAccounts,
                     onOpenMovement = onOpenMovement,
@@ -415,6 +429,8 @@ private fun DashboardContent(
                 else -> DashboardDataContent(
                     data = state.data,
                     series = state.series,
+                    seriesError = state.seriesError,
+                    onRetrySeries = onRetrySeries,
                     period = state.period,
                     onOpenAccounts = onOpenAccounts,
                     onOpenMovement = onOpenMovement,
@@ -478,6 +494,8 @@ private fun DashboardData.isEffectivelyEmpty(): Boolean =
 private fun DashboardDataContent(
     data: DashboardData,
     series: SeriesData?,
+    seriesError: String?,
+    onRetrySeries: () -> Unit,
     period: DashboardPeriod,
     onOpenAccounts: () -> Unit,
     onOpenMovement: (String) -> Unit,
@@ -513,10 +531,18 @@ private fun DashboardDataContent(
                 InOutBars(incomeCents = data.incomeCents, expenseCents = data.expenseCents)
             }
             DashboardSectionCard(title = stringResource(R.string.dashboard_charts_balance)) {
-                BalanceChart(series?.points.orEmpty())
+                if (seriesError != null) {
+                    ChartError(message = seriesError, onRetry = onRetrySeries)
+                } else {
+                    BalanceChart(series?.points.orEmpty())
+                }
             }
             DashboardSectionCard(title = stringResource(R.string.dashboard_charts_categories)) {
-                CategoryBars(series?.byCategory.orEmpty())
+                if (seriesError != null) {
+                    ChartError(message = seriesError, onRetry = onRetrySeries)
+                } else {
+                    CategoryBars(series?.byCategory.orEmpty())
+                }
             }
         }
     }
@@ -870,8 +896,25 @@ private fun EmptyChart(message: String) {
 }
 
 @Composable
+private fun ChartError(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            textAlign = TextAlign.Center,
+        )
+        TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+    }
+}
+
+@Composable
 private fun BalanceChart(points: List<SeriesPoint>) {
-    if (points.size < 2 || points.all { it.saldoCents == 0L && it.patrimonioCents == 0L }) {
+    if (points.isEmpty() || points.all { it.saldoCents == 0L && it.patrimonioCents == 0L }) {
         EmptyChart(stringResource(R.string.chart_empty))
         return
     }
@@ -886,10 +929,18 @@ private fun BalanceChart(points: List<SeriesPoint>) {
         formatCents(selectedPoint?.saldoCents ?: 0L),
         formatCents(selectedPoint?.patrimonioCents ?: 0L),
     )
+    val firstPoint = points.first()
+    val lastPoint = points.last()
+    val chartDescription = "Grafico saldo e patrimonio, ${points.size} " +
+        (if (points.size == 1) "punto" else "punti") +
+        " dal ${formatIsoDateItalian(firstPoint.date)} al ${formatIsoDateItalian(lastPoint.date)}. " +
+        "Ultimo saldo ${formatCents(lastPoint.saldoCents)}, " +
+        "patrimonio ${formatCents(lastPoint.patrimonioCents)}."
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(170.dp)
+            .semantics { contentDescription = chartDescription }
             .pointerInput(points) {
                 detectTapGestures { offset ->
                     selected = nearestChartIndex(offset.x, size.width.toFloat(), points.size)
@@ -910,7 +961,7 @@ private fun BalanceChart(points: List<SeriesPoint>) {
         val max = maxOf(1L, all.max())
         val range = (max - min).coerceAtLeast(1L)
         fun x(index: Int): Float =
-            if (points.size == 1) 0f else size.width * index / (points.size - 1)
+            if (points.size == 1) size.width / 2f else size.width * index / (points.size - 1)
         fun y(value: Long): Float =
             size.height - ((value - min).toFloat() / range.toFloat()) * size.height
 
@@ -929,18 +980,20 @@ private fun BalanceChart(points: List<SeriesPoint>) {
             if (index == 0) balancePath.moveTo(x(0), y(point.saldoCents))
             else balancePath.lineTo(x(index), y(point.saldoCents))
         }
-        val fillPath = Path().apply {
-            addPath(balancePath)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
+        if (points.size > 1) {
+            val fillPath = Path().apply {
+                addPath(balancePath)
+                lineTo(size.width, size.height)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(accent.copy(alpha = 0.30f), Color.Transparent),
+                ),
+            )
         }
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-                colors = listOf(accent.copy(alpha = 0.30f), Color.Transparent),
-            ),
-        )
         drawPath(
             path = balancePath,
             color = accent,

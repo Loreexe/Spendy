@@ -17,6 +17,19 @@ interface CategoryOption {
   icon: string | null;
 }
 
+interface ListCoords {
+  left: number;
+  width: number;
+  maxHeight: number;
+  top?: number;
+  bottom?: number;
+}
+
+const VIEWPORT_MARGIN = 8;
+const LIST_GAP = 6;
+const LIST_MAX_HEIGHT = 256;
+const OPTION_ESTIMATED_HEIGHT = 44;
+
 /**
  * Selettore di categoria accessibile (listbox) con le icone del catalogo
  * DC-117. Usato nel form dei movimenti e nei filtri del registro.
@@ -42,26 +55,70 @@ export function CategorySelect({
   const listRef = useRef<HTMLUListElement | null>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const [coords, setCoords] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [coords, setCoords] = useState<ListCoords | null>(null);
+  const optionCount = categories.length + 1;
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCoords(null);
+      return;
+    }
     const update = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const width = Math.max(rect.width, 240);
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-      const top = Math.min(rect.bottom + 6, window.innerHeight - 120);
-      setCoords({ top, left, width });
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const maxAvailableWidth = Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2);
+      const width = Math.min(
+        Math.max(rect.width, 240),
+        maxAvailableWidth,
+      );
+      const left = Math.max(
+        VIEWPORT_MARGIN,
+        Math.min(rect.left, viewportWidth - width - VIEWPORT_MARGIN),
+      );
+      const spaceBelow = Math.max(
+        0,
+        viewportHeight - rect.bottom - LIST_GAP - VIEWPORT_MARGIN,
+      );
+      const spaceAbove = Math.max(
+        0,
+        rect.top - LIST_GAP - VIEWPORT_MARGIN,
+      );
+      const naturalHeight = Math.min(
+        LIST_MAX_HEIGHT,
+        optionCount * OPTION_ESTIMATED_HEIGHT + 12,
+      );
+      const placeAbove = spaceBelow < naturalHeight && spaceAbove > spaceBelow;
+      if (placeAbove) {
+        setCoords({
+          left,
+          width,
+          bottom: viewportHeight - rect.top + LIST_GAP,
+          maxHeight: Math.min(LIST_MAX_HEIGHT, spaceAbove),
+        });
+      } else {
+        setCoords({
+          left,
+          width,
+          top: rect.bottom + LIST_GAP,
+          maxHeight: Math.min(LIST_MAX_HEIGHT, spaceBelow),
+        });
+      }
     };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open]);
+  }, [open, optionCount]);
 
   useEffect(() => {
     if (!open) return;
-    const onScroll = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      // Lo scorrimento interno della listbox non deve chiuderla.
+      if (event.target instanceof Node && listRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
     window.addEventListener("scroll", onScroll, true);
     return () => window.removeEventListener("scroll", onScroll, true);
   }, [open]);
@@ -93,19 +150,26 @@ export function CategorySelect({
     };
   }, [open]);
 
-  // Aprendo, il focus entra nella listbox e parte dall'opzione selezionata.
+  // Aprendo, l'opzione attiva parte da quella selezionata.
   useEffect(() => {
     if (!open) return;
     setActive(Math.max(selectedIndex, 0));
-    listRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // Il focus entra nella listbox solo quando il portale è effettivamente montato.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !coords) return;
+    const list = listRef.current;
+    if (!list) return;
+    if (document.activeElement !== list) list.focus({ preventScroll: true });
+  }, [open, coords]);
+
+  useEffect(() => {
+    if (!open || !coords) return;
     const option = listRef.current?.children[active] as HTMLElement | undefined;
     option?.scrollIntoView({ block: "nearest" });
-  }, [open, active]);
+  }, [open, coords, active]);
 
   function choose(index: number) {
     const option = options[index];
@@ -190,7 +254,13 @@ export function CategorySelect({
           aria-label={ariaLabel}
           tabIndex={-1}
           aria-activedescendant={`${listId}-${active}`}
-          style={{ top: coords.top, left: coords.left, width: coords.width }}
+          style={{
+            top: coords.top ?? "auto",
+            bottom: coords.bottom ?? "auto",
+            left: coords.left,
+            width: coords.width,
+            maxHeight: coords.maxHeight,
+          }}
           onKeyDown={handleListKeyDown}
           onWheel={(event) => event.stopPropagation()}
         >

@@ -2,23 +2,26 @@ package com.loreexe.spendy.ui.investments
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -30,9 +33,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -41,10 +46,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.loreexe.spendy.R
-import com.loreexe.spendy.ui.components.LocalBottomBarInset
 import com.loreexe.spendy.data.AppMode
 import com.loreexe.spendy.data.FinanceRepository
-import com.loreexe.spendy.ui.components.OverflowMenu
 import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.data.model.AccountData
 import com.loreexe.spendy.data.model.InvestmentOperationData
@@ -54,11 +57,18 @@ import com.loreexe.spendy.data.model.InvestmentPositionDetailData
 import com.loreexe.spendy.data.model.NewInvestmentOperation
 import com.loreexe.spendy.data.model.NewInvestmentPosition
 import com.loreexe.spendy.data.model.SavingsData
-import com.loreexe.spendy.util.formatCents
-import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.ui.components.EmptyState
+import com.loreexe.spendy.ui.components.LocalBottomBarInset
+import com.loreexe.spendy.ui.components.OverflowMenu
+import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
+import com.loreexe.spendy.ui.util.FormParsers
+import com.loreexe.spendy.ui.util.LatestRequestGate
+import com.loreexe.spendy.util.formatCents
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.LocalDate
+import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,10 +76,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.util.Locale
-import javax.inject.Inject
-import androidx.compose.ui.res.painterResource
 
 data class InvestmentsUiState(
     val loading: Boolean = true,
@@ -77,8 +83,10 @@ data class InvestmentsUiState(
     val accounts: List<AccountData> = emptyList(),
     val savings: List<SavingsData> = emptyList(),
     val detail: InvestmentPositionDetailData? = null,
+    val detailLoading: Boolean = false,
     val localMode: Boolean = false,
-    val error: String? = null,
+    val loadError: String? = null,
+    val actionError: String? = null,
     val retryDetail: InvestmentPositionData? = null,
     val saving: Boolean = false,
     val dialog: String? = null,
@@ -95,30 +103,82 @@ class InvestmentsViewModel @Inject constructor(
     )
     val state: StateFlow<InvestmentsUiState> = _state.asStateFlow()
 
-    init {
-        load()
+    private var loadJob: Job? = null
+    private var detailJob: Job? = null
+    private val loadGate = LatestRequestGate()
+    private val detailGate = LatestRequestGate()
+    private val detailSession = LatestRequestGate()
+
+    /** Ricarica quando la tab/schermata torna attiva (AND-FIN-01). */
+    fun onActive() {
+        if (loadJob?.isActive == true) return
+        loadInternal(showLoading = _state.value.portfolio == null)
     }
 
     fun load() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null, retryDetail = null) }
+        loadInternal(showLoading = _state.value.portfolio == null)
+    }
+
+    private fun loadInternal(showLoading: Boolean) {
+        loadJob?.cancel()
+        val request = loadGate.begin()
+        loadJob = viewModelScope.launch {
+            if (showLoading) {
+                _state.update { it.copy(loading = true, loadError = null) }
+            } else {
+                _state.update { it.copy(loadError = null) }
+            }
             coroutineScope {
                 val portfolio = async { repository.investments() }
                 val accounts = async { repository.accounts() }
                 val savings = async { repository.savings() }
-                accounts.await().onSuccess { list -> _state.update { it.copy(accounts = list) } }
-                savings.await().onSuccess { list -> _state.update { it.copy(savings = list) } }
-                portfolio.await()
-                    .onSuccess { data -> _state.update { it.copy(loading = false, portfolio = data) } }
-                    .onFailure {
-                        _state.update {
-                            it.copy(
-                                loading = false,
-                                error = "Impossibile caricare gli investimenti.",
-                                retryDetail = null,
-                            )
+                val accountsResult = accounts.await()
+                val savingsResult = savings.await()
+                val portfolioResult = portfolio.await()
+                if (!loadGate.isCurrent(request)) return@coroutineScope
+                accountsResult.onSuccess { list ->
+                    if (!loadGate.isCurrent(request)) return@onSuccess
+                    _state.update { it.copy(accounts = list) }
+                }.onFailure { error ->
+                    if (!loadGate.isCurrent(request)) return@onFailure
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Errore nel caricamento dei conti.")
+                    }
+                }
+                savingsResult.onSuccess { list ->
+                    if (!loadGate.isCurrent(request)) return@onSuccess
+                    _state.update { it.copy(savings = list) }
+                }.onFailure { error ->
+                    if (!loadGate.isCurrent(request)) return@onFailure
+                    _state.update {
+                        it.copy(
+                            actionError = error.message ?: "Errore nel caricamento dei salvadanai.",
+                        )
+                    }
+                }
+                portfolioResult.onSuccess { data ->
+                    if (!loadGate.isCurrent(request)) return@onSuccess
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            portfolio = data,
+                            loadError = null,
+                        )
+                    }
+                }.onFailure {
+                    if (!loadGate.isCurrent(request)) return@onFailure
+                    val message = "Impossibile caricare gli investimenti."
+                    _state.update {
+                        if (it.portfolio == null) {
+                            it.copy(loading = false, loadError = message, retryDetail = null)
+                        } else {
+                            it.copy(loading = false, actionError = message)
                         }
                     }
+                }
+                if (loadGate.isCurrent(request)) {
+                    _state.update { it.copy(loading = false) }
+                }
             }
         }
     }
@@ -129,60 +189,142 @@ class InvestmentsViewModel @Inject constructor(
         if (position != null) openDetail(position) else load()
     }
 
-    fun openCreate() = _state.update { it.copy(dialog = "create") }
-    fun openSource() = _state.update { it.copy(dialog = "source") }
+    fun openCreate() = _state.update {
+        it.copy(dialog = "create", editingOperation = null, actionError = null)
+    }
+    fun openSource() = _state.update {
+        it.copy(dialog = "source", editingOperation = null, actionError = null)
+    }
     fun setSource(accountUuid: String?, savingsUuid: String?) {
+        if (_state.value.saving) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.setInvestmentSource(accountUuid, savingsUuid)
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null) }; load() }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            dialog = null,
+                            editingOperation = null,
+                            actionError = null,
+                        )
+                    }
+                    loadInternal(showLoading = false)
+                }
                 .onFailure {
-                    _state.update { it.copy(saving = false, error = "Impossibile cambiare la fonte.") }
+                    _state.update {
+                        it.copy(saving = false, actionError = "Impossibile cambiare la fonte.")
+                    }
                 }
         }
     }
+
     fun openDetail(position: InvestmentPositionData) {
-        viewModelScope.launch {
-            _state.update { it.copy(error = null, retryDetail = null) }
+        detailJob?.cancel()
+        detailSession.begin()
+        val request = detailGate.begin()
+        _state.update {
+            it.copy(
+                detail = null,
+                detailLoading = true,
+                actionError = null,
+                retryDetail = null,
+            )
+        }
+        detailJob = viewModelScope.launch {
             repository.investmentDetail(position)
-                .onSuccess { detail -> _state.update { it.copy(detail = detail) } }
-                .onFailure {
+                .onSuccess { detail ->
+                    if (!detailGate.isCurrent(request)) return@onSuccess
                     _state.update {
                         it.copy(
-                            error = "Impossibile caricare i dati della posizione.",
+                            detail = detail,
+                            detailLoading = false,
+                            actionError = null,
+                            retryDetail = null,
+                        )
+                    }
+                }
+                .onFailure {
+                    if (!detailGate.isCurrent(request)) return@onFailure
+                    _state.update {
+                        it.copy(
+                            detailLoading = false,
+                            actionError = "Impossibile caricare i dati della posizione.",
                             retryDetail = position,
                         )
                     }
                 }
         }
     }
+
     fun openOperation(kind: String) = _state.update {
-        it.copy(dialog = "operation-$kind", editingOperation = null)
+        it.copy(
+            dialog = "operation-$kind",
+            editingOperation = null,
+            actionError = null,
+        )
     }
     fun editOperation(operation: InvestmentOperationData) = _state.update {
-        it.copy(dialog = "operation-${operation.kind}", editingOperation = operation)
+        it.copy(
+            dialog = "operation-${operation.kind}",
+            editingOperation = operation,
+            actionError = null,
+        )
     }
-    fun closeDialog() = _state.update { it.copy(dialog = null, editingOperation = null) }
-    fun closeDetail() = _state.update {
-        it.copy(detail = null, dialog = null, editingOperation = null)
+    fun closeDialog() {
+        if (_state.value.saving) return
+        _state.update {
+            it.copy(dialog = null, editingOperation = null, actionError = null)
+        }
+    }
+    fun closeDetail() {
+        if (_state.value.saving) return
+        detailJob?.cancel()
+        detailGate.invalidate()
+        detailSession.invalidate()
+        _state.update {
+            it.copy(
+                detail = null,
+                detailLoading = false,
+                dialog = null,
+                editingOperation = null,
+                actionError = null,
+                retryDetail = null,
+            )
+        }
     }
 
     fun createPosition(position: NewInvestmentPosition) {
+        if (_state.value.saving) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.createInvestmentPosition(position)
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null) }; load() }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            dialog = null,
+                            editingOperation = null,
+                            actionError = null,
+                        )
+                    }
+                    loadInternal(showLoading = false)
+                }
                 .onFailure {
-                    _state.update { it.copy(saving = false, error = "Impossibile creare la posizione.") }
+                    _state.update {
+                        it.copy(saving = false, actionError = "Impossibile creare la posizione.")
+                    }
                 }
         }
     }
 
     fun addOperation(operation: NewInvestmentOperation) {
         val detail = _state.value.detail ?: return
+        if (_state.value.saving) return
+        val editSession = detailSession.current()
         val editing = _state.value.editingOperation
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             val result = if (editing != null) {
                 repository.updateInvestmentOperation(editing, operation)
             } else {
@@ -191,16 +333,23 @@ class InvestmentsViewModel @Inject constructor(
             result
                 .onSuccess {
                     _state.update {
-                        it.copy(saving = false, dialog = null, editingOperation = null)
+                        it.copy(
+                            saving = false,
+                            dialog = null,
+                            editingOperation = null,
+                            actionError = null,
+                        )
                     }
-                    load()
-                    openDetail(detail.position)
+                    loadInternal(showLoading = false)
+                    if (detailSession.isCurrent(editSession)) {
+                        openDetail(detail.position)
+                    }
                 }
                 .onFailure {
                     _state.update {
                         it.copy(
                             saving = false,
-                            error = "Impossibile salvare l'operazione.",
+                            actionError = "Impossibile salvare l'operazione.",
                         )
                     }
                 }
@@ -209,24 +358,33 @@ class InvestmentsViewModel @Inject constructor(
 
     fun deleteOperation(operation: InvestmentOperationData) {
         val detail = _state.value.detail ?: return
+        val deleteSession = detailSession.current()
         viewModelScope.launch {
+            _state.update { it.copy(actionError = null) }
             repository.deleteInvestmentOperation(operation)
                 .onSuccess {
-                    openDetail(detail.position)
-                    load()
+                    loadInternal(showLoading = false)
+                    if (detailSession.isCurrent(deleteSession)) {
+                        openDetail(detail.position)
+                    }
                 }
                 .onFailure {
-                    _state.update { it.copy(error = "Impossibile eliminare l'operazione.") }
+                    _state.update {
+                        it.copy(actionError = "Impossibile eliminare l'operazione.")
+                    }
                 }
         }
     }
 
     fun archive(position: InvestmentPositionData, archived: Boolean) {
         viewModelScope.launch {
+            _state.update { it.copy(actionError = null) }
             repository.setInvestmentArchived(position, archived)
-                .onSuccess { load() }
+                .onSuccess { loadInternal(showLoading = false) }
                 .onFailure {
-                    _state.update { it.copy(error = "Impossibile archiviare la posizione.") }
+                    _state.update {
+                        it.copy(actionError = "Impossibile archiviare la posizione.")
+                    }
                 }
         }
     }
@@ -236,10 +394,12 @@ class InvestmentsViewModel @Inject constructor(
 @Composable
 fun InvestmentsScreen(
     showTopBar: Boolean = true,
+    active: Boolean = true,
     modifier: Modifier = Modifier,
     viewModel: InvestmentsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    RefreshWhenActive(active = active) { viewModel.onActive() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         modifier = modifier,
@@ -262,56 +422,88 @@ fun InvestmentsScreen(
         },
     ) { padding ->
         val portfolio = state.portfolio
-        when {
-            state.loading -> SpendyListSkeleton(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                rows = 3,
-                withHeader = !showTopBar,
-                summaryCard = true,
-            )
-            state.error != null -> Column(Modifier.padding(padding).padding(24.dp)) {
-                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.retry)) }
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (state.detailLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
-            portfolio == null || portfolio.positions.isEmpty() -> Column(
-                Modifier.padding(padding).padding(24.dp),
-            ) {
-                if (!showTopBar) {
-                    Text(
-                        stringResource(R.string.investments_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
-                }
-                EmptyState(
-                    illustration = R.drawable.ill_empty_investments,
-                    title = stringResource(R.string.empty_investments_title),
-                    description = stringResource(R.string.empty_investments_body),
-                    actionLabel = stringResource(R.string.investments_add),
-                    onAction = viewModel::openCreate,
-                    modifier = Modifier.fillMaxWidth(),
+            when {
+                state.loading -> SpendyListSkeleton(
+                    modifier = Modifier.fillMaxSize(),
+                    rows = 3,
+                    withHeader = !showTopBar,
+                    summaryCard = true,
                 )
-            }
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalBottomBarInset.current),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (!showTopBar) {
-                    item {
+                state.loadError != null && portfolio == null -> Column(Modifier.padding(24.dp)) {
+                    Text(state.loadError.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.retry)) }
+                }
+                portfolio == null || portfolio.positions.isEmpty() -> Column(
+                    Modifier.padding(24.dp),
+                ) {
+                    state.actionError?.let { error ->
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (!showTopBar) {
                         Text(
                             stringResource(R.string.investments_title),
                             style = MaterialTheme.typography.headlineSmall,
                         )
+                        androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
                     }
-                }
-                item { SummaryCard(portfolio, !state.localMode, viewModel::openSource) }
-                items(portfolio.positions, key = { it.uuid }) { position ->
-                    PositionCard(
-                        position = position,
-                        onClick = { viewModel.openDetail(position) },
-                        onArchive = { viewModel.archive(position, !position.archived) },
+                    EmptyState(
+                        illustration = R.drawable.ill_empty_investments,
+                        title = stringResource(R.string.empty_investments_title),
+                        description = stringResource(R.string.empty_investments_body),
+                        actionLabel = stringResource(R.string.investments_add),
+                        onAction = viewModel::openCreate,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalBottomBarInset.current),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!showTopBar) {
+                        item {
+                            Text(
+                                stringResource(R.string.investments_title),
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
+                        }
+                    }
+                    state.actionError?.let { error ->
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = error,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (state.retryDetail != null) {
+                                    TextButton(onClick = viewModel::retry) {
+                                        Text(stringResource(R.string.retry))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item { SummaryCard(portfolio, !state.localMode, viewModel::openSource) }
+                    items(portfolio.positions, key = { it.uuid }) { position ->
+                        PositionCard(
+                            position = position,
+                            onClick = { viewModel.openDetail(position) },
+                            onArchive = { viewModel.archive(position, !position.archived) },
+                        )
+                    }
                 }
             }
         }
@@ -319,22 +511,46 @@ fun InvestmentsScreen(
         if (state.dialog == "create") {
             CreatePositionDialog(
                 saving = state.saving,
+                error = state.actionError,
                 onDismiss = viewModel::closeDialog,
                 onSave = viewModel::createPosition,
             )
         }
 
         if (state.dialog == "source") {
-            var account by remember { mutableStateOf("") }
-            var savings by remember { mutableStateOf("") }
+            val activeAccounts = remember(state.accounts) {
+                FormParsers.activeAccounts(state.accounts)
+            }
+            val sourceName = state.portfolio?.sourceLabel
+            val formKey = "source-${sourceName.orEmpty()}"
+            var account by rememberSaveable(formKey) {
+                mutableStateOf(
+                    activeAccounts.firstOrNull { it.name == sourceName }?.uuid.orEmpty(),
+                )
+            }
+            var savings by rememberSaveable(formKey) {
+                mutableStateOf(
+                    state.savings.firstOrNull { it.name == sourceName }?.uuid.orEmpty(),
+                )
+            }
             AlertDialog(
-                onDismissRequest = viewModel::closeDialog,
+                onDismissRequest = { if (!state.saving) viewModel.closeDialog() },
                 title = { Text("Fonte investimenti") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Conto", style = MaterialTheme.typography.labelMedium)
-                        state.accounts.forEach { item ->
-                            TextButton(onClick = { account = item.uuid; savings = "" }) {
+                        if (activeAccounts.isEmpty()) {
+                            Text(
+                                "Nessun conto attivo disponibile.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        activeAccounts.forEach { item ->
+                            TextButton(
+                                onClick = { account = item.uuid; savings = "" },
+                                enabled = !state.saving,
+                            ) {
                                 Text(
                                     item.name,
                                     color = if (account == item.uuid) MaterialTheme.colorScheme.primary
@@ -344,13 +560,23 @@ fun InvestmentsScreen(
                         }
                         Text("Salvadanaio", style = MaterialTheme.typography.labelMedium)
                         state.savings.forEach { item ->
-                            TextButton(onClick = { savings = item.uuid; account = "" }) {
+                            TextButton(
+                                onClick = { savings = item.uuid; account = "" },
+                                enabled = !state.saving,
+                            ) {
                                 Text(
                                     item.name,
                                     color = if (savings == item.uuid) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
+                        }
+                        state.actionError?.let { error ->
+                            Text(
+                                error,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 },
@@ -366,7 +592,10 @@ fun InvestmentsScreen(
                     ) { Text(stringResource(R.string.save)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = viewModel::closeDialog) { Text(stringResource(R.string.cancel)) }
+                    TextButton(
+                        onClick = viewModel::closeDialog,
+                        enabled = !state.saving,
+                    ) { Text(stringResource(R.string.cancel)) }
                 },
             )
         }
@@ -389,6 +618,7 @@ fun InvestmentsScreen(
                 kind = kind,
                 editing = state.editingOperation,
                 saving = state.saving,
+                error = state.actionError,
                 onDismiss = viewModel::closeDialog,
                 onSave = viewModel::addOperation,
             )
@@ -477,49 +707,128 @@ private fun PositionCard(
 @Composable
 private fun CreatePositionDialog(
     saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onSave: (NewInvestmentPosition) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var identifier by remember { mutableStateOf("") }
-    var currentPrice by remember { mutableStateOf("") }
-    var quantity by remember { mutableStateOf("") }
-    var unitPrice by remember { mutableStateOf("") }
-    var total by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var identifier by rememberSaveable { mutableStateOf("") }
+    var currentPrice by rememberSaveable { mutableStateOf("") }
+    var quantity by rememberSaveable { mutableStateOf("") }
+    var unitPrice by rememberSaveable { mutableStateOf("") }
+    var total by rememberSaveable { mutableStateOf("") }
+    val openingDate = remember { LocalDate.now().toString() }
+    val input = InvestmentFormPolicy.PositionInput(
+        name = name,
+        identifier = identifier,
+        currentPrice = currentPrice,
+        quantity = quantity,
+        unitPrice = unitPrice,
+        total = total,
+        openingDate = openingDate,
+    )
+    val validationError = InvestmentFormPolicy.validatePosition(input)
+    val hasInput = listOf(currentPrice, quantity, unitPrice, total).any { it.isNotBlank() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(R.string.investments_add)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.account_name)) }, singleLine = true)
-                OutlinedTextField(identifier, { identifier = it }, label = { Text(stringResource(R.string.investments_identifier)) }, singleLine = true)
-                OutlinedTextField(currentPrice, { currentPrice = it }, label = { Text(stringResource(R.string.investments_current_price)) }, singleLine = true)
+                OutlinedTextField(
+                    name,
+                    { name = it },
+                    label = { Text(stringResource(R.string.account_name)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    identifier,
+                    { identifier = it },
+                    label = { Text(stringResource(R.string.investments_identifier)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    currentPrice,
+                    { currentPrice = it },
+                    label = { Text(stringResource(R.string.investments_current_price)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = currentPrice.isNotBlank() &&
+                        FormParsers.parsePositiveDecimal(currentPrice) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Text("Apertura (facoltativa: due valori su tre)", style = MaterialTheme.typography.labelMedium)
-                OutlinedTextField(quantity, { quantity = it }, label = { Text(stringResource(R.string.investments_quantity)) }, singleLine = true)
-                OutlinedTextField(unitPrice, { unitPrice = it }, label = { Text(stringResource(R.string.investments_unit_price)) }, singleLine = true)
-                OutlinedTextField(total, { total = it }, label = { Text(stringResource(R.string.investments_total)) }, singleLine = true)
+                OutlinedTextField(
+                    quantity,
+                    { quantity = it },
+                    label = { Text(stringResource(R.string.investments_quantity)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = quantity.isNotBlank() &&
+                        FormParsers.parsePositiveDecimal(quantity) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    unitPrice,
+                    { unitPrice = it },
+                    label = { Text(stringResource(R.string.investments_unit_price)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = unitPrice.isNotBlank() &&
+                        FormParsers.parsePositiveDecimal(unitPrice) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    total,
+                    { total = it },
+                    label = { Text(stringResource(R.string.investments_total)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = total.isNotBlank() &&
+                        FormParsers.parsePositiveMoneyCents(total) == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hasInput && validationError != null) {
+                    Text(
+                        validationError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(
-                        NewInvestmentPosition(
-                            name = name,
-                            category = "other",
-                            identifier = identifier,
-                            currentPrice = currentPrice.ifBlank { null },
-                            openingQuantity = quantity.ifBlank { null },
-                            openingUnitPrice = unitPrice.ifBlank { null },
-                            openingTotalCents = total.ifBlank { null }?.let(::parseMoneyToCents),
-                            openingDate = LocalDate.now().toString(),
-                        ),
-                    )
+                    InvestmentFormPolicy.buildPosition(input)?.let(onSave)
                 },
-                enabled = name.isNotBlank() && !saving,
-            ) { Text(stringResource(R.string.save)) }
+                enabled = validationError == null && name.isNotBlank() && !saving,
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(stringResource(R.string.save))
+                }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
 }
 
@@ -534,7 +843,7 @@ private fun PositionDetailDialog(
     onArchive: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(detail.position.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -583,8 +892,10 @@ private fun PositionDetailDialog(
         },
         confirmButton = {
             Row {
-                TextButton(onClick = onArchive) { Text(stringResource(R.string.investments_archive)) }
-                TextButton(onClick = onDismiss) { Text("Chiudi") }
+                TextButton(onClick = onArchive, enabled = !saving) {
+                    Text(stringResource(R.string.investments_archive))
+                }
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("Chiudi") }
             }
         },
     )
@@ -595,42 +906,64 @@ private fun AddOperationDialog(
     kind: String,
     editing: InvestmentOperationData?,
     saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onSave: (NewInvestmentOperation) -> Unit,
 ) {
-    fun decimalText(value: String?): String {
-        val number = value?.toBigDecimalOrNull() ?: return ""
-        return number.stripTrailingZeros().toPlainString()
-    }
-    fun moneyText(cents: Long?): String =
-        cents?.let { String.format(Locale.US, "%.2f", it / 100.0) } ?: ""
-
-    var date by remember(editing?.uuid) {
+    val formKey = "${kind}-${editing?.uuid.orEmpty()}"
+    var date by rememberSaveable(formKey) {
         mutableStateOf(editing?.date ?: LocalDate.now().toString())
     }
-    var quantity by remember(editing?.uuid) {
-        mutableStateOf(if (kind == "dividend") "" else decimalText(editing?.quantity))
-    }
-    var unitPrice by remember(editing?.uuid) {
-        mutableStateOf(if (kind == "dividend") "" else decimalText(editing?.unitPrice))
-    }
-    var total by remember(editing?.uuid) { mutableStateOf("") }
-    var commission by remember(editing?.uuid) {
+    var quantity by rememberSaveable(formKey) {
         mutableStateOf(
-            if (kind == "dividend" || kind == "opening") "0.00"
-            else moneyText(editing?.commissionCents).ifBlank { "0.00" },
+            if (kind == "dividend") "" else InvestmentFormPolicy.prefillDecimal(editing?.quantity),
         )
     }
-    var amount by remember(editing?.uuid) {
-        mutableStateOf(if (kind == "dividend") moneyText(editing?.cashCents) else "")
+    var unitPrice by rememberSaveable(formKey) {
+        mutableStateOf(
+            if (kind == "dividend") "" else InvestmentFormPolicy.prefillDecimal(editing?.unitPrice),
+        )
     }
-    var description by remember(editing?.uuid) {
+    var total by rememberSaveable(formKey) {
+        mutableStateOf(InvestmentFormPolicy.prefillTotal(editing?.grossCents))
+    }
+    var commission by rememberSaveable(formKey) {
+        mutableStateOf(
+            if (kind == "dividend" || kind == "opening") "0.00"
+            else FormParsers.formatMoneyInput(editing?.commissionCents ?: 0L),
+        )
+    }
+    var amount by rememberSaveable(formKey) {
+        mutableStateOf(
+            if (kind == "dividend") {
+                FormParsers.formatMoneyInput(editing?.cashCents ?: 0L).takeIf { editing != null }
+                    .orEmpty()
+            } else {
+                ""
+            },
+        )
+    }
+    var description by rememberSaveable(formKey) {
         mutableStateOf(editing?.description ?: "")
     }
-    val provided = listOf(quantity, unitPrice, total).count { it.isNotBlank() }
-    val valid = if (kind == "dividend") amount.isNotBlank() else provided == 2
+    val input = InvestmentFormPolicy.OperationInput(
+        kind = kind,
+        date = date,
+        quantity = quantity,
+        unitPrice = unitPrice,
+        total = total,
+        commission = commission,
+        amount = amount,
+        description = description,
+    )
+    val validationError = InvestmentFormPolicy.validateOperation(input)
+    val hasInput = if (kind == "dividend") {
+        amount.isNotBlank()
+    } else {
+        listOf(quantity, unitPrice, total, commission).any { it.isNotBlank() }
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(
                 if (editing != null) {
@@ -647,42 +980,116 @@ private fun AddOperationDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(date, { date = it }, label = { Text(stringResource(R.string.movement_date)) }, singleLine = true)
+                OutlinedTextField(
+                    date,
+                    { date = it },
+                    label = { Text(stringResource(R.string.movement_date)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    isError = !FormParsers.isValidIsoDate(date),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (kind == "dividend") {
-                    OutlinedTextField(amount, { amount = it }, label = { Text(stringResource(R.string.movement_amount)) }, singleLine = true)
+                    OutlinedTextField(
+                        amount,
+                        { amount = it },
+                        label = { Text(stringResource(R.string.movement_amount)) },
+                        singleLine = true,
+                        enabled = !saving,
+                        isError = amount.isNotBlank() &&
+                            FormParsers.parsePositiveMoneyCents(amount) == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 } else {
                     Text("Due valori su tre", style = MaterialTheme.typography.labelMedium)
-                    OutlinedTextField(quantity, { quantity = it }, label = { Text(stringResource(R.string.investments_quantity)) }, singleLine = true)
-                    OutlinedTextField(unitPrice, { unitPrice = it }, label = { Text(stringResource(R.string.investments_unit_price)) }, singleLine = true)
-                    OutlinedTextField(total, { total = it }, label = { Text(stringResource(R.string.investments_total)) }, singleLine = true)
+                    OutlinedTextField(
+                        quantity,
+                        { quantity = it },
+                        label = { Text(stringResource(R.string.investments_quantity)) },
+                        singleLine = true,
+                        enabled = !saving,
+                        isError = quantity.isNotBlank() &&
+                            FormParsers.parsePositiveDecimal(quantity) == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        unitPrice,
+                        { unitPrice = it },
+                        label = { Text(stringResource(R.string.investments_unit_price)) },
+                        singleLine = true,
+                        enabled = !saving,
+                        isError = unitPrice.isNotBlank() &&
+                            FormParsers.parsePositiveDecimal(unitPrice) == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        total,
+                        { total = it },
+                        label = { Text(stringResource(R.string.investments_total)) },
+                        singleLine = true,
+                        enabled = !saving,
+                        isError = total.isNotBlank() &&
+                            FormParsers.parsePositiveMoneyCents(total) == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     if (kind != "opening") {
-                        OutlinedTextField(commission, { commission = it }, label = { Text(stringResource(R.string.investments_commission)) }, singleLine = true)
+                        OutlinedTextField(
+                            commission,
+                            { commission = it },
+                            label = { Text(stringResource(R.string.investments_commission)) },
+                            singleLine = true,
+                            enabled = !saving,
+                            isError = commission.isNotBlank() &&
+                                FormParsers.parseNonNegativeMoneyCents(commission) == null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
-                OutlinedTextField(description, { description = it }, label = { Text(stringResource(R.string.movement_description)) }, singleLine = true)
+                OutlinedTextField(
+                    description,
+                    { description = it },
+                    label = { Text(stringResource(R.string.movement_description)) },
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hasInput && validationError != null) {
+                    Text(
+                        validationError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                error?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(
-                        NewInvestmentOperation(
-                            kind = kind,
-                            date = date,
-                            quantity = quantity.ifBlank { null },
-                            unitPrice = unitPrice.ifBlank { null },
-                            totalCents = total.ifBlank { null }?.let(::parseMoneyToCents),
-                            commissionCents = if (kind == "dividend" || kind == "opening") null
-                            else commission.ifBlank { null }?.let(::parseMoneyToCents),
-                            amountCents = if (kind == "dividend") amount.ifBlank { null }?.let(::parseMoneyToCents)
-                            else null,
-                            description = description,
-                        ),
-                    )
+                    InvestmentFormPolicy.buildOperation(input)?.let(onSave)
                 },
-                enabled = valid && !saving,
-            ) { Text(stringResource(R.string.save)) }
+                enabled = validationError == null && !saving,
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(stringResource(R.string.save))
+                }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
     )
 }

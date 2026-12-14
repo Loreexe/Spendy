@@ -84,12 +84,17 @@ import com.loreexe.spendy.util.isTimeValid
 import com.loreexe.spendy.util.normalizeTime
 import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.ui.components.CategoryIconBadge
+import com.loreexe.spendy.ui.components.RefreshWhenActive
+import com.loreexe.spendy.ui.util.FormParsers
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import com.loreexe.spendy.ui.components.EmptyState
 import com.loreexe.spendy.ui.components.IconBadge
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,7 +118,9 @@ data class MovementsUiState(
     val categories: List<CategoryData> = emptyList(),
     val tags: List<TagData> = emptyList(),
     val filters: TransactionFilters = TransactionFilters(),
-    val error: String? = null,
+    val loadError: String? = null,
+    val actionError: String? = null,
+    val dialogError: String? = null,
     val saving: Boolean = false,
     val showDialog: Boolean = false,
     val editing: TransactionData? = null,
@@ -128,43 +135,109 @@ class MovementsViewModel @Inject constructor(
     private val _state = MutableStateFlow(MovementsUiState())
     val state: StateFlow<MovementsUiState> = _state.asStateFlow()
 
-    init {
-        load()
+    private var transactionJob: Job? = null
+    private var referenceJob: Job? = null
+    private var referencesLoaded = false
+    private val transactionGate = LatestRequestGate()
+
+    /** Ricarica quando la tab/schermata torna attiva (AND-FIN-01). */
+    fun onActive() {
+        loadReferences(force = true, showError = _state.value.transactions.isEmpty())
+        loadTransactions(
+            debounceMs = 0,
+            showLoading = !referencesLoaded && _state.value.transactions.isEmpty(),
+        )
     }
 
+    /** Retry esplicito dopo un errore di caricamento. */
     fun load() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+        loadReferences(force = true, showError = true)
+        loadTransactions(debounceMs = 0, showLoading = true)
+    }
+
+    private fun loadReferences(force: Boolean, showError: Boolean) {
+        if (!force && referencesLoaded) return
+        if (referenceJob?.isActive == true && !showError) return
+        referenceJob?.cancel()
+        referenceJob = viewModelScope.launch {
             coroutineScope {
                 val accounts = async { repository.accounts() }
                 val defaultAccount = async { repository.defaultExpenseAccountUuid() }
                 val savings = async { repository.savings() }
                 val categories = async { repository.categories() }
-                val transactions = async { repository.transactions(_state.value.filters) }
                 val tags = async { repository.tags() }
-                accounts.await().onSuccess { list ->
-                    _state.update { it.copy(accounts = list) }
-                }
-                defaultAccount.await().onSuccess { uuid ->
-                    _state.update { it.copy(defaultExpenseAccountUuid = uuid) }
-                }
-                savings.await().onSuccess { list ->
-                    _state.update { it.copy(savings = list) }
-                }
-                categories.await().onSuccess { list ->
-                    _state.update { it.copy(categories = list) }
-                }
-                tags.await().onSuccess { list ->
-                    _state.update { it.copy(tags = list) }
-                }
-                transactions.await()
-                    .onSuccess { list -> _state.update { it.copy(loading = false, transactions = list) } }
-                    .onFailure { error ->
+                val accountResult = accounts.await()
+                val defaultResult = defaultAccount.await()
+                val savingsResult = savings.await()
+                val categoryResult = categories.await()
+                val tagResult = tags.await()
+                var failure: String? = null
+                accountResult
+                    .onSuccess { list ->
                         _state.update {
-                            it.copy(loading = false, error = error.message ?: "Errore nel caricamento.")
+                            it.copy(
+                                accounts = list,
+                                defaultExpenseAccountUuid = it.defaultExpenseAccountUuid
+                                    ?.takeIf { uuid -> list.any { a -> a.uuid == uuid } },
+                            )
                         }
                     }
+                    .onFailure { failure = it.message ?: "Errore nel caricamento dei conti." }
+                defaultResult.onSuccess { uuid ->
+                    _state.update {
+                        it.copy(
+                            defaultExpenseAccountUuid = uuid
+                                ?.takeIf { target -> it.accounts.any { a -> a.uuid == target } },
+                        )
+                    }
+                }
+                savingsResult.onSuccess { list -> _state.update { it.copy(savings = list) } }
+                categoryResult.onSuccess { list -> _state.update { it.copy(categories = list) } }
+                tagResult.onSuccess { list -> _state.update { it.copy(tags = list) } }
+                referencesLoaded = failure == null
+                if (failure != null && showError) {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            loadError = failure,
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    private fun loadTransactions(debounceMs: Long = 0L, showLoading: Boolean = false) {
+        transactionJob?.cancel()
+        val request = transactionGate.begin()
+        transactionJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            if (!transactionGate.isCurrent(request)) return@launch
+            if (showLoading) {
+                _state.update { it.copy(loading = true, loadError = null) }
+            } else {
+                _state.update { it.copy(loadError = null) }
+            }
+            repository.transactions(_state.value.filters)
+                .onSuccess { list ->
+                    if (!transactionGate.isCurrent(request)) return@onSuccess
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            transactions = list,
+                            loadError = null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (!transactionGate.isCurrent(request)) return@onFailure
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            loadError = error.message ?: "Errore nel caricamento.",
+                        )
+                    }
+                }
         }
     }
 
@@ -177,82 +250,118 @@ class MovementsViewModel @Inject constructor(
 
     fun setKind(kind: String?) {
         _state.update { it.copy(filters = it.filters.copy(kind = kind)) }
-        load()
+        loadTransactions()
     }
 
     fun setAccount(uuid: String?) {
         _state.update { it.copy(filters = it.filters.copy(accountUuid = uuid)) }
-        load()
+        loadTransactions()
     }
 
     fun setCategory(uuid: String?) {
         _state.update { it.copy(filters = it.filters.copy(categoryUuid = uuid)) }
-        load()
+        loadTransactions()
     }
 
     fun setQuery(query: String) {
         _state.update { it.copy(filters = it.filters.copy(query = query)) }
-        load()
+        loadTransactions(debounceMs = FILTER_DEBOUNCE_MS)
     }
 
     fun setTag(tag: String?) {
         _state.update { it.copy(filters = it.filters.copy(tag = tag)) }
-        load()
+        loadTransactions()
     }
 
     fun setStart(value: String) {
         _state.update { it.copy(filters = it.filters.copy(start = value.ifBlank { null })) }
-        load()
+        loadTransactions(debounceMs = FILTER_DEBOUNCE_MS)
     }
 
     fun setEnd(value: String) {
         _state.update { it.copy(filters = it.filters.copy(end = value.ifBlank { null })) }
-        load()
+        loadTransactions(debounceMs = FILTER_DEBOUNCE_MS)
     }
 
     fun setMin(value: String) {
-        _state.update {
-            it.copy(filters = it.filters.copy(minCents = if (value.isBlank()) null else parseMoneyToCents(value)))
-        }
-        load()
+        val cents = FormParsers.parsePositiveMoneyCents(value)
+        _state.update { it.copy(filters = it.filters.copy(minCents = cents)) }
+        loadTransactions(debounceMs = FILTER_DEBOUNCE_MS)
     }
 
     fun setMax(value: String) {
-        _state.update {
-            it.copy(filters = it.filters.copy(maxCents = if (value.isBlank()) null else parseMoneyToCents(value)))
-        }
-        load()
+        val cents = FormParsers.parsePositiveMoneyCents(value)
+        _state.update { it.copy(filters = it.filters.copy(maxCents = cents)) }
+        loadTransactions(debounceMs = FILTER_DEBOUNCE_MS)
     }
 
     /** Apre il dialogo nuovo movimento, con il tipo già scelto se richiesto. */
-    fun showAdd(kind: String? = null) =
-        _state.update { it.copy(showDialog = true, editing = null, newKind = kind) }
+    fun showAdd(kind: String? = null) = _state.update {
+        it.copy(
+            showDialog = true,
+            editing = null,
+            newKind = kind,
+            dialogError = null,
+            actionError = null,
+        )
+    }
 
     fun edit(transaction: TransactionData) {
         if (transaction.kind.startsWith("investment_")) {
             _state.update {
                 it.copy(
-                    error = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
+                    actionError = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
                 )
             }
             return
         }
-        _state.update { it.copy(showDialog = true, editing = transaction, newKind = null) }
+        _state.update {
+            it.copy(
+                showDialog = true,
+                editing = transaction,
+                newKind = null,
+                dialogError = null,
+                actionError = null,
+            )
+        }
     }
 
-    fun hideAdd() = _state.update { it.copy(showDialog = false, editing = null, newKind = null) }
+    fun hideAdd() {
+        if (_state.value.saving) return
+        _state.update {
+            it.copy(
+                showDialog = false,
+                editing = null,
+                newKind = null,
+                dialogError = null,
+                actionError = null,
+            )
+        }
+    }
 
     fun create(transaction: NewTransaction) {
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, dialogError = null) }
             repository.createTransaction(transaction)
                 .onSuccess {
-                    _state.update { it.copy(saving = false, showDialog = false) }
-                    load()
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            showDialog = false,
+                            editing = null,
+                            newKind = null,
+                            dialogError = null,
+                        )
+                    }
+                    loadReferences(force = true, showError = false)
+                    loadTransactions()
                 }
                 .onFailure { error ->
                     _state.update {
-                        it.copy(saving = false, error = error.message ?: "Errore nel salvataggio.")
+                        it.copy(
+                            saving = false,
+                            dialogError = error.message ?: "Errore nel salvataggio.",
+                        )
                     }
                 }
         }
@@ -260,15 +369,27 @@ class MovementsViewModel @Inject constructor(
 
     fun update(original: TransactionData, transaction: NewTransaction) {
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, dialogError = null) }
             repository.updateTransaction(original, transaction)
                 .onSuccess {
-                    _state.update { it.copy(saving = false, showDialog = false, editing = null) }
-                    load()
+                    _state.update {
+                        it.copy(
+                            saving = false,
+                            showDialog = false,
+                            editing = null,
+                            newKind = null,
+                            dialogError = null,
+                        )
+                    }
+                    loadReferences(force = true, showError = false)
+                    loadTransactions()
                 }
                 .onFailure { error ->
                     _state.update {
-                        it.copy(saving = false, error = error.message ?: "Errore nel salvataggio.")
+                        it.copy(
+                            saving = false,
+                            dialogError = error.message ?: "Errore nel salvataggio.",
+                        )
                     }
                 }
         }
@@ -278,32 +399,42 @@ class MovementsViewModel @Inject constructor(
         if (transaction.kind.startsWith("investment_")) {
             _state.update {
                 it.copy(
-                    error = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
+                    actionError = "Le operazioni di investimento si gestiscono dalla pagina Investimenti.",
                 )
             }
             return
         }
         viewModelScope.launch {
+            _state.update { it.copy(actionError = null) }
             repository.deleteTransaction(transaction)
                 .onSuccess {
                     _state.update { it.copy(undoMessage = "Movimento eliminato") }
-                    load()
+                    loadReferences(force = true, showError = false)
+                    loadTransactions()
                 }
                 .onFailure { error ->
-                    _state.update { it.copy(error = error.message ?: "Errore nell'eliminazione.") }
+                    _state.update {
+                        it.copy(actionError = error.message ?: "Errore nell'eliminazione.")
+                    }
                 }
         }
     }
 
     fun undo() {
         viewModelScope.launch {
-            repository.undoLastDelete().onSuccess { load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+            repository.undoLastDelete().onSuccess {
+                loadReferences(force = true, showError = false)
+                loadTransactions()
+            }.onFailure { error -> _state.update { it.copy(actionError = error.message) } }
             _state.update { it.copy(undoMessage = null) }
         }
     }
 
     fun clearUndo() = _state.update { it.copy(undoMessage = null) }
+
+    companion object {
+        const val FILTER_DEBOUNCE_MS = 300L
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -315,9 +446,11 @@ fun MovementsScreen(
     modifier: Modifier = Modifier,
     pendingKind: String? = null,
     onPendingKindConsumed: () -> Unit = {},
+    active: Boolean = true,
     viewModel: MovementsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    RefreshWhenActive(active = active) { viewModel.onActive() }
     // Le azioni rapide della Home passano qui con il tipo già scelto.
     LaunchedEffect(pendingKind) {
         if (pendingKind != null) {
@@ -325,8 +458,8 @@ fun MovementsScreen(
             onPendingKindConsumed()
         }
     }
-    var minText by remember { mutableStateOf("") }
-    var maxText by remember { mutableStateOf("") }
+    var minText by rememberSaveable { mutableStateOf("") }
+    var maxText by rememberSaveable { mutableStateOf("") }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.undoMessage) {
@@ -562,16 +695,25 @@ fun MovementsScreen(
                     }
                 }
             }
+            state.actionError?.let { error ->
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             when {
                 state.loading -> SpendyListSkeleton(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     rows = 5,
                     avatar = true,
                 )
-                state.error != null -> Column(Modifier.padding(24.dp)) {
-                    state.error?.let { error ->
-                        Text(error, color = MaterialTheme.colorScheme.error)
-                    }
+                state.loadError != null -> Column(Modifier.padding(24.dp)) {
+                    Text(
+                        state.loadError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                    )
                     TextButton(onClick = viewModel::load) { Text(stringResource(R.string.retry)) }
                 }
                 state.transactions.isEmpty() -> EmptyState(
@@ -606,7 +748,7 @@ fun MovementsScreen(
         if (state.showDialog) {
             val suggestCategory = remember(viewModel) { viewModel::suggestCategory }
             MovementWizardDialog(
-                accounts = state.accounts,
+                accounts = FormParsers.activeAccounts(state.accounts),
                 defaultAccountUuid = state.defaultExpenseAccountUuid,
                 savings = state.savings,
                 categories = state.categories,
@@ -617,7 +759,7 @@ fun MovementsScreen(
                 initial = state.editing,
                 initialKind = state.newKind,
                 saving = state.saving,
-                error = state.error,
+                error = state.dialogError,
                 onDismiss = viewModel::hideAdd,
                 onCreate = viewModel::create,
                 onUpdate = viewModel::update,
@@ -824,7 +966,8 @@ private fun AddMovementDialog(
     }
 
     val timeValid = isTimeValid(time)
-    val valid = amount.toBigDecimalOrNull() != null &&
+    val amountCents = FormParsers.parsePositiveMoneyCents(amount)
+    val valid = amountCents != null &&
         timeValid &&
         (if (kind == "transfer") {
             fromAccount.isNotBlank() && toAccount.isNotBlank() && fromAccount != toAccount
@@ -833,7 +976,7 @@ private fun AddMovementDialog(
         })
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = {
             Text(
                 if (initial == null) stringResource(R.string.movement_add)
@@ -875,6 +1018,12 @@ private fun AddMovementDialog(
                     onValueChange = { amount = it },
                     label = { Text(stringResource(R.string.movement_amount)) },
                     singleLine = true,
+                    isError = amount.isNotBlank() && amountCents == null,
+                    supportingText = {
+                        if (amount.isNotBlank() && amountCents == null) {
+                            Text("Importo non valido: indica un valore maggiore di zero.")
+                        }
+                    },
                 )
                 OutlinedTextField(
                     value = description,
@@ -952,7 +1101,7 @@ private fun AddMovementDialog(
                         date = date,
                         time = normalizeTime(time),
                         description = description,
-                        amountCents = parseMoneyToCents(amount),
+                        amountCents = amountCents ?: 0L,
                         accountUuid = if (kind == "transfer") null else account.ifBlank { null },
                         fromAccountUuid = if (kind == "transfer") fromAccount.ifBlank { null } else null,
                         toAccountUuid = if (kind == "transfer") toAccount.ifBlank { null } else null,

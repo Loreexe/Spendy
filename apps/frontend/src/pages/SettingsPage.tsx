@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { Monitor, Moon, Search, Sun, X } from "lucide-react";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { matchesQuery } from "../format";
-import { applyTheme, type Theme } from "../theme";
+import { applyTheme, getInitialTheme, type Theme } from "../theme";
 import { DevicesSection } from "../components/DevicesSection";
 import { ImportExportSection } from "../components/ImportExportSection";
 import { McpSection } from "../components/McpSection";
@@ -19,17 +19,32 @@ const THEME_CHOICES: { value: Theme; label: string; icon: typeof Moon }[] = [
 
 function AppearanceSection({ query }: { query: string }) {
   const [theme, setTheme] = useState<Theme | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api
-      .profile()
-      .then((profile) => setTheme(profile.theme))
-      .catch(() =>
-        setError("Preferenza del tema non caricata: resta quella attiva."),
+  const loadTheme = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const profile = await api.profile();
+      setTheme(profile.theme);
+    } catch {
+      // Fallback coerente con il tema già applicato nella sessione:
+      // i pulsanti restano utilizzabili e si può riprovare il caricamento.
+      setTheme(getInitialTheme());
+      setLoadError(
+        "Preferenza del tema non caricata: resta quella attiva. Riprova.",
       );
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadTheme();
+  }, [loadTheme]);
 
   async function choose(next: Theme) {
     if (next === theme) return;
@@ -39,6 +54,7 @@ function AppearanceSection({ query }: { query: string }) {
       const updated = await api.updateTheme(next);
       setTheme(updated.theme);
       applyTheme(updated.theme);
+      setLoadError(null);
     } catch (err) {
       setError(
         err instanceof Error
@@ -71,7 +87,7 @@ function AppearanceSection({ query }: { query: string }) {
             role="radio"
             aria-checked={theme === value}
             className={`theme-choice${theme === value ? " selected" : ""}`}
-            disabled={busy || theme === null}
+            disabled={busy || loading || theme === null}
             onClick={() => void choose(value)}
           >
             <Icon size={20} aria-hidden="true" />
@@ -79,6 +95,21 @@ function AppearanceSection({ query }: { query: string }) {
           </button>
         ))}
       </div>
+      {loadError && (
+        <>
+          <p className="error">{loadError}</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="secondary small-button"
+              onClick={() => void loadTheme()}
+              disabled={loading || busy}
+            >
+              Riprova
+            </button>
+          </div>
+        </>
+      )}
       {error && <p className="error">{error}</p>}
     </section>
   );
@@ -88,19 +119,34 @@ export function SettingsPage() {
   const { user } = useAuth();
   const location = useLocation();
   const [query, setQuery] = useState("");
+  const importExportScrolled = useRef(false);
+  const importExportVisible =
+    !!user &&
+    !user.is_global_admin &&
+    matchesQuery(
+      query,
+      "import export esporta ripristina archivio csv backup importa movimenti zip",
+    );
 
   // Dal menu del profilo "Import/Export" porta direttamente alla sezione.
+  // Lo scroll avviene una volta sola per hash attivo, ma si ripete se la
+  // sezione era nascosta dalla ricerca e torna visibile.
   useEffect(() => {
-    if (location.hash !== "#import-export") return;
+    if (location.hash !== "#import-export" || !importExportVisible) {
+      importExportScrolled.current = false;
+      return;
+    }
+    if (importExportScrolled.current) return;
     const target = document.getElementById("import-export");
     if (!target) return;
+    importExportScrolled.current = true;
     const reduceMotion =
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     target.scrollIntoView({
       behavior: reduceMotion ? "auto" : "smooth",
       block: "start",
     });
-  }, [location.hash, user]);
+  }, [location.hash, importExportVisible]);
 
   if (!user) return null;
 
@@ -108,10 +154,7 @@ export function SettingsPage() {
     query,
     "aspetto tema scuro chiaro sistema interfaccia colori",
   );
-  const data = matchesQuery(
-    query,
-    "import export esporta ripristina archivio csv backup importa movimenti zip",
-  );
+  const data = importExportVisible;
   const devices = matchesQuery(
     query,
     "dispositivi device qr pairing token revoca accesso telefono",

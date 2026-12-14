@@ -33,6 +33,17 @@ function executionBadge(status: AutomationExecutionStatus): string {
   return "disabled";
 }
 
+const EXECUTIONS_LIMIT = 500;
+
+function sortExecutionsDesc(items: AutomationExecution[]): AutomationExecution[] {
+  return [...items].sort((left, right) => {
+    if (left.scheduled_date !== right.scheduled_date) {
+      return left.scheduled_date < right.scheduled_date ? 1 : -1;
+    }
+    return right.id - left.id;
+  });
+}
+
 
 function AutomationEditForm({
   automation,
@@ -138,6 +149,10 @@ export function AutomationsPage() {
   const { notify } = useToast();
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [executions, setExecutions] = useState<AutomationExecution[]>([]);
+  const [pendingExecutions, setPendingExecutions] = useState<
+    AutomationExecution[]
+  >([]);
+  const [executionTotal, setExecutionTotal] = useState(0);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [savings, setSavings] = useState<SavingsAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -164,16 +179,32 @@ export function AutomationsPage() {
       const [
         automationData,
         executionData,
+        pendingData,
         accountData,
         savingsData,
       ] = await Promise.all([
         api.automations(),
-        api.automationExecutions({ limit: 100 }),
+        api.automationExecutions({ limit: EXECUTIONS_LIMIT }),
+        api.automationExecutions({
+          status: "pending",
+          limit: EXECUTIONS_LIMIT,
+        }),
         api.accounts(),
         api.savings(),
       ]);
       setAutomations(automationData.automations);
-      setExecutions(executionData.executions);
+      setExecutions(sortExecutionsDesc(executionData.executions));
+      setExecutionTotal(executionData.count);
+      const pendingById = new Map<number, AutomationExecution>();
+      for (const execution of pendingData.executions) {
+        pendingById.set(execution.id, execution);
+      }
+      for (const execution of executionData.executions) {
+        if (execution.status === "pending") {
+          pendingById.set(execution.id, execution);
+        }
+      }
+      setPendingExecutions(sortExecutionsDesc([...pendingById.values()]));
       const activeAccounts = accountData.accounts.filter(
         (account) => !account.archived,
       );
@@ -192,7 +223,7 @@ export function AutomationsPage() {
     void load();
   }, [load]);
 
-  const pendingByRule = executions.filter(
+  const pendingByRule = pendingExecutions.filter(
     (execution) => execution.status === "pending",
   );
 
@@ -493,6 +524,10 @@ export function AutomationsPage() {
                 const pending = pendingByRule.filter(
                   (execution) => execution.automation_ref === automation.id,
                 );
+                const pendingCount = Math.max(
+                  automation.pending_count ?? 0,
+                  pending.length,
+                );
                 const chosen = selected[automation.id] ?? [];
                 const ruleLabel =
                   automation.kind === "expense"
@@ -505,9 +540,9 @@ export function AutomationsPage() {
                         {money(automation.amount)} · {automation.interval_label}
                       </strong>
                       <span className="automation-badges">
-                        {pending.length > 0 && (
+                        {pendingCount > 0 && (
                           <span className="badge pending">
-                            {pending.length} in attesa
+                            {pendingCount} in attesa
                           </span>
                         )}
                         <span
@@ -603,11 +638,21 @@ export function AutomationsPage() {
                       />
                     </details>
 
-                    {pending.length > 0 && (
+                    {pendingCount > 0 && (
                       <div className="pending-box">
                         <strong>
-                          Occorrenze perse da scegliere ({pending.length})
+                          Occorrenze perse da scegliere ({pendingCount})
                         </strong>
+                        {pending.length === 0 && (
+                          <p className="muted small">
+                            Le occorrenze in attesa non sono state caricate.
+                          </p>
+                        )}
+                        {pendingCount > pending.length && pending.length > 0 && (
+                          <p className="muted small">
+                            Mostrate {pending.length} occorrenze su {pendingCount}.
+                          </p>
+                        )}
                         <ul className="entity-list">
                           {pending.map((execution) => (
                             <li key={execution.id}>
@@ -655,7 +700,11 @@ export function AutomationsPage() {
       <section className="card">
         <div className="card-heading">
           <h2>Esecuzioni recenti</h2>
-          <span className="muted small">{executions.length} occorrenze</span>
+          <span className="muted small">
+            {executionTotal > executions.length
+              ? `${executions.length} di ${executionTotal} occorrenze`
+              : `${executions.length} occorrenze`}
+          </span>
         </div>
         {executions.length === 0 ? (
           <EmptyState

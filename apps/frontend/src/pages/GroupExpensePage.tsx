@@ -20,24 +20,73 @@ import { useToast } from "../components/Toast";
 import { money, todayISO } from "../format";
 
 type SplitMode = "equal" | "percent" | "fixed";
+type ShareValueMode = "percent" | "fixed";
 
-function numberValue(value: string): number {
-  const parsed = Number(value.replace(",", "."));
-  return Number.isFinite(parsed) ? parsed : 0;
+type DecimalParts = { units: bigint; scale: number };
+
+function parseDecimal(value: string): DecimalParts | null {
+  const normalized = value.trim().replace(",", ".");
+  if (!normalized) return null;
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(
+    normalized,
+  );
+  if (!match) return null;
+  const [, sign, intPart = "", fracPart = "", exponent] = match;
+  if (!intPart && !fracPart) return null;
+  let units = BigInt(`${intPart || "0"}${fracPart}`);
+  let scale = fracPart.length - (exponent ? Number(exponent) : 0);
+  if (scale < 0) {
+    units *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return { units: sign === "-" ? -units : units, scale };
 }
 
-function shareAmount(
+function roundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  if (numerator >= 0n) {
+    return (numerator * 2n + denominator) / (denominator * 2n);
+  }
+  return -((-numerator * 2n + denominator) / (denominator * 2n));
+}
+
+function decimalToCents(value: string): number {
+  const parts = parseDecimal(value);
+  if (!parts) return 0;
+  const cents =
+    parts.scale <= 2
+      ? parts.units * 10n ** BigInt(2 - parts.scale)
+      : roundHalfUp(parts.units, 10n ** BigInt(parts.scale - 2));
+  return Number(cents);
+}
+
+function shareCents(
   mode: SplitMode,
-  amount: number,
+  amountCents: number,
   participants: number,
   rawValue: string,
 ): number {
   if (mode === "equal") {
     if (participants <= 0) return 0;
-    return Math.floor((amount / (participants + 1)) * 100) / 100;
+    return Number(
+      roundHalfUp(BigInt(amountCents), BigInt(participants + 1)),
+    );
   }
-  if (mode === "percent") return (amount * numberValue(rawValue)) / 100;
-  return numberValue(rawValue);
+  if (mode === "percent") {
+    const parts = parseDecimal(rawValue);
+    if (!parts) return 0;
+    const denominator = 100n * 10n ** BigInt(parts.scale);
+    return Number(roundHalfUp(BigInt(amountCents) * parts.units, denominator));
+  }
+  return decimalToCents(rawValue);
+}
+
+function centsToDecimal(cents: number): string {
+  const sign = cents < 0 ? "-" : "";
+  const absolute = Math.abs(cents);
+  return `${sign}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(
+    2,
+    "0",
+  )}`;
 }
 
 export function GroupExpensePage() {
@@ -59,7 +108,9 @@ export function GroupExpensePage() {
   const [groupAccountId, setGroupAccountId] = useState("");
   const [splitMode, setSplitMode] = useState<SplitMode>("equal");
   const [participants, setParticipants] = useState<Set<number>>(new Set());
-  const [shareValues, setShareValues] = useState<Record<number, string>>({});
+  const [shareValues, setShareValues] = useState<
+    Record<ShareValueMode, Record<number, string>>
+  >({ percent: {}, fixed: {} });
 
   const load = useCallback(async () => {
     if (!Number.isFinite(groupId)) {
@@ -130,23 +181,39 @@ export function GroupExpensePage() {
     () => others.filter((member) => participants.has(member.id)),
     [others, participants],
   );
-  const numericAmount = numberValue(amount);
+  const amountCents = decimalToCents(amount);
+  const activeShareValues = useMemo<Record<number, string>>(
+    () => (splitMode === "equal" ? {} : shareValues[splitMode]),
+    [shareValues, splitMode],
+  );
   const previewShares = useMemo(
     () =>
       selectedMembers.map((member) => ({
         member,
-        value: shareAmount(
+        cents: shareCents(
           splitMode,
-          numericAmount,
+          amountCents,
           selectedMembers.length,
-          shareValues[member.id] ?? "",
+          activeShareValues[member.id] ?? "",
         ),
       })),
-    [numericAmount, selectedMembers, shareValues, splitMode],
+    [activeShareValues, amountCents, selectedMembers, splitMode],
   );
-  const assigned = previewShares.reduce((sum, entry) => sum + entry.value, 0);
-  const payerPart = numericAmount - assigned;
-  const overAssigned = assigned > numericAmount + 0.004;
+  const assignedCents = previewShares.reduce(
+    (sum, entry) => sum + entry.cents,
+    0,
+  );
+  const payerCents = amountCents - assignedCents;
+  const overAssigned = assignedCents > amountCents;
+
+  function updateShareValue(memberId: number, value: string) {
+    if (splitMode === "equal") return;
+    const mode: ShareValueMode = splitMode;
+    setShareValues((current) => ({
+      ...current,
+      [mode]: { ...current[mode], [memberId]: value },
+    }));
+  }
 
   function toggleParticipant(memberId: number) {
     setParticipants((current) => {
@@ -163,7 +230,7 @@ export function GroupExpensePage() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError(null);
-    if (numericAmount <= 0) {
+    if (amountCents <= 0) {
       setError("L’importo deve essere maggiore di zero.");
       return;
     }
@@ -177,7 +244,7 @@ export function GroupExpensePage() {
     }
     if (splitMode !== "equal") {
       const missing = selectedMembers.find(
-        (member) => !(shareValues[member.id] ?? "").trim(),
+        (member) => !(activeShareValues[member.id] ?? "").trim(),
       );
       if (missing) {
         setError(`Indica la quota di ${missing.display_name}.`);
@@ -187,18 +254,18 @@ export function GroupExpensePage() {
     const shares: GroupExpenseShareInput[] = [];
     if (source === "personal") {
       for (const entry of previewShares) {
-        if (entry.value <= 0) continue;
+        if (entry.cents <= 0) continue;
         if (splitMode === "equal") {
           shares.push({
             member_id: entry.member.id,
             mode: "fixed",
-            value: entry.value.toFixed(2),
+            value: centsToDecimal(entry.cents),
           });
         } else {
           shares.push({
             member_id: entry.member.id,
             mode: splitMode === "percent" ? "percent" : "fixed",
-            value: shareValues[entry.member.id],
+            value: activeShareValues[entry.member.id],
           });
         }
       }
@@ -420,12 +487,9 @@ export function GroupExpensePage() {
                             step="0.01"
                             min="0"
                             max={splitMode === "percent" ? 100 : undefined}
-                            value={shareValues[member.id] ?? ""}
+                            value={activeShareValues[member.id] ?? ""}
                             onChange={(event) =>
-                              setShareValues((current) => ({
-                                ...current,
-                                [member.id]: event.target.value,
-                              }))
+                              updateShareValue(member.id, event.target.value)
                             }
                             placeholder={
                               splitMode === "percent" ? "%" : "€"
@@ -488,7 +552,7 @@ export function GroupExpensePage() {
                   <span className="muted small">Uscita dalla cassa</span>
                 </div>
                 <strong className="negative group-amount">
-                  {money(numericAmount || 0)}
+                  {money(amountCents / 100)}
                 </strong>
               </div>
               <p className="group-hint">
@@ -511,7 +575,7 @@ export function GroupExpensePage() {
                       </span>
                     </div>
                     <strong className="group-amount">
-                      {money(Math.max(0, payerPart))}
+                      {money(Math.max(0, payerCents) / 100)}
                     </strong>
                   </div>
                 </li>
@@ -527,7 +591,7 @@ export function GroupExpensePage() {
                         <span className="muted small">Quota in attesa</span>
                       </div>
                       <strong className="group-amount">
-                        {money(entry.value)}
+                        {money(entry.cents / 100)}
                       </strong>
                     </div>
                   </li>
@@ -557,8 +621,8 @@ export function GroupExpensePage() {
               type="submit"
               disabled={
                 busy ||
-                numericAmount <= 0 ||
-                overAssigned ||
+                amountCents <= 0 ||
+                (source === "personal" && overAssigned) ||
                 (source === "group" && !groupAccountId) ||
                 (source === "personal" && personalAccounts.length === 0)
               }

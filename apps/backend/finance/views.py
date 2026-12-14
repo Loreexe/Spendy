@@ -2454,6 +2454,7 @@ class AutomationExecutionListView(FinanceView):
         except (TypeError, ValueError):
             limit = 100
         total = queryset.count()
+        queryset = queryset.order_by("-scheduled_date", "-id")
         return Response(
             {
                 "executions": AutomationExecutionSerializer(

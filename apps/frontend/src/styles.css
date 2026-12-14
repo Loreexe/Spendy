@@ -4474,8 +4474,11 @@ button.danger:hover {
 .dt-popover-portal {
   position: fixed;
   z-index: 90;
+  right: auto;
   width: 20rem;
   max-width: calc(100vw - 1rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .dt-popover-portal .dt-nav strong {
@@ -4571,6 +4574,7 @@ button.danger:hover {
 .category-select-list-portal {
   position: fixed;
   z-index: 95;
+  right: auto;
   max-height: 16rem;
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -55,6 +55,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -104,6 +106,16 @@ private val wizardSteps = listOf(
 
 private val isoDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
 
+private val LocalDateSaver: Saver<LocalDate, String> = Saver(
+    save = { it.format(isoDateFormatter) },
+    restore = { runCatching { LocalDate.parse(it, isoDateFormatter) }.getOrNull() },
+)
+
+private val StringListSaver: Saver<List<String>, Any> = listSaver(
+    save = { it },
+    restore = { it },
+)
+
 /**
  * Nuovo flusso movimento a 4 passi, full-screen, allineato alle preview web.
  * Riusa lo stesso stato/callback del vecchio dialogo: nessuna modifica a payload o API.
@@ -130,54 +142,66 @@ internal fun MovementWizardDialog(
     val initialTime = remember(initial) {
         normalizeTime(initial?.time ?: currentTimeHhMm()).split(":")
     }
+    val selectableAccounts = remember(accounts) { accounts.filterNot { it.archived } }
+    val formKey = initial?.uuid
     var step by rememberSaveable { mutableIntStateOf(1) }
-    var kind by remember(initial, initialKind) {
+    var kind by rememberSaveable(formKey, initialKind) {
         mutableStateOf(initial?.kind ?: initialKind ?: "expense")
     }
-    var amountCents by remember(initial) {
+    var amountCents by rememberSaveable(formKey, initialKind) {
         mutableLongStateOf(initial?.amountCents ?: 2_000L)
     }
-    var description by remember(initial) { mutableStateOf(initial?.description ?: "") }
-    var date by remember(initial) {
+    var description by rememberSaveable(formKey, initialKind) {
+        mutableStateOf(initial?.description ?: "")
+    }
+    var date by rememberSaveable(formKey, initialKind, stateSaver = LocalDateSaver) {
         mutableStateOf(
             runCatching { LocalDate.parse(initial?.date.orEmpty(), isoDateFormatter) }
                 .getOrDefault(LocalDate.now()),
         )
     }
-    var hour by remember(initial) { mutableIntStateOf(initialTime.firstOrNull()?.toIntOrNull() ?: 0) }
-    var minute by remember(initial) { mutableIntStateOf(initialTime.getOrNull(1)?.toIntOrNull() ?: 0) }
-    var accountUuid by remember(initial) {
+    var hour by rememberSaveable(formKey, initialKind) {
+        mutableIntStateOf(initialTime.firstOrNull()?.toIntOrNull() ?: 0)
+    }
+    var minute by rememberSaveable(formKey, initialKind) {
+        mutableIntStateOf(initialTime.getOrNull(1)?.toIntOrNull() ?: 0)
+    }
+    var accountUuid by rememberSaveable(formKey, initialKind) {
         mutableStateOf(
             initial?.accountUuid
                 ?: defaultAccountUuid
-                ?: accounts.firstOrNull()?.uuid
+                ?: selectableAccounts.firstOrNull()?.uuid
                 ?: "",
         )
     }
-    var expenseSource by remember(initial) {
+    var expenseSource by rememberSaveable(formKey, initialKind) {
         mutableStateOf(if (initial?.savingsUuid != null) "savings" else "account")
     }
-    var savingsUuid by remember(initial) {
+    var savingsUuid by rememberSaveable(formKey, initialKind) {
         mutableStateOf(initial?.savingsUuid ?: savings.firstOrNull()?.uuid ?: "")
     }
-    var confirmCoverage by remember(initial) { mutableStateOf(false) }
+    var confirmCoverage by rememberSaveable(formKey, initialKind) { mutableStateOf(false) }
     var showSavingsSheet by remember { mutableStateOf(false) }
-    var fromUuid by remember(initial) {
-        mutableStateOf(initial?.fromAccountUuid ?: accounts.firstOrNull()?.uuid ?: "")
+    var fromUuid by rememberSaveable(formKey, initialKind) {
+        mutableStateOf(initial?.fromAccountUuid ?: selectableAccounts.firstOrNull()?.uuid ?: "")
     }
-    var toUuid by remember(initial) {
-        mutableStateOf(initial?.toAccountUuid ?: accounts.getOrNull(1)?.uuid ?: "")
+    var toUuid by rememberSaveable(formKey, initialKind) {
+        mutableStateOf(initial?.toAccountUuid ?: selectableAccounts.getOrNull(1)?.uuid ?: "")
     }
-    var categoryUuid by remember(initial) {
+    var categoryUuid by rememberSaveable(formKey, initialKind) {
         mutableStateOf(initial?.categoryUuid ?: categories.firstOrNull()?.uuid ?: "")
     }
-    var categoryManual by remember(initial) { mutableStateOf(initial != null) }
-    var categoryAuto by remember(initial) { mutableStateOf(false) }
-    var categorySuggestion by remember(initial) {
+    var categoryManual by rememberSaveable(formKey, initialKind) {
+        mutableStateOf(initial != null)
+    }
+    var categoryAuto by rememberSaveable(formKey, initialKind) { mutableStateOf(false) }
+    var categorySuggestion by remember(formKey, initialKind) {
         mutableStateOf<CategorySuggestionData?>(null)
     }
     var suggestionRequest by remember { mutableIntStateOf(0) }
-    var tags by remember(initial) { mutableStateOf(initial?.tags ?: emptyList()) }
+    var tags by rememberSaveable(formKey, initialKind, stateSaver = StringListSaver) {
+        mutableStateOf(initial?.tags ?: emptyList())
+    }
 
     var showKeypad by remember { mutableStateOf(false) }
     var keypadBuffer by remember { mutableStateOf("") }
@@ -200,17 +224,18 @@ internal fun MovementWizardDialog(
         }
     }
 
-    LaunchedEffect(accounts, defaultAccountUuid) {
-        if (accounts.none { it.uuid == accountUuid }) {
+    LaunchedEffect(selectableAccounts, defaultAccountUuid) {
+        if (selectableAccounts.none { it.uuid == accountUuid }) {
             accountUuid = defaultAccountUuid
-                ?.takeIf { uuid -> accounts.any { it.uuid == uuid } }
-                ?: accounts.firstOrNull()?.uuid.orEmpty()
+                ?.takeIf { uuid -> selectableAccounts.any { it.uuid == uuid } }
+                ?: selectableAccounts.firstOrNull()?.uuid.orEmpty()
         }
-        if (accounts.none { it.uuid == fromUuid }) {
-            fromUuid = accounts.firstOrNull()?.uuid.orEmpty()
+        if (selectableAccounts.none { it.uuid == fromUuid }) {
+            fromUuid = selectableAccounts.firstOrNull()?.uuid.orEmpty()
         }
-        if (accounts.none { it.uuid == toUuid }) {
-            toUuid = accounts.getOrNull(1)?.uuid ?: accounts.firstOrNull()?.uuid.orEmpty()
+        if (selectableAccounts.none { it.uuid == toUuid }) {
+            toUuid = selectableAccounts.getOrNull(1)?.uuid
+                ?: selectableAccounts.firstOrNull()?.uuid.orEmpty()
         }
     }
     LaunchedEffect(categories) {
@@ -262,9 +287,9 @@ internal fun MovementWizardDialog(
         }
     }
 
-    val account = accounts.firstOrNull { it.uuid == accountUuid }
-    val fromAccount = accounts.firstOrNull { it.uuid == fromUuid }
-    val toAccount = accounts.firstOrNull { it.uuid == toUuid }
+    val account = selectableAccounts.firstOrNull { it.uuid == accountUuid }
+    val fromAccount = selectableAccounts.firstOrNull { it.uuid == fromUuid }
+    val toAccount = selectableAccounts.firstOrNull { it.uuid == toUuid }
     val category = categories.firstOrNull { it.uuid == categoryUuid }
     val savingsAccount = savings.firstOrNull { it.uuid == savingsUuid }
     val transferAccountsValid = fromUuid.isNotBlank() && toUuid.isNotBlank() && fromUuid != toUuid
@@ -357,6 +382,7 @@ internal fun MovementWizardDialog(
     }
 
     BackHandler {
+        if (saving) return@BackHandler
         when {
             showKeypad -> {
                 amountCents = keypadOriginalCents
@@ -369,7 +395,7 @@ internal fun MovementWizardDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -414,7 +440,7 @@ internal fun MovementWizardDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        WizardCloseButton(onDismiss)
+                        WizardCloseButton { if (!saving) onDismiss() }
                     }
                     Column(
                         modifier = Modifier
@@ -789,14 +815,16 @@ internal fun MovementWizardDialog(
                     ) {
                         if (step > 1) {
                             OutlinedButton(
-                                onClick = { step -= 1 },
+                                onClick = { if (!saving) step -= 1 },
+                                enabled = !saving,
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) {
                                 Text(stringResource(R.string.wizard_back))
                             }
                         } else {
                             OutlinedButton(
-                                onClick = onDismiss,
+                                onClick = { if (!saving) onDismiss() },
+                                enabled = !saving,
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) {
                                 Text(stringResource(R.string.cancel))
@@ -862,7 +890,7 @@ internal fun MovementWizardDialog(
                     }
                     WizardAccountSheet(
                         title = title,
-                        accounts = accounts,
+                        accounts = selectableAccounts,
                         selectedUuid = selected,
                         onSelect = { uuid ->
                             when (target) {

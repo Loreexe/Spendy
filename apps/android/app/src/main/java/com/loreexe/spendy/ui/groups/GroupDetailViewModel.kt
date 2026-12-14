@@ -17,9 +17,11 @@ import com.loreexe.spendy.data.model.GroupSettlementCreateRequest
 import com.loreexe.spendy.data.model.GroupSettlementDto
 import com.loreexe.spendy.data.model.GroupShareSpecRequest
 import com.loreexe.spendy.data.model.UserDto
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +40,7 @@ data class GroupDetailUiState(
     val personalAccounts: List<AccountData> = emptyList(),
     val me: UserDto? = null,
     val error: String? = null,
+    val sectionErrors: Map<String, String> = emptyMap(),
     val message: String? = null,
     val saving: Boolean = false,
     val tab: Int = 0,
@@ -56,46 +59,124 @@ class GroupDetailViewModel @Inject constructor(
     private val _state = MutableStateFlow(GroupDetailUiState())
     val state: StateFlow<GroupDetailUiState> = _state.asStateFlow()
 
+    private var loadJob: Job? = null
+    private val loadGate = LatestRequestGate()
+
     init { load() }
+
+    fun retry() = load(silent = _state.value.group != null)
 
     fun load(silent: Boolean = false) {
         if (groupId <= 0) {
             _state.update { it.copy(loading = false, error = "Gruppo non valido.") }
             return
         }
-        if (!silent) _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
+        loadJob?.cancel()
+        val request = loadGate.begin()
+        if (!silent) {
+            _state.update {
+                it.copy(
+                    loading = it.group == null,
+                    error = if (it.group == null) null else it.error,
+                )
+            }
+        }
+        loadJob = viewModelScope.launch {
             val group = repository.group(groupId)
+            if (!loadGate.isCurrent(request)) return@launch
             group.onFailure { error ->
-                _state.update {
-                    it.copy(loading = false, error = error.message ?: "Gruppo non disponibile.")
+                _state.update { current ->
+                    if (current.group == null) {
+                        current.copy(
+                            loading = false,
+                            error = error.message ?: "Gruppo non disponibile.",
+                        )
+                    } else {
+                        current.copy(
+                            loading = false,
+                            sectionErrors = current.sectionErrors +
+                                ("Dettagli gruppo" to (error.message ?: "Gruppo non disponibile.")),
+                        )
+                    }
                 }
                 return@launch
             }
+            val updatedGroup = group.getOrThrow()
             coroutineScope {
-                val expenses = async { repository.expenses(groupId).getOrDefault(emptyList()) }
-                val settlements = async {
-                    repository.settlements(groupId).getOrDefault(emptyList())
-                }
-                val cash = async { repository.cashRequests(groupId).getOrDefault(emptyList()) }
-                val invitations = async {
-                    repository.invitationsForGroup(groupId).getOrDefault(emptyList())
-                }
+                val expenses = async { repository.expenses(groupId) }
+                val settlements = async { repository.settlements(groupId) }
+                val cash = async { repository.cashRequests(groupId) }
+                val invitations = async { repository.invitationsForGroup(groupId) }
                 val personal = async {
-                    financeRepository.accounts().getOrDefault(emptyList())
+                    financeRepository.accounts().map { list ->
+                        list.filterNot { account -> account.archived }
+                    }
                 }
-                val me = async { repository.me().getOrNull() }
+                val me = async { repository.me() }
+                val expensesResult = expenses.await()
+                val settlementsResult = settlements.await()
+                val cashResult = cash.await()
+                val invitationsResult = invitations.await()
+                val personalResult = personal.await()
+                val meResult = me.await()
+                if (!loadGate.isCurrent(request)) return@coroutineScope
+                val errors = _state.value.sectionErrors.toMutableMap()
+                val updated = _state.value
+                val newExpenses = GroupLoadPolicy.merge(
+                    previous = updated.expenses,
+                    result = expensesResult,
+                    errors = errors,
+                    section = "Spese",
+                    fallbackMessage = "Spese non aggiornate.",
+                )
+                val newSettlements = GroupLoadPolicy.merge(
+                    previous = updated.settlements,
+                    result = settlementsResult,
+                    errors = errors,
+                    section = "Pareggiamenti",
+                    fallbackMessage = "Pareggiamenti non aggiornati.",
+                )
+                val newCash = GroupLoadPolicy.merge(
+                    previous = updated.cashRequests,
+                    result = cashResult,
+                    errors = errors,
+                    section = "Richieste di cassa",
+                    fallbackMessage = "Richieste di cassa non aggiornate.",
+                )
+                val newInvitations = GroupLoadPolicy.merge(
+                    previous = updated.invitations,
+                    result = invitationsResult,
+                    errors = errors,
+                    section = "Inviti",
+                    fallbackMessage = "Inviti non aggiornati.",
+                )
+                val newPersonal = GroupLoadPolicy.merge(
+                    previous = updated.personalAccounts,
+                    result = personalResult,
+                    errors = errors,
+                    section = "Conti personali",
+                    fallbackMessage = "Conti personali non aggiornati.",
+                )
+                val newMe = GroupLoadPolicy.merge(
+                    previous = updated.me,
+                    result = meResult,
+                    errors = errors,
+                    section = "Profilo",
+                    fallbackMessage = "Profilo non aggiornato.",
+                )
+                errors.remove("Dettagli gruppo")
                 _state.update {
                     it.copy(
                         loading = false,
-                        group = group.getOrThrow(),
-                        expenses = expenses.await(),
-                        settlements = settlements.await(),
-                        cashRequests = cash.await(),
-                        invitations = invitations.await(),
-                        personalAccounts = personal.await().filterNot { account -> account.archived },
-                        me = me.await(),
+                        group = updatedGroup,
+                        expenses = newExpenses,
+                        settlements = newSettlements,
+                        cashRequests = newCash,
+                        invitations = newInvitations,
+                        personalAccounts = newPersonal,
+                        me = newMe,
                         error = null,
+                        sectionErrors = errors,
                     )
                 }
             }

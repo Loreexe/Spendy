@@ -27,9 +27,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +52,12 @@ import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.currentTimeHhMm
 import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.ui.components.EmptyState
+import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
+import com.loreexe.spendy.ui.util.FormParsers
+import com.loreexe.spendy.ui.util.LatestRequestGate
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +73,8 @@ data class SavingsUiState(
     val loading: Boolean = true,
     val savings: List<SavingsData> = emptyList(),
     val accounts: List<AccountData> = emptyList(),
-    val error: String? = null,
+    val loadError: String? = null,
+    val actionError: String? = null,
     val saving: Boolean = false,
     val dialog: String? = null,
     val editing: SavingsData? = null,
@@ -80,65 +87,156 @@ class SavingsViewModel @Inject constructor(
     private val _state = MutableStateFlow(SavingsUiState())
     val state: StateFlow<SavingsUiState> = _state.asStateFlow()
 
-    init {
-        load()
+    private var loadJob: Job? = null
+    private val requests = LatestRequestGate()
+
+    /** Ricarica quando la tab/schermata torna attiva (AND-FIN-01). */
+    fun onActive() {
+        if (loadJob?.isActive == true) return
+        loadInternal(showLoading = _state.value.savings.isEmpty() && _state.value.accounts.isEmpty())
     }
 
     fun load() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
+        loadInternal(showLoading = true)
+    }
+
+    private fun loadInternal(showLoading: Boolean) {
+        loadJob?.cancel()
+        val request = requests.begin()
+        loadJob = viewModelScope.launch {
+            if (showLoading) {
+                _state.update { it.copy(loading = true, loadError = null) }
+            } else {
+                _state.update { it.copy(loadError = null) }
+            }
             coroutineScope {
                 val savings = async { repository.savings() }
                 val accounts = async { repository.accounts() }
-                accounts.await().onSuccess { list -> _state.update { it.copy(accounts = list) } }
-                savings.await()
-                    .onSuccess { list -> _state.update { it.copy(loading = false, savings = list) } }
-                    .onFailure { error ->
-                        _state.update { it.copy(loading = false, error = error.message) }
+                val accountsResult = accounts.await()
+                val savingsResult = savings.await()
+                if (!requests.isCurrent(request)) return@coroutineScope
+                var accountError: String? = null
+                accountsResult.onSuccess { list ->
+                    if (!requests.isCurrent(request)) return@onSuccess
+                    _state.update { it.copy(accounts = list) }
+                }.onFailure { error ->
+                    if (!requests.isCurrent(request)) return@onFailure
+                    val message = error.message ?: "Errore nel caricamento dei conti."
+                    accountError = message
+                    _state.update {
+                        if (it.accounts.isEmpty()) it.copy(loadError = message)
+                        else it.copy(actionError = message)
                     }
+                }
+                savingsResult.onSuccess { list ->
+                    if (!requests.isCurrent(request)) return@onSuccess
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            savings = list,
+                            loadError = if (it.accounts.isEmpty() && accountError != null) {
+                                accountError
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }.onFailure { error ->
+                    if (!requests.isCurrent(request)) return@onFailure
+                    val message = error.message ?: "Errore nel caricamento."
+                    _state.update {
+                        if (it.savings.isEmpty()) {
+                            it.copy(loading = false, loadError = message)
+                        } else {
+                            it.copy(loading = false, actionError = message)
+                        }
+                    }
+                }
+                if (requests.isCurrent(request)) {
+                    _state.update { it.copy(loading = false) }
+                }
             }
         }
     }
 
-    fun openCreate() = _state.update { it.copy(dialog = "create", editing = null) }
-    fun openEdit(savings: SavingsData) = _state.update { it.copy(dialog = "edit", editing = savings) }
-    fun openMove(savings: SavingsData, deposit: Boolean) =
-        _state.update { it.copy(dialog = if (deposit) "deposit" else "withdraw", editing = savings) }
-    fun close() = _state.update { it.copy(dialog = null, editing = null) }
+    fun openCreate() = _state.update {
+        it.copy(dialog = "create", editing = null, actionError = null)
+    }
+    fun openEdit(savings: SavingsData) = _state.update {
+        it.copy(dialog = "edit", editing = savings, actionError = null)
+    }
+    fun openMove(savings: SavingsData, deposit: Boolean) = _state.update {
+        it.copy(
+            dialog = if (deposit) "deposit" else "withdraw",
+            editing = savings,
+            actionError = null,
+        )
+    }
+    fun close() {
+        if (_state.value.saving) return
+        _state.update { it.copy(dialog = null, editing = null, actionError = null) }
+    }
 
     fun create(name: String, backingAccount: String) {
         if (name.isBlank() || backingAccount.isBlank()) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
-            repository.createSavings(name, backingAccount)
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null) }; load() }
-                .onFailure { error -> _state.update { it.copy(saving = false, error = error.message) } }
+            _state.update { it.copy(saving = true, actionError = null) }
+            repository.createSavings(name.trim(), backingAccount)
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, dialog = null, editing = null, actionError = null)
+                    }
+                    loadInternal(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, actionError = error.message ?: "Errore nel salvataggio.")
+                    }
+                }
         }
     }
 
     fun rename(savings: SavingsData, name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
-            repository.renameSavings(savings, name)
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null) }; load() }
-                .onFailure { error -> _state.update { it.copy(saving = false, error = error.message) } }
+            _state.update { it.copy(saving = true, actionError = null) }
+            repository.renameSavings(savings, name.trim())
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, dialog = null, editing = null, actionError = null)
+                    }
+                    loadInternal(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, actionError = error.message ?: "Errore nel salvataggio.")
+                    }
+                }
         }
     }
 
     fun delete(savings: SavingsData) {
         viewModelScope.launch {
+            _state.update { it.copy(saving = true, actionError = null) }
             repository.deleteSavings(savings)
-                .onSuccess { _state.update { it.copy(dialog = null, editing = null) }; load() }
-                .onFailure { error -> _state.update { it.copy(error = error.message) } }
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, dialog = null, editing = null, actionError = null)
+                    }
+                    loadInternal(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, actionError = error.message ?: "Errore nell'eliminazione.")
+                    }
+                }
         }
     }
 
     fun move(savings: SavingsData, deposit: Boolean, amount: String) {
-        val cents = parseMoneyToCents(amount)
-        if (cents <= 0) return
+        val cents = FormParsers.parsePositiveMoneyCents(amount) ?: return
         viewModelScope.launch {
-            _state.update { it.copy(saving = true, error = null) }
+            _state.update { it.copy(saving = true, actionError = null) }
             val transaction = if (deposit) {
                 NewTransaction(
                     kind = "transfer",
@@ -161,8 +259,17 @@ class SavingsViewModel @Inject constructor(
                 )
             }
             repository.createTransaction(transaction)
-                .onSuccess { _state.update { it.copy(saving = false, dialog = null) }; load() }
-                .onFailure { error -> _state.update { it.copy(saving = false, error = error.message) } }
+                .onSuccess {
+                    _state.update {
+                        it.copy(saving = false, dialog = null, editing = null, actionError = null)
+                    }
+                    loadInternal(showLoading = false)
+                }
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(saving = false, actionError = error.message ?: "Errore nel salvataggio.")
+                    }
+                }
         }
     }
 }
@@ -172,10 +279,12 @@ class SavingsViewModel @Inject constructor(
 fun SavingsScreen(
     onBack: (() -> Unit)? = null,
     showTopBar: Boolean = true,
+    active: Boolean = true,
     modifier: Modifier = Modifier,
     viewModel: SavingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    RefreshWhenActive(active = active) { viewModel.onActive() }
     Scaffold(
         modifier = modifier,
         contentWindowInsets = if (showTopBar) {
@@ -207,8 +316,8 @@ fun SavingsScreen(
                 rows = 4,
                 withHeader = !showTopBar,
             )
-            state.error != null -> Column(Modifier.padding(padding).padding(24.dp)) {
-                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.loadError != null -> Column(Modifier.padding(padding).padding(24.dp)) {
+                Text(state.loadError.orEmpty(), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = viewModel::load) { Text(stringResource(R.string.retry)) }
             }
             state.savings.isEmpty() -> Column(Modifier.padding(padding).padding(24.dp)) {
@@ -218,6 +327,13 @@ fun SavingsScreen(
                         style = MaterialTheme.typography.headlineSmall,
                     )
                     androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
+                }
+                state.actionError?.let { error ->
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 EmptyState(
                     illustration = R.drawable.ill_empty_savings,
@@ -238,6 +354,15 @@ fun SavingsScreen(
                         Text(
                             stringResource(R.string.savings_title),
                             style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                }
+                state.actionError?.let { error ->
+                    item {
+                        Text(
+                            text = error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
                         )
                     }
                 }
@@ -285,12 +410,27 @@ fun SavingsScreen(
 
         state.dialog?.let { dialog ->
             if (dialog == "create" || dialog == "edit") {
-                var name by remember(state.editing) { mutableStateOf(state.editing?.name ?: "") }
-                var backing by remember(state.editing, state.accounts) {
-                    mutableStateOf(state.editing?.backingAccountUuid ?: state.accounts.firstOrNull()?.uuid ?: "")
+                val activeAccounts = remember(state.accounts) {
+                    FormParsers.activeAccounts(state.accounts)
+                }
+                val formKey = "${dialog}-${state.editing?.uuid.orEmpty()}"
+                var name by rememberSaveable(formKey) {
+                    mutableStateOf(state.editing?.name ?: "")
+                }
+                var backing by rememberSaveable(formKey) {
+                    mutableStateOf(
+                        state.editing?.backingAccountUuid
+                            ?.takeIf { uuid -> activeAccounts.any { it.uuid == uuid } }
+                            ?: activeAccounts.firstOrNull()?.uuid.orEmpty(),
+                    )
+                }
+                LaunchedEffect(activeAccounts) {
+                    if (backing.isBlank() || activeAccounts.none { it.uuid == backing }) {
+                        backing = activeAccounts.firstOrNull()?.uuid.orEmpty()
+                    }
                 }
                 AlertDialog(
-                    onDismissRequest = viewModel::close,
+                    onDismissRequest = { if (!state.saving) viewModel.close() },
                     title = {
                         Text(
                             if (dialog == "create") stringResource(R.string.savings_add)
@@ -304,11 +444,22 @@ fun SavingsScreen(
                                 onValueChange = { name = it },
                                 label = { Text(stringResource(R.string.account_name)) },
                                 singleLine = true,
+                                enabled = !state.saving,
                             )
                             if (dialog == "create") {
                                 Text(stringResource(R.string.savings_backing), style = MaterialTheme.typography.labelMedium)
-                                state.accounts.forEach { account ->
-                                    TextButton(onClick = { backing = account.uuid }) {
+                                if (activeAccounts.isEmpty()) {
+                                    Text(
+                                        "Nessun conto attivo disponibile.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                activeAccounts.forEach { account ->
+                                    TextButton(
+                                        onClick = { backing = account.uuid },
+                                        enabled = !state.saving,
+                                    ) {
                                         Text(
                                             account.name,
                                             color = if (backing == account.uuid) MaterialTheme.colorScheme.primary
@@ -316,6 +467,13 @@ fun SavingsScreen(
                                         )
                                     }
                                 }
+                            }
+                            state.actionError?.let { error ->
+                                Text(
+                                    text = error,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
                     },
@@ -325,24 +483,34 @@ fun SavingsScreen(
                                 if (dialog == "create") viewModel.create(name, backing)
                                 else state.editing?.let { viewModel.rename(it, name) }
                             },
-                            enabled = name.isNotBlank() && !state.saving,
+                            enabled = name.isNotBlank() &&
+                                (dialog == "edit" || backing.isNotBlank()) &&
+                                !state.saving,
                         ) { Text(stringResource(R.string.save)) }
                     },
                     dismissButton = {
                         Row {
                             state.editing?.let { savings ->
-                                TextButton(onClick = { viewModel.delete(savings) }) {
+                                TextButton(
+                                    onClick = { viewModel.delete(savings) },
+                                    enabled = !state.saving,
+                                ) {
                                     Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
                                 }
                             }
-                            TextButton(onClick = viewModel::close) { Text(stringResource(R.string.cancel)) }
+                            TextButton(
+                                onClick = viewModel::close,
+                                enabled = !state.saving,
+                            ) { Text(stringResource(R.string.cancel)) }
                         }
                     },
                 )
             } else {
-                var amount by remember { mutableStateOf("") }
+                val formKey = "${dialog}-${state.editing?.uuid.orEmpty()}"
+                var amount by rememberSaveable(formKey) { mutableStateOf("") }
+                val amountCents = FormParsers.parsePositiveMoneyCents(amount)
                 AlertDialog(
-                    onDismissRequest = viewModel::close,
+                    onDismissRequest = { if (!state.saving) viewModel.close() },
                     title = {
                         Text(
                             if (dialog == "deposit") stringResource(R.string.savings_deposit)
@@ -350,12 +518,28 @@ fun SavingsScreen(
                         )
                     },
                     text = {
-                        OutlinedTextField(
-                            value = amount,
-                            onValueChange = { amount = it },
-                            label = { Text(stringResource(R.string.movement_amount)) },
-                            singleLine = true,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = amount,
+                                onValueChange = { amount = it },
+                                label = { Text(stringResource(R.string.movement_amount)) },
+                                singleLine = true,
+                                enabled = !state.saving,
+                                isError = amount.isNotBlank() && amountCents == null,
+                                supportingText = {
+                                    if (amount.isNotBlank() && amountCents == null) {
+                                        Text("Importo non valido: indica un valore maggiore di zero.")
+                                    }
+                                },
+                            )
+                            state.actionError?.let { error ->
+                                Text(
+                                    text = error,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                     },
                     confirmButton = {
                         Button(
@@ -364,11 +548,14 @@ fun SavingsScreen(
                                     viewModel.move(it, dialog == "deposit", amount)
                                 }
                             },
-                            enabled = amount.isNotBlank() && !state.saving,
+                            enabled = amountCents != null && !state.saving,
                         ) { Text(stringResource(R.string.save)) }
                     },
                     dismissButton = {
-                        TextButton(onClick = viewModel::close) { Text(stringResource(R.string.cancel)) }
+                        TextButton(
+                            onClick = viewModel::close,
+                            enabled = !state.saving,
+                        ) { Text(stringResource(R.string.cancel)) }
                     },
                 )
             }
