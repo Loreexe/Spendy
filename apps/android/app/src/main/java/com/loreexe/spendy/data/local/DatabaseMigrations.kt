@@ -39,6 +39,19 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Room 8 → 9: riferimento al trasferimento di chiusura del salvadanaio
+     * (BUG-044/AND-DATA-08). Le righe legacy restano con valore NULL e vengono
+     * riconosciute al ripristino dalla descrizione del movimento.
+     */
+    val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE local_savings ADD COLUMN closingTransactionUuid TEXT",
+            )
+        }
+    }
+
     /** Mappatura nome → icona delle categorie predefinite (DC-117). */
     private val DEFAULT_CATEGORY_ICONS = listOf(
         "Altro" to "tag",

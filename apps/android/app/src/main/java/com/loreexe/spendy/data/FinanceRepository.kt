@@ -5,6 +5,7 @@ import com.loreexe.spendy.data.local.LocalArchive
 import com.loreexe.spendy.data.local.LocalAutomationEntity
 import com.loreexe.spendy.data.local.LocalAutomationExecutionEntity
 import com.loreexe.spendy.data.local.LocalCategoryEntity
+import com.loreexe.spendy.data.local.LocalFinanceRules
 import com.loreexe.spendy.data.local.LocalNotificationEntity
 import com.loreexe.spendy.data.local.LocalInvestmentOperationEntity
 import com.loreexe.spendy.data.local.LocalInvestmentPositionEntity
@@ -16,6 +17,7 @@ import com.loreexe.spendy.data.local.SpendyDao
 import com.loreexe.spendy.data.model.AccountCreateRequest
 import com.loreexe.spendy.data.model.AccountData
 import com.loreexe.spendy.data.model.CategoryData
+import com.loreexe.spendy.data.model.CategoryDto
 import com.loreexe.spendy.data.model.CategoryIcons
 import com.loreexe.spendy.data.model.CategorySuggestionData
 import com.loreexe.spendy.data.model.CategoryTotal
@@ -41,6 +43,7 @@ import com.loreexe.spendy.data.model.SearchResults
 import com.loreexe.spendy.data.model.SeriesData
 import com.loreexe.spendy.data.model.SeriesPoint
 import com.loreexe.spendy.data.model.TagData
+import com.loreexe.spendy.data.model.TagDto
 import com.loreexe.spendy.data.model.TagWriteRequest
 import com.loreexe.spendy.data.model.TransactionData
 import com.loreexe.spendy.data.model.TransactionFilters
@@ -48,6 +51,7 @@ import com.loreexe.spendy.data.model.TransactionWriteRequest
 import com.loreexe.spendy.data.remote.ApiFactory
 import com.loreexe.spendy.data.remote.SpendyApi
 import com.loreexe.spendy.util.currentTimeHhMm
+import com.loreexe.spendy.util.isTimeValid
 import com.loreexe.spendy.util.normalizeTime
 import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.util.parsePriceToMicros
@@ -81,24 +85,76 @@ internal fun mapAccountDto(dto: com.loreexe.spendy.data.model.AccountDto): Accou
         updatedAt = dto.updatedAt,
     )
 
+internal fun formatMoneyPlain(cents: Long): String =
+    String.format(Locale.US, "%.2f", cents / 100.0)
+
+/**
+ * Costruisce la richiesta di operazione nel formato atteso dal backend:
+ * buy/sell/opening inviano esattamente due valori su tre (quantità, prezzo
+ * unitario, controvalore); il dividendo invia solo l'importo.
+ */
 internal fun investmentOperationRequest(
     operation: NewInvestmentOperation,
-): InvestmentOperationRequest = InvestmentOperationRequest(
-    kind = operation.kind,
-    date = operation.date,
-    quantity = operation.quantity,
-    unitPrice = operation.unitPrice,
-    totalAmount = operation.totalCents?.let {
-        String.format(Locale.US, "%.2f", it / 100.0)
-    },
-    commission = operation.commissionCents?.let {
-        String.format(Locale.US, "%.2f", it / 100.0)
-    },
-    amount = operation.amountCents?.let {
-        String.format(Locale.US, "%.2f", it / 100.0)
-    },
-    description = operation.description,
-)
+): InvestmentOperationRequest {
+    val kind = operation.kind
+    if (kind == "dividend") {
+        val amount = operation.amountCents
+            ?: error("Indica l'importo del dividendo.")
+        require(amount > 0) { "L'importo del dividendo deve essere maggiore di zero." }
+        return InvestmentOperationRequest(
+            kind = kind,
+            date = operation.date,
+            quantity = null,
+            unitPrice = null,
+            totalAmount = null,
+            commission = null,
+            amount = formatMoneyPlain(amount),
+            description = operation.description,
+        )
+    }
+    fun positiveValue(raw: String?): String? =
+        raw?.trim()?.takeIf { text ->
+            text.isNotEmpty() && (text.toBigDecimalOrNull()?.signum() ?: 0) > 0
+        }
+    val quantity = positiveValue(operation.quantity)
+    val unitPrice = positiveValue(operation.unitPrice)
+    val totalCents = operation.totalCents?.takeIf { it > 0 }
+    val quantityOut: String?
+    val unitPriceOut: String?
+    val totalOut: String?
+    when {
+        quantity != null && unitPrice != null -> {
+            quantityOut = quantity
+            unitPriceOut = unitPrice
+            totalOut = null
+        }
+        quantity != null && totalCents != null -> {
+            quantityOut = quantity
+            unitPriceOut = null
+            totalOut = formatMoneyPlain(totalCents)
+        }
+        unitPrice != null && totalCents != null -> {
+            quantityOut = null
+            unitPriceOut = unitPrice
+            totalOut = formatMoneyPlain(totalCents)
+        }
+        else -> error("Indica due valori su tre tra quantità, prezzo e controvalore.")
+    }
+    val commission = operation.commissionCents?.let {
+        require(it >= 0) { "La commissione non può essere negativa." }
+        formatMoneyPlain(it)
+    }
+    return InvestmentOperationRequest(
+        kind = kind,
+        date = operation.date,
+        quantity = quantityOut,
+        unitPrice = unitPriceOut,
+        totalAmount = totalOut,
+        commission = commission,
+        amount = null,
+        description = operation.description,
+    )
+}
 
 interface FinanceRepository {
     suspend fun dashboard(start: String? = null, end: String? = null): Result<DashboardData>
@@ -264,15 +320,26 @@ class SwitchingFinanceRepository(
     override suspend fun undoLastDelete() = delegate().undoLastDelete()
 }
 
-class RemoteFinanceRepository(
-    private val apiFactory: ApiFactory,
-    private val sessionStore: SessionStore,
+class RemoteFinanceRepository private constructor(
+    private val apiProvider: () -> SpendyApi,
 ) : FinanceRepository {
-    private var lastDeleted: TrashItemData? = null
-    private fun api(): SpendyApi {
+    constructor(
+        apiFactory: ApiFactory,
+        sessionStore: SessionStore,
+    ) : this({
         val origin = sessionStore.serverOrigin
             ?: error("Nessun server configurato.")
-        return apiFactory.create(origin)
+        apiFactory.create(origin)
+    })
+
+    internal constructor(api: SpendyApi) : this({ api })
+
+    private var lastDeleted: TrashItemData? = null
+    private fun api(): SpendyApi = apiProvider()
+
+    private companion object {
+        const val TRANSACTIONS_PAGE_SIZE = 200
+        const val MAX_TRANSACTION_PAGES = 1000
     }
 
     private suspend fun accountsMap(): Map<Int, String> =
@@ -355,15 +422,38 @@ class RemoteFinanceRepository(
         withContext(Dispatchers.IO) {
             runCatching {
                 val accounts = accountsMap()
-                val savings = api().savings().savings.associate { it.id to it.uuid }
                 val accountId = filters.accountUuid
                     ?.let { target -> accounts.entries.firstOrNull { it.value == target }?.key }
-                api().transactions(
-                    account = accountId,
-                    start = filters.start,
-                    end = filters.end,
-                    tag = filters.tag,
-                ).transactions
+                // Se il filtro conto non è risolvibile non bisogna restituire
+                // tutti i movimenti: il filtro resta attivo e il risultato è vuoto.
+                if (filters.accountUuid != null && accountId == null) {
+                    return@runCatching emptyList()
+                }
+                val savings = api().savings().savings.associate { it.id to it.uuid }
+                val pages = mutableListOf<com.loreexe.spendy.data.model.TransactionDto>()
+                var offset = 0
+                var fetchedPages = 0
+                while (true) {
+                    val page = api().transactions(
+                        account = accountId,
+                        start = filters.start,
+                        end = filters.end,
+                        tag = filters.tag,
+                        limit = TRANSACTIONS_PAGE_SIZE,
+                        offset = offset,
+                    )
+                    val items = page.transactions
+                    pages += items
+                    offset += items.size
+                    fetchedPages += 1
+                    if (items.isEmpty()) break
+                    if (page.count > 0 && offset >= page.count) break
+                    if (page.count <= 0 && items.size < TRANSACTIONS_PAGE_SIZE) break
+                    if (fetchedPages >= MAX_TRANSACTION_PAGES) {
+                        error("Troppi movimenti da scaricare dal server.")
+                    }
+                }
+                pages
                     .map { mapTransaction(it, accounts, savings) }
                     .filter { transaction ->
                         val kindMatches = filters.kind == null ||
@@ -373,6 +463,10 @@ class RemoteFinanceRepository(
                                 transaction.kind == "investment_sell" ||
                                     transaction.kind == "investment_dividend"
                                 ))
+                        val accountMatches = filters.accountUuid == null ||
+                            transaction.accountUuid == filters.accountUuid ||
+                            transaction.fromAccountUuid == filters.accountUuid ||
+                            transaction.toAccountUuid == filters.accountUuid
                         val restMatches =
                             (filters.categoryUuid == null || transaction.categoryUuid == filters.categoryUuid) &&
                                 (filters.tag == null || transaction.tags.any { it.equals(filters.tag, ignoreCase = true) }) &&
@@ -381,7 +475,7 @@ class RemoteFinanceRepository(
                                 (filters.query.isBlank() ||
                                     transaction.description.contains(filters.query, ignoreCase = true) ||
                                     transaction.categoryName?.contains(filters.query, ignoreCase = true) == true)
-                        kindMatches && restMatches
+                        kindMatches && accountMatches && restMatches
                     }
             }
         }
@@ -470,14 +564,13 @@ class RemoteFinanceRepository(
         runCatching {
             val accounts = accountsMap()
             val dto = api().search(query)
+            val savings = if (dto.transactions.isEmpty()) {
+                emptyMap()
+            } else {
+                api().savings().savings.associate { entry -> entry.id to entry.uuid }
+            }
             SearchResults(
-                transactions = dto.transactions.map {
-                    mapTransaction(
-                        it,
-                        accounts,
-                        api().savings().savings.associate { entry -> entry.id to entry.uuid },
-                    )
-                },
+                transactions = dto.transactions.map { mapTransaction(it, accounts, savings) },
                 accounts = dto.accounts.map(::mapAccount),
                 categories = dto.categories.map {
                     CategoryData(
@@ -494,6 +587,22 @@ class RemoteFinanceRepository(
         }
     }
 
+    internal suspend fun createAccountDto(
+        name: String,
+        type: String,
+        color: String,
+        initialBalanceCents: Long,
+    ): com.loreexe.spendy.data.model.AccountDto = withContext(Dispatchers.IO) {
+        api().createAccount(
+            AccountCreateRequest(
+                name = name,
+                type = type,
+                color = color,
+                initialBalance = formatMoneyPlain(initialBalanceCents),
+            ),
+        )
+    }
+
     override suspend fun createAccount(
         name: String,
         type: String,
@@ -501,14 +610,7 @@ class RemoteFinanceRepository(
         initialBalanceCents: Long,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            api().createAccount(
-                AccountCreateRequest(
-                    name = name,
-                    type = type,
-                    color = color,
-                    initialBalance = String.format(Locale.US, "%.2f", initialBalanceCents / 100.0),
-                ),
-            )
+            createAccountDto(name, type, color, initialBalanceCents)
             Unit
         }
     }
@@ -618,12 +720,16 @@ class RemoteFinanceRepository(
             }
         }
 
+    internal suspend fun createCategoryDto(category: NewCategory): CategoryDto = withContext(Dispatchers.IO) {
+        api().createCategory(
+            CategoryWriteRequest(category.name, CategoryIcons.normalize(category.icon)),
+        )
+    }
+
     override suspend fun createCategory(category: NewCategory): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                api().createCategory(
-                    CategoryWriteRequest(category.name, CategoryIcons.normalize(category.icon)),
-                )
+                createCategoryDto(category)
                 Unit
             }
         }
@@ -641,8 +747,12 @@ class RemoteFinanceRepository(
         }
     }
 
+    internal suspend fun createTagDto(name: String): TagDto = withContext(Dispatchers.IO) {
+        api().createTag(TagWriteRequest(name))
+    }
+
     override suspend fun createTag(name: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching { api().createTag(TagWriteRequest(name)); Unit }
+        runCatching { createTagDto(name); Unit }
     }
 
     override suspend fun renameTag(tag: TagData, name: String): Result<Unit> =
@@ -731,17 +841,24 @@ class RemoteFinanceRepository(
         }
     }
 
+    internal suspend fun createSavingsDto(
+        name: String,
+        backingAccountUuid: String,
+    ): com.loreexe.spendy.data.model.SavingsDto = withContext(Dispatchers.IO) {
+        val accountId = accountsMap().entries.firstOrNull { it.value == backingAccountUuid }?.key
+            ?: error("Conto di appoggio non trovato.")
+        api().createSavings(
+            com.loreexe.spendy.data.model.SavingsCreateRequest(
+                name = name,
+                backingAccount = accountId,
+            ),
+        )
+    }
+
     override suspend fun createSavings(name: String, backingAccountUuid: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val accountId = accountsMap().entries.firstOrNull { it.value == backingAccountUuid }?.key
-                    ?: error("Conto di appoggio non trovato.")
-                api().createSavings(
-                    com.loreexe.spendy.data.model.SavingsCreateRequest(
-                        name = name,
-                        backingAccount = accountId,
-                    ),
-                )
+                createSavingsDto(name, backingAccountUuid)
                 Unit
             }
         }
@@ -790,33 +907,44 @@ class RemoteFinanceRepository(
         }
     }
 
+    internal suspend fun createInvestmentPositionDto(
+        position: NewInvestmentPosition,
+    ): com.loreexe.spendy.data.model.InvestmentPositionDto = withContext(Dispatchers.IO) {
+        val opening = if (position.openingQuantity == null && position.openingTotalCents == null) {
+            null
+        } else {
+            com.loreexe.spendy.data.model.InvestmentOpeningRequest(
+                date = position.openingDate,
+                quantity = position.openingQuantity,
+                unitPrice = position.openingUnitPrice,
+                totalCost = position.openingTotalCents?.let(::formatMoneyPlain),
+            )
+        }
+        api().createInvestmentPosition(
+            com.loreexe.spendy.data.model.InvestmentPositionCreateRequest(
+                name = position.name,
+                category = position.category,
+                identifier = position.identifier,
+                currentPrice = position.currentPrice,
+                opening = opening,
+            ),
+        )
+    }
+
     override suspend fun createInvestmentPosition(
         position: NewInvestmentPosition,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val opening = if (position.openingQuantity == null && position.openingTotalCents == null) {
-                null
-            } else {
-                com.loreexe.spendy.data.model.InvestmentOpeningRequest(
-                    date = position.openingDate,
-                    quantity = position.openingQuantity,
-                    unitPrice = position.openingUnitPrice,
-                    totalCost = position.openingTotalCents?.let {
-                        String.format(Locale.US, "%.2f", it / 100.0)
-                    },
-                )
-            }
-            api().createInvestmentPosition(
-                com.loreexe.spendy.data.model.InvestmentPositionCreateRequest(
-                    name = position.name,
-                    category = position.category,
-                    identifier = position.identifier,
-                    currentPrice = position.currentPrice,
-                    opening = opening,
-                ),
-            )
+            createInvestmentPositionDto(position)
             Unit
         }
+    }
+
+    internal suspend fun createInvestmentOperationOnServer(
+        positionId: Int,
+        operation: NewInvestmentOperation,
+    ): com.loreexe.spendy.data.model.InvestmentOperationDto = withContext(Dispatchers.IO) {
+        api().createInvestmentOperation(positionId, investmentOperationRequest(operation))
     }
 
     override suspend fun addInvestmentOperation(
@@ -824,10 +952,7 @@ class RemoteFinanceRepository(
         operation: NewInvestmentOperation,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            api().createInvestmentOperation(
-                position.id,
-                investmentOperationRequest(operation),
-            )
+            createInvestmentOperationOnServer(position.id, operation)
             Unit
         }
     }
@@ -862,17 +987,23 @@ class RemoteFinanceRepository(
         }
     }
 
+    internal suspend fun setInvestmentArchivedOnServer(
+        positionId: Int,
+        archived: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        api().updateInvestmentPosition(
+            positionId,
+            com.loreexe.spendy.data.model.InvestmentPositionUpdateRequest(archived = archived),
+        )
+        Unit
+    }
+
     override suspend fun setInvestmentArchived(
         position: InvestmentPositionData,
         archived: Boolean,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            api().updateInvestmentPosition(
-                position.id,
-                com.loreexe.spendy.data.model.InvestmentPositionUpdateRequest(
-                    archived = archived,
-                ),
-            )
+            setInvestmentArchivedOnServer(position.id, archived)
             Unit
         }
     }
@@ -1124,6 +1255,7 @@ class RemoteFinanceRepository(
 
 class LocalFinanceRepository(
     private val dao: SpendyDao,
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block -> block() },
 ) : FinanceRepository {
     private var lastDeleted: TrashItemData? = null
     private val now: String get() = java.time.OffsetDateTime.now().toString()
@@ -1467,27 +1599,47 @@ class LocalFinanceRepository(
             }
         }
 
+    private fun toLocalTransactionEntity(
+        uuid: String,
+        transaction: NewTransaction,
+    ): LocalTransactionEntity = LocalTransactionEntity(
+        uuid = uuid,
+        kind = transaction.kind,
+        date = transaction.date,
+        description = transaction.description.trim(),
+        amountCents = transaction.amountCents,
+        accountUuid = transaction.accountUuid,
+        categoryUuid = transaction.categoryUuid,
+        tags = transaction.tags.joinToString(","),
+        fromAccountUuid = transaction.fromAccountUuid,
+        toAccountUuid = transaction.toAccountUuid,
+        savingsUuid = transaction.savingsUuid,
+        fromSavingsUuid = transaction.fromSavingsUuid,
+        toSavingsUuid = transaction.toSavingsUuid,
+        time = normalizeTime(transaction.time),
+    )
+
+    private suspend fun validateTransactionBalances(
+        before: List<LocalTransactionEntity>,
+        after: List<LocalTransactionEntity>,
+    ) {
+        val accounts = dao.observeAllAccounts().first()
+        val savings = dao.observeSavings().first()
+        LocalFinanceRules.assertNonNegativeAfter(accounts, savings, before, after)
+    }
+
     override suspend fun createTransaction(transaction: NewTransaction): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                dao.saveTransaction(
-                    LocalTransactionEntity(
-                        uuid = UUID.randomUUID().toString(),
-                        kind = transaction.kind,
-                        date = transaction.date,
-                        description = transaction.description.trim(),
-                        amountCents = transaction.amountCents,
-                        accountUuid = transaction.accountUuid,
-                        categoryUuid = transaction.categoryUuid,
-                        tags = transaction.tags.joinToString(","),
-                        fromAccountUuid = transaction.fromAccountUuid,
-                        toAccountUuid = transaction.toAccountUuid,
-                        savingsUuid = transaction.savingsUuid,
-                        fromSavingsUuid = transaction.fromSavingsUuid,
-                        toSavingsUuid = transaction.toSavingsUuid,
-                        time = normalizeTime(transaction.time),
-                    ),
-                )
+                transactionRunner {
+                    require(transaction.amountCents > 0) {
+                        "L'importo del movimento deve essere maggiore di zero."
+                    }
+                    val before = dao.observeTransactions().first()
+                    val entity = toLocalTransactionEntity(UUID.randomUUID().toString(), transaction)
+                    validateTransactionBalances(before, before + entity)
+                    dao.saveTransaction(entity)
+                }
             }
         }
 
@@ -1496,34 +1648,31 @@ class LocalFinanceRepository(
         transaction: NewTransaction,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            dao.saveTransaction(
-                LocalTransactionEntity(
-                    uuid = original.uuid,
-                    kind = transaction.kind,
-                    date = transaction.date,
-                    description = transaction.description.trim(),
-                    amountCents = transaction.amountCents,
-                    accountUuid = transaction.accountUuid,
-                    categoryUuid = transaction.categoryUuid,
-                    tags = transaction.tags.joinToString(","),
-                    fromAccountUuid = transaction.fromAccountUuid,
-                    toAccountUuid = transaction.toAccountUuid,
-                    savingsUuid = transaction.savingsUuid,
-                    fromSavingsUuid = transaction.fromSavingsUuid,
-                    toSavingsUuid = transaction.toSavingsUuid,
-                    time = normalizeTime(transaction.time),
-                ),
-            )
+            transactionRunner {
+                require(transaction.amountCents > 0) {
+                    "L'importo del movimento deve essere maggiore di zero."
+                }
+                val before = dao.observeTransactions().first()
+                val entity = toLocalTransactionEntity(original.uuid, transaction)
+                val after = before.filter { it.uuid != original.uuid } + entity
+                validateTransactionBalances(before, after)
+                dao.saveTransaction(entity)
+            }
         }
     }
 
     override suspend fun deleteTransaction(transaction: TransactionData): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                dao.softDeleteTransaction(transaction.uuid, now)
-                lastDeleted = TrashItemData(
-                    "movement", 0, transaction.description, now, null, transaction.uuid,
-                )
+                transactionRunner {
+                    val before = dao.observeTransactions().first()
+                    val after = before.filter { it.uuid != transaction.uuid }
+                    validateTransactionBalances(before, after)
+                    dao.softDeleteTransaction(transaction.uuid, now)
+                    lastDeleted = TrashItemData(
+                        "movement", 0, transaction.description, now, null, transaction.uuid,
+                    )
+                }
             }
         }
 
@@ -1606,7 +1755,7 @@ class LocalFinanceRepository(
         dao.observeAllAccounts().first().associate { it.uuid to it.initialBalanceCents }
     }
 
-    suspend fun wipeArchive() = withContext(Dispatchers.IO) {
+    private suspend fun clearAllLocalData() {
         dao.clearTransactions()
         dao.clearAccounts()
         dao.clearCategories()
@@ -1617,6 +1766,10 @@ class LocalFinanceRepository(
         dao.clearAutomations()
         dao.clearAutomationExecutions()
         dao.clearNotifications()
+    }
+
+    suspend fun wipeArchive() = withContext(Dispatchers.IO) {
+        transactionRunner { clearAllLocalData() }
     }
 
     suspend fun createProfile(
@@ -1658,16 +1811,6 @@ class LocalFinanceRepository(
             "Lavoro e studio",
             "Risparmio",
         )
-    }
-
-    private fun advanceDate(date: String, count: Int, unit: String): String {
-        val base = LocalDate.parse(date)
-        return when (unit) {
-            "day" -> base.plusDays(count.toLong())
-            "week" -> base.plusWeeks(count.toLong())
-            "year" -> base.plusYears(count.toLong())
-            else -> base.plusMonths(count.toLong())
-        }.toString()
     }
 
     private fun intervalLabel(count: Int, unit: String): String {
@@ -1717,17 +1860,20 @@ class LocalFinanceRepository(
     override suspend fun createAutomation(automation: NewAutomation): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val accounts = dao.observeAllAccounts().first()
+                val savings = dao.observeSavings().first()
+                val nextRun = validateAutomationInput(automation, accounts, savings)
                 dao.saveAutomation(
                     LocalAutomationEntity(
                         uuid = UUID.randomUUID().toString(),
                         kind = automation.kind,
-                        savingsUuid = automation.savingsUuid,
+                        savingsUuid = if (automation.kind == "transfer") automation.savingsUuid else null,
                         sourceAccountUuid = automation.sourceAccountUuid,
                         amountCents = automation.amountCents,
                         description = automation.description.trim(),
                         intervalCount = automation.intervalCount,
                         intervalUnit = automation.intervalUnit,
-                        anchorDay = automation.anchorDay,
+                        anchorDay = nextRun.dayOfMonth,
                         advanceNoticeDays = automation.advanceNoticeDays,
                         nextRunOn = automation.nextRunOn,
                         status = automation.status,
@@ -1741,17 +1887,32 @@ class LocalFinanceRepository(
         updated: NewAutomation,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val accounts = dao.observeAllAccounts().first()
+            val savings = dao.observeSavings().first()
+            val nextRun = validateAutomationInput(updated, accounts, savings)
+            val existing = dao.observeAutomations().first()
+                .firstOrNull { it.uuid == automation.uuid }
+            val scheduleChanged = existing == null ||
+                existing.nextRunOn != updated.nextRunOn ||
+                existing.intervalCount != updated.intervalCount ||
+                existing.intervalUnit != updated.intervalUnit
+            val anchorDay = if (scheduleChanged) {
+                nextRun.dayOfMonth
+            } else {
+                existing?.anchorDay?.takeIf { it in 1..31 }
+                    ?: updated.anchorDay.coerceIn(1, 31)
+            }
             dao.saveAutomation(
                 LocalAutomationEntity(
                     uuid = automation.uuid,
-                    kind = automation.kind,
-                    savingsUuid = updated.savingsUuid,
+                    kind = updated.kind,
+                    savingsUuid = if (updated.kind == "transfer") updated.savingsUuid else null,
                     sourceAccountUuid = updated.sourceAccountUuid,
                     amountCents = updated.amountCents,
                     description = updated.description.trim(),
                     intervalCount = updated.intervalCount,
                     intervalUnit = updated.intervalUnit,
-                    anchorDay = updated.anchorDay,
+                    anchorDay = anchorDay,
                     advanceNoticeDays = updated.advanceNoticeDays,
                     nextRunOn = updated.nextRunOn,
                     status = updated.status,
@@ -1770,17 +1931,90 @@ class LocalFinanceRepository(
             }
         }
 
+    private suspend fun maybeCreateLowBalanceAlert(automation: LocalAutomationEntity, today: LocalDate) {
+        if (automation.status != "active" || automation.advanceNoticeDays <= 0) return
+        val target = runCatching { LocalDate.parse(automation.nextRunOn) }.getOrNull() ?: return
+        val daysUntil = ChronoUnit.DAYS.between(today, target)
+        if (daysUntil <= 0 || daysUntil > automation.advanceNoticeDays) return
+        val accounts = dao.observeAllAccounts().first()
+        val source = accounts.firstOrNull { it.uuid == automation.sourceAccountUuid } ?: return
+        if (source.archived) return
+        val transactions = dao.observeTransactions().first()
+        val savings = dao.observeSavings().first()
+        val targetKey = target.toString()
+        val balanceAtTarget = accountBalances(
+            accounts,
+            transactions.filter { it.date <= targetKey },
+        )[source.uuid] ?: source.initialBalanceCents
+        var projected = balanceAtTarget
+        val activeRules = dao.observeAutomations().first().filter {
+            it.status == "active" && it.sourceAccountUuid == source.uuid
+        }
+        activeRules.forEach { rule ->
+            var cursor = runCatching { LocalDate.parse(rule.nextRunOn) }.getOrNull() ?: return@forEach
+            var steps = 0
+            while (cursor <= target && steps < 500) {
+                projected -= rule.amountCents
+                cursor = runCatching {
+                    LocalDate.parse(
+                        advanceDate(
+                            cursor.toString(),
+                            rule.intervalCount,
+                            rule.intervalUnit,
+                            rule.anchorDay,
+                        ),
+                    )
+                }.getOrNull() ?: break
+                steps += 1
+            }
+        }
+        if (projected >= 0L) return
+        val todayKey = today.toString()
+        val existing = dao.observeNotifications().first()
+        if (existing.any {
+                it.kind == "automation_low_balance" &&
+                    it.occurrenceDate == targetKey &&
+                    it.createdAt.startsWith(todayKey)
+            }
+        ) {
+            return
+        }
+        val whenText = if (daysUntil == 1L) "Domani" else "Tra $daysUntil giorni"
+        val label = if (automation.kind == "expense") {
+            automation.description.ifBlank { "Spesa ricorrente" }
+        } else {
+            savings.firstOrNull { it.uuid == automation.savingsUuid }
+                ?.let { "Versamento automatico su ${it.name}" }
+                ?: "Versamento automatico"
+        }
+        val verb = if (automation.kind == "expense") "addebitata" else "eseguito"
+        val message = (
+            "$whenText «$label» da ${formatMoneyPlain(automation.amountCents).replace('.', ',')} € " +
+                "potrebbe non essere $verb: saldo previsto " +
+                "${formatMoneyPlain(projected).replace('.', ',')} €."
+            ).take(255)
+        dao.saveNotification(
+            LocalNotificationEntity(
+                uuid = UUID.randomUUID().toString(),
+                kind = "automation_low_balance",
+                message = message,
+                occurrenceDate = targetKey,
+                createdAt = java.time.OffsetDateTime.now().toString(),
+            ),
+        )
+    }
+
     private suspend fun executeDueAutomations(
         only: LocalAutomationEntity? = null,
     ): Int = withContext(Dispatchers.IO) {
-        val today = LocalDate.now().toString()
+        val todayDate = LocalDate.now()
+        val today = todayDate.toString()
         val automations = dao.observeAutomations().first().filter {
-            it.status == "active" &&
-                it.nextRunOn <= today &&
-                (only == null || it.uuid == only.uuid)
+            it.status == "active" && (only == null || it.uuid == only.uuid)
         }
         var executed = 0
         for (automation in automations) {
+            maybeCreateLowBalanceAlert(automation, todayDate)
             var next = automation.nextRunOn
             var guard = 0
             while (next <= today && guard < 60) {
@@ -1788,11 +2022,32 @@ class LocalFinanceRepository(
                 val transactions = dao.observeTransactions().first()
                 val savings = dao.observeSavings().first()
                 val sourceUuid = automation.sourceAccountUuid
-                val balance = accountBalances(accounts, transactions)[sourceUuid] ?: 0L
+                val source = accounts.firstOrNull { it.uuid == sourceUuid }
                 val targetSavings = savings.firstOrNull { it.uuid == automation.savingsUuid }
-                if (sourceUuid == null || balance < automation.amountCents ||
-                    (automation.kind == "transfer" && targetSavings == null)
-                ) {
+                val proposed = LocalTransactionEntity(
+                    uuid = UUID.randomUUID().toString(),
+                    kind = if (automation.kind == "transfer") "transfer" else "expense",
+                    date = next,
+                    time = currentTimeHhMm(),
+                    description = automation.description.ifBlank {
+                        if (automation.kind == "transfer") "Versamento automatico" else "Spesa ricorrente"
+                    },
+                    amountCents = automation.amountCents,
+                    accountUuid = if (automation.kind == "expense") sourceUuid else null,
+                    fromAccountUuid = if (automation.kind == "transfer") sourceUuid else null,
+                    toSavingsUuid = if (automation.kind == "transfer") automation.savingsUuid else null,
+                )
+                val canExecute = source != null && !source.archived &&
+                    (automation.kind != "transfer" || targetSavings != null) &&
+                    runCatching {
+                        LocalFinanceRules.assertNonNegativeAfter(
+                            accounts,
+                            savings,
+                            transactions,
+                            transactions + proposed,
+                        )
+                    }.isSuccess
+                if (!canExecute) {
                     dao.saveAutomationExecution(
                         LocalAutomationExecutionEntity(
                             uuid = UUID.randomUUID().toString(),
@@ -1818,21 +2073,7 @@ class LocalFinanceRepository(
                         ),
                     )
                 } else {
-                    dao.saveTransaction(
-                        LocalTransactionEntity(
-                            uuid = UUID.randomUUID().toString(),
-                            kind = if (automation.kind == "transfer") "transfer" else "expense",
-                            date = next,
-                            time = currentTimeHhMm(),
-                            description = automation.description.ifBlank {
-                                if (automation.kind == "transfer") "Versamento automatico" else "Spesa ricorrente"
-                            },
-                            amountCents = automation.amountCents,
-                            accountUuid = if (automation.kind == "expense") sourceUuid else null,
-                            fromAccountUuid = if (automation.kind == "transfer") sourceUuid else null,
-                            toSavingsUuid = if (automation.kind == "transfer") automation.savingsUuid else null,
-                        ),
-                    )
+                    dao.saveTransaction(proposed)
                     dao.saveAutomationExecution(
                         LocalAutomationExecutionEntity(
                             uuid = UUID.randomUUID().toString(),
@@ -1847,10 +2088,17 @@ class LocalFinanceRepository(
                     )
                     executed += 1
                 }
-                next = advanceDate(next, automation.intervalCount, automation.intervalUnit)
+                next = advanceDate(
+                    next,
+                    automation.intervalCount,
+                    automation.intervalUnit,
+                    automation.anchorDay,
+                )
                 guard += 1
             }
-            dao.saveAutomation(automation.copy(nextRunOn = next))
+            if (next != automation.nextRunOn) {
+                dao.saveAutomation(automation.copy(nextRunOn = next))
+            }
         }
         executed
     }
@@ -1901,7 +2149,7 @@ class LocalFinanceRepository(
             runCatching {
                 dao.observeNotifications().first().map {
                     NotificationData(
-                        id = 0,
+                        id = it.uuid.hashCode(),
                         uuid = it.uuid,
                         kind = it.kind,
                         message = it.message,
@@ -1916,10 +2164,23 @@ class LocalFinanceRepository(
     override suspend fun readNotifications(ids: List<Int>?): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val timestamp = java.time.OffsetDateTime.now().toString()
                 if (ids == null) {
-                    dao.markAllNotificationsRead(java.time.OffsetDateTime.now().toString())
+                    dao.markAllNotificationsRead(timestamp)
                 } else {
-                    dao.markAllNotificationsRead(java.time.OffsetDateTime.now().toString())
+                    val notifications = dao.observeNotifications().first()
+                    val matched = notifications.filter { notification ->
+                        ids.any { id ->
+                            notification.uuid == id.toString() ||
+                                notification.uuid.hashCode() == id
+                        }
+                    }.map { it.uuid }
+                    val targets = if (matched.isNotEmpty() || ids.isEmpty()) {
+                        matched
+                    } else {
+                        ids.map { it.toString() }
+                    }
+                    dao.markNotificationsRead(targets, timestamp)
                 }
             }
         }
@@ -2037,28 +2298,49 @@ class LocalFinanceRepository(
     override suspend fun deleteSavings(savings: SavingsData): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val current = savings().getOrThrow().firstOrNull { it.uuid == savings.uuid }
-                val balance = current?.balanceCents ?: 0L
-                if (balance != 0L && savings.backingAccountUuid != null) {
-                    dao.saveTransaction(
-                        LocalTransactionEntity(
+                transactionRunner {
+                    val existing = dao.savingsByUuid(savings.uuid)
+                        ?: error("Salvadanaio non trovato.")
+                    check(existing.deletedAt == null) { "Salvadanaio già eliminato." }
+                    val activeSavings = dao.observeSavings().first()
+                    val transactions = dao.observeTransactions().first()
+                    val balance = savingsBalances(activeSavings, transactions)[savings.uuid] ?: 0L
+                    val backing = existing.backingAccountUuid
+                    var closing: LocalTransactionEntity? = null
+                    if (balance != 0L && backing.isNotBlank()) {
+                        closing = LocalTransactionEntity(
                             uuid = UUID.randomUUID().toString(),
                             kind = "transfer",
                             date = LocalDate.now().toString(),
                             time = currentTimeHhMm(),
-                            description = "Saldo residuo salvadanaio ${savings.name}",
+                            description = "Saldo residuo salvadanaio ${existing.name}",
                             amountCents = kotlin.math.abs(balance),
-                            fromSavingsUuid = if (balance > 0) savings.uuid else null,
-                            toSavingsUuid = if (balance < 0) savings.uuid else null,
-                            toAccountUuid = if (balance > 0) savings.backingAccountUuid else null,
-                            fromAccountUuid = if (balance < 0) savings.backingAccountUuid else null,
+                            fromSavingsUuid = if (balance > 0) existing.uuid else null,
+                            toSavingsUuid = if (balance < 0) existing.uuid else null,
+                            toAccountUuid = if (balance > 0) backing else null,
+                            fromAccountUuid = if (balance < 0) backing else null,
+                        )
+                    }
+                    val after = if (closing != null) transactions + closing else transactions
+                    val accounts = dao.observeAllAccounts().first()
+                    LocalFinanceRules.assertNonNegativeAfter(
+                        accounts,
+                        activeSavings,
+                        transactions,
+                        after,
+                    )
+                    if (closing != null) dao.saveTransaction(closing)
+                    val deletedAt = now
+                    dao.saveSavings(
+                        existing.copy(
+                            deletedAt = deletedAt,
+                            closingTransactionUuid = closing?.uuid,
                         ),
                     )
+                    lastDeleted = TrashItemData(
+                        "savings", 0, savings.name, deletedAt, null, savings.uuid,
+                    )
                 }
-                dao.softDeleteSavings(savings.uuid, now)
-                lastDeleted = TrashItemData(
-                    "savings", 0, savings.name, now, null, savings.uuid,
-                )
             }
         }
 
@@ -2267,39 +2549,68 @@ class LocalFinanceRepository(
         positionUuid: String,
         uuid: String,
     ): LocalInvestmentOperationEntity {
-        val quantity = operation.quantity?.toBigDecimalOrNull()
-        val unitPrice = operation.unitPrice?.toBigDecimalOrNull()
+        val kind = operation.kind
+        if (kind == "dividend") {
+            val amount = operation.amountCents
+                ?: error("Indica l'importo del dividendo.")
+            require(amount > 0) { "L'importo del dividendo deve essere maggiore di zero." }
+            return LocalInvestmentOperationEntity(
+                uuid = uuid,
+                positionUuid = positionUuid,
+                kind = kind,
+                date = operation.date,
+                quantity = quantityText(java.math.BigDecimal.ZERO),
+                unitPrice = priceText(java.math.BigDecimal.ZERO),
+                grossAmountCents = null,
+                commissionCents = 0,
+                cashAmountCents = amount,
+                description = operation.description.trim(),
+            )
+        }
+        require(kind in setOf("opening", "buy", "sell")) {
+            "Tipo di operazione di investimento non valido."
+        }
+        val quantity = operation.quantity
+            ?.trim()?.takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
+        val unitPrice = operation.unitPrice
+            ?.trim()?.takeIf { it.isNotEmpty() }?.toBigDecimalOrNull()
         val total = operation.totalCents?.let { java.math.BigDecimal(it).movePointLeft(2) }
         val provided = listOfNotNull(quantity, unitPrice, total).size
-        val gross = when {
-            operation.kind == "dividend" -> {
-                java.math.BigDecimal(operation.amountCents ?: 0L).movePointLeft(2)
-            }
-            provided == 2 -> when {
-                quantity != null && unitPrice != null -> quantity * unitPrice
-                quantity != null && total != null -> total
-                unitPrice != null && total != null -> total
-                else -> java.math.BigDecimal.ZERO
-            }
-            else -> error("Indica due valori su tre tra quantità, prezzo e controvalore.")
+        require(provided >= 2) {
+            "Indica due valori su tre tra quantità, prezzo e controvalore."
         }
-        val commission = java.math.BigDecimal(operation.commissionCents ?: 0L).movePointLeft(2)
-        val cash = when (operation.kind) {
-            "buy" -> -(gross + commission)
-            "sell" -> gross - commission
-            "dividend" -> gross
+        val gross = when {
+            quantity != null && unitPrice != null -> quantity * unitPrice
+            quantity != null && total != null -> total
+            unitPrice != null && total != null -> total
             else -> java.math.BigDecimal.ZERO
         }
-        val resolvedQuantity = quantity ?: if (unitPrice != null && total != null && unitPrice.signum() != 0) {
-            total.divide(unitPrice, 8, java.math.RoundingMode.HALF_UP)
+        val resolvedQuantity = quantity ?: if (unitPrice != null && unitPrice.signum() != 0) {
+            total!!.divide(unitPrice, 8, java.math.RoundingMode.HALF_UP)
         } else java.math.BigDecimal.ZERO
         val resolvedUnitPrice = unitPrice ?: if (resolvedQuantity.signum() != 0) {
             gross.divide(resolvedQuantity, 8, java.math.RoundingMode.HALF_UP)
         } else java.math.BigDecimal.ZERO
+        require(resolvedQuantity.signum() > 0) { "La quantità deve essere maggiore di zero." }
+        require(resolvedUnitPrice.signum() > 0) { "Il prezzo unitario deve essere maggiore di zero." }
+        require(gross.signum() > 0) { "Il controvalore deve essere maggiore di zero." }
+        val commissionCents = if (kind == "opening") 0L else {
+            operation.commissionCents ?: 0L
+        }
+        require(commissionCents >= 0) { "La commissione non può essere negativa." }
+        val commission = java.math.BigDecimal(commissionCents).movePointLeft(2)
+        val cash = when (kind) {
+            "buy" -> -(gross + commission)
+            "sell" -> gross - commission
+            else -> java.math.BigDecimal.ZERO
+        }
+        if (kind == "sell") {
+            require(cash.signum() > 0) { "La commissione non può raggiungere il controvalore." }
+        }
         return LocalInvestmentOperationEntity(
             uuid = uuid,
             positionUuid = positionUuid,
-            kind = operation.kind,
+            kind = kind,
             date = operation.date,
             quantity = quantityText(resolvedQuantity),
             unitPrice = priceText(resolvedUnitPrice),
@@ -2435,14 +2746,78 @@ class LocalFinanceRepository(
 
     override suspend fun restoreTrash(item: TrashItemData): Result<Unit> =
         withContext(Dispatchers.IO) {
-            runCatching { restore(item) }
+            runCatching {
+                transactionRunner { restore(item) }
+            }
         }
+
+    private fun findLegacyClosingUuid(
+        savings: LocalSavingsEntity,
+        transactions: List<LocalTransactionEntity>,
+    ): String? {
+        val description = "Saldo residuo salvadanaio ${savings.name}"
+        val deletedDay = savings.deletedAt?.let { raw ->
+            runCatching { java.time.OffsetDateTime.parse(raw).toLocalDate() }.getOrNull()
+                ?: runCatching { LocalDate.parse(raw.take(10)) }.getOrNull()
+        }
+        return transactions
+            .filter { transaction ->
+                if (transaction.kind != "transfer" || transaction.description != description) {
+                    return@filter false
+                }
+                val involvesSavings = transaction.fromSavingsUuid == savings.uuid ||
+                    transaction.toSavingsUuid == savings.uuid
+                if (!involvesSavings) return@filter false
+                if (deletedDay == null) {
+                    true
+                } else {
+                    val day = runCatching { LocalDate.parse(transaction.date) }.getOrNull()
+                    day != null && kotlin.math.abs(
+                        java.time.temporal.ChronoUnit.DAYS.between(day, deletedDay),
+                    ) <= 1
+                }
+            }
+            .maxByOrNull { it.date }
+            ?.uuid
+    }
+
+    private suspend fun restoreSavings(item: TrashItemData) {
+        val stored = dao.savingsByUuid(item.uuid)
+            ?: error("Salvadanaio non trovato.")
+        val activeSavings = dao.observeSavings().first()
+        val before = dao.observeTransactions().first()
+        val closingUuid = stored.closingTransactionUuid
+            ?: findLegacyClosingUuid(stored, before)
+        val closing = closingUuid?.let { uuid -> before.firstOrNull { it.uuid == uuid } }
+        val after = if (closing != null) before.filter { it.uuid != closing.uuid } else before
+        val restored = stored.copy(deletedAt = null, closingTransactionUuid = null)
+        val savingsAfter = activeSavings.filter { it.uuid != restored.uuid } + restored
+        LocalFinanceRules.assertNonNegativeAfter(
+            dao.observeAllAccounts().first(),
+            savingsAfter,
+            before,
+            after,
+        )
+        if (closing != null) {
+            dao.deleteTransaction(closing.uuid)
+        }
+        dao.saveSavings(restored)
+    }
 
     private suspend fun restore(item: TrashItemData) {
         when (item.type) {
-            "movement" -> dao.restoreTransaction(item.uuid)
+            "movement" -> {
+                val before = dao.observeTransactions().first()
+                val trashed = dao.observeTrashTransactions().first()
+                    .firstOrNull { it.uuid == item.uuid }
+                if (trashed != null) {
+                    val after = before + trashed.copy(deletedAt = null)
+                    validateTransactionBalances(before, after)
+                }
+                dao.restoreTransaction(item.uuid)
+            }
             "account" -> dao.restoreAccount(item.uuid)
-            "savings" -> dao.restoreSavings(item.uuid)
+            "savings" -> restoreSavings(item)
             "automation" -> dao.restoreAutomation(item.uuid)
             "position" -> dao.restoreInvestmentPosition(item.uuid)
             "operation" -> dao.restoreInvestmentOperation(item.uuid)
@@ -2490,9 +2865,11 @@ class LocalFinanceRepository(
 
     override suspend fun undoLastDelete(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val item = lastDeleted ?: error("Nessuna eliminazione da annullare.")
-            restore(item)
-            lastDeleted = null
+            transactionRunner {
+                val item = lastDeleted ?: error("Nessuna eliminazione da annullare.")
+                restore(item)
+                lastDeleted = null
+            }
         }
     }
 
@@ -2539,7 +2916,12 @@ class LocalFinanceRepository(
                 com.loreexe.spendy.data.local.ArchiveTag(it.uuid, it.name)
             },
             savings = dao.observeSavings().first().map {
-                com.loreexe.spendy.data.local.ArchiveSavings(it.uuid, it.name, it.backingAccountUuid)
+                com.loreexe.spendy.data.local.ArchiveSavings(
+                    it.uuid,
+                    it.name,
+                    it.backingAccountUuid,
+                    closingTransactionUuid = it.closingTransactionUuid,
+                )
             },
             transactions = dao.observeTransactions().first().map {
                 com.loreexe.spendy.data.local.ArchiveTransaction(
@@ -2606,19 +2988,37 @@ class LocalFinanceRepository(
         runCatching { LocalArchive.buildArchive(archiveData()) }
     }
 
+    private fun duplicateKey(
+        date: String,
+        description: String,
+        signedAmountCents: Long,
+        accountUuid: String?,
+    ): String = listOf(date, description, signedAmountCents.toString(), accountUuid.orEmpty())
+        .joinToString("\u0000")
+
+    private fun duplicateKey(transaction: LocalTransactionEntity): String {
+        val signed = if (transaction.kind == "expense") {
+            -transaction.amountCents
+        } else {
+            transaction.amountCents
+        }
+        return duplicateKey(transaction.date, transaction.description, signed, transaction.accountUuid)
+    }
+
     override suspend fun analyzeCsv(bytes: ByteArray): Result<JsonObject> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val rows = LocalArchive.parseCsv(bytes)
                 val existing = dao.observeTransactions().first()
                 val accounts = dao.observeAllAccounts().first().associateBy { it.name.lowercase() }
+                val seen = existing.map(::duplicateKey).toMutableSet()
                 val planned = rows.map { row ->
-                    val duplicate = existing.any {
-                        it.date == row.date &&
-                            it.description == row.description &&
-                            it.amountCents == kotlin.math.abs(row.amountCents) &&
-                            accounts[row.account.lowercase()]?.uuid == it.accountUuid
-                    }
+                    val accountKey = accounts[row.account.lowercase()]?.uuid
+                        ?: "nome:${row.account.trim().lowercase()}"
+                    val signed = if (row.kind == "expense") -row.amountCents else row.amountCents
+                    val key = duplicateKey(row.date, row.description, signed, accountKey)
+                    val duplicate = key in seen
+                    seen += key
                     row to duplicate
                 }
                 kotlinx.serialization.json.buildJsonObject {
@@ -2674,103 +3074,123 @@ class LocalFinanceRepository(
                 val rows = analysis["rows"]?.let { element ->
                     element as? kotlinx.serialization.json.JsonArray
                 } ?: error("Nessuna riga da importare.")
-                val accounts = dao.observeAllAccounts().first()
-                    .associateBy { it.name.lowercase() }
-                    .toMutableMap()
-                val categories = dao.observeCategories().first()
-                    .associateBy { it.name.lowercase() }
-                    .toMutableMap()
-                val existing = dao.observeTransactions().first()
-                var createdAccounts = 0
-                var imported = 0
+                val existingAccounts = dao.observeAllAccounts().first()
+                val existingCategories = dao.observeCategories().first()
+                val existingTransactions = dao.observeTransactions().first()
+                val existingSavings = dao.observeSavings().first()
+                val accountsByName = existingAccounts.associateBy { it.name.lowercase() }.toMutableMap()
+                val categoriesByName = existingCategories.associateBy { it.name.lowercase() }.toMutableMap()
+                val newAccounts = mutableListOf<LocalAccountEntity>()
+                val newCategories = mutableListOf<LocalCategoryEntity>()
+                val newTransactions = mutableListOf<LocalTransactionEntity>()
+                val seen = existingTransactions.map(::duplicateKey).toMutableSet()
                 var skipped = 0
-                val deltas = mutableMapOf<String, Long>()
                 rows.forEach { element ->
-                    val row = element as? JsonObject ?: return@forEach
+                    val row = element as? JsonObject ?: run {
+                        skipped += 1
+                        return@forEach
+                    }
                     fun text(name: String): String =
                         (row[name] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
-                    val accountName = text("account")
+                    val accountName = text("account").trim()
                     if (accountName.isBlank()) {
                         skipped += 1
                         return@forEach
                     }
-                    val account = accounts[accountName.lowercase()] ?: run {
-                        val uuid = UUID.randomUUID().toString()
+                    val rawDate = text("date")
+                    val date = LocalArchive.normalizeArchiveDate(rawDate) ?: run {
+                        skipped += 1
+                        return@forEach
+                    }
+                    val cents = (row["amount_cents"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.content?.toLongOrNull() ?: 0L
+                    if (cents == 0L) {
+                        skipped += 1
+                        return@forEach
+                    }
+                    val rawKind = text("kind").trim().lowercase()
+                    val kind = when {
+                        rawKind == "income" || rawKind == "expense" -> rawKind
+                        rawKind.isEmpty() -> if (cents < 0) "expense" else "income"
+                        else -> {
+                            skipped += 1
+                            return@forEach
+                        }
+                    }
+                    val rawTime = text("time").trim()
+                    if (rawTime.isNotBlank() && !isTimeValid(rawTime)) {
+                        skipped += 1
+                        return@forEach
+                    }
+                    val time = normalizeTime(rawTime)
+                    val description = text("description")
+                    val accountKey = accountName.lowercase()
+                    val account = accountsByName[accountKey] ?: run {
                         val saved = LocalAccountEntity(
-                            uuid = uuid,
+                            uuid = UUID.randomUUID().toString(),
                             name = accountName,
                             type = "cash",
                             initialBalanceCents = 0,
                             color = "clay",
                         )
-                        dao.saveAccount(saved)
-                        accounts[accountName.lowercase()] = saved
-                        createdAccounts += 1
+                        accountsByName[accountKey] = saved
+                        newAccounts += saved
                         saved
                     }
-                    val date = text("date")
-                    val description = text("description")
-                    val cents = (row["amount_cents"] as? kotlinx.serialization.json.JsonPrimitive)
-                        ?.content?.toLongOrNull() ?: 0L
-                    val kind = text("kind")
-                    val duplicate = existing.any {
-                        it.date == date &&
-                            it.description == description &&
-                            it.amountCents == kotlin.math.abs(cents) &&
-                            it.accountUuid == account.uuid
-                    }
-                    if (duplicate || cents == 0L) {
+                    val amount = kotlin.math.abs(cents)
+                    val signed = if (kind == "expense") -amount else amount
+                    val key = duplicateKey(date, description, signed, account.uuid)
+                    if (key in seen) {
                         skipped += 1
                         return@forEach
                     }
-                    val categoryName = text("category")
+                    seen += key
+                    val categoryName = text("category").trim()
                     val category = if (categoryName.isBlank() ||
                         categoryName.equals("Spesa", true) ||
                         categoryName.equals("Entrata", true)
                     ) {
                         null
                     } else {
-                        categories[categoryName.lowercase()] ?: run {
+                        categoriesByName[categoryName.lowercase()] ?: run {
                             val saved = LocalCategoryEntity(
                                 uuid = UUID.randomUUID().toString(),
                                 name = categoryName,
                                 icon = CategoryIcons.forName(categoryName),
                             )
-                            dao.saveCategory(saved)
-                            categories[categoryName.lowercase()] = saved
+                            categoriesByName[categoryName.lowercase()] = saved
+                            newCategories += saved
                             saved
                         }
                     }
-                    dao.saveTransaction(
-                        LocalTransactionEntity(
-                            uuid = UUID.randomUUID().toString(),
-                            kind = kind,
-                            date = date,
-                            description = description,
-                            amountCents = kotlin.math.abs(cents),
-                            accountUuid = account.uuid,
-                            categoryUuid = category?.uuid,
-                            time = normalizeTime(text("time")),
-                        ),
+                    newTransactions += LocalTransactionEntity(
+                        uuid = UUID.randomUUID().toString(),
+                        kind = kind,
+                        date = date,
+                        description = description,
+                        amountCents = amount,
+                        accountUuid = account.uuid,
+                        categoryUuid = category?.uuid,
+                        time = time,
                     )
-                    val delta = if (kind == "expense") -kotlin.math.abs(cents)
-                    else kotlin.math.abs(cents)
-                    deltas[account.uuid] = (deltas[account.uuid] ?: 0L) + delta
-                    imported += 1
                 }
-                val importedTransactions = dao.observeTransactions().first()
-                val allAccounts = dao.observeAllAccounts().first()
-                val balances = accountBalances(allAccounts, importedTransactions)
-                allAccounts.forEach { account ->
-                    val balance = account.initialBalanceCents + (balances[account.uuid] ?: 0L)
-                    if (balance < 0) {
-                        error("Saldo negativo per il conto ${account.name}.")
-                    }
+                val allAccounts = existingAccounts + newAccounts
+                val allTransactions = existingTransactions + newTransactions
+                LocalFinanceRules.assertNonNegativeAfter(
+                    allAccounts,
+                    existingSavings,
+                    existingTransactions,
+                    allTransactions,
+                )
+                transactionRunner {
+                    newAccounts.forEach { dao.saveAccount(it) }
+                    newCategories.forEach { dao.saveCategory(it) }
+                    newTransactions.forEach { dao.saveTransaction(it) }
                 }
                 kotlinx.serialization.json.buildJsonObject {
-                    put("imported", kotlinx.serialization.json.JsonPrimitive(imported))
+                    put("imported", kotlinx.serialization.json.JsonPrimitive(newTransactions.size))
                     put("skipped", kotlinx.serialization.json.JsonPrimitive(skipped))
-                    put("accounts_created", kotlinx.serialization.json.JsonPrimitive(createdAccounts))
+                    put("accounts_created", kotlinx.serialization.json.JsonPrimitive(newAccounts.size))
                 }
             }
         }
@@ -2780,123 +3200,140 @@ class LocalFinanceRepository(
             runCatching { LocalArchive.describe(LocalArchive.readArchive(bytes)) }
         }
 
+    private suspend fun applyArchiveData(data: com.loreexe.spendy.data.local.LocalArchiveData) {
+        transactionRunner {
+            clearAllLocalData()
+            if (data.profile.email.isNotBlank() || data.profile.username.isNotBlank()) {
+                dao.saveProfile(
+                    LocalProfileEntity(
+                        firstName = data.profile.firstName,
+                        lastName = data.profile.lastName,
+                        email = data.profile.email,
+                        username = data.profile.username,
+                        createdAt = data.profile.createdAt,
+                    ),
+                )
+            }
+            data.categories.forEach {
+                dao.saveCategory(
+                    LocalCategoryEntity(
+                        it.uuid,
+                        it.name,
+                        it.isDefault,
+                        icon = CategoryIcons.normalize(it.icon),
+                    ),
+                )
+            }
+            data.tags.forEach { dao.saveTag(LocalTagEntity(it.uuid, it.name)) }
+            data.accounts.forEach {
+                dao.saveAccount(
+                    LocalAccountEntity(
+                        uuid = it.uuid,
+                        name = it.name,
+                        type = it.type,
+                        initialBalanceCents = it.initialBalanceCents,
+                        archived = it.archived,
+                        color = it.color,
+                    ),
+                )
+            }
+            data.savings.forEach {
+                dao.saveSavings(
+                    LocalSavingsEntity(
+                        uuid = it.uuid,
+                        name = it.name,
+                        backingAccountUuid = it.backingAccountUuid,
+                        closingTransactionUuid = it.closingTransactionUuid,
+                    ),
+                )
+            }
+            data.transactions.forEach {
+                dao.saveTransaction(
+                    LocalTransactionEntity(
+                        uuid = it.uuid,
+                        kind = it.kind,
+                        date = it.date,
+                        description = it.description,
+                        amountCents = it.amountCents,
+                        accountUuid = it.accountUuid,
+                        categoryUuid = it.categoryUuid,
+                        tags = it.tags,
+                        fromAccountUuid = it.fromAccountUuid,
+                        toAccountUuid = it.toAccountUuid,
+                        savingsUuid = it.savingsUuid,
+                        fromSavingsUuid = it.fromSavingsUuid,
+                        toSavingsUuid = it.toSavingsUuid,
+                        time = normalizeTime(it.time),
+                    ),
+                )
+            }
+            data.positions.forEach {
+                dao.saveInvestmentPosition(
+                    LocalInvestmentPositionEntity(
+                        uuid = it.uuid,
+                        name = it.name,
+                        category = it.category,
+                        identifier = it.identifier,
+                        currentPriceMicros = it.currentPriceMicros,
+                        archived = it.archived,
+                    ),
+                )
+            }
+            data.operations.forEach {
+                dao.saveInvestmentOperation(
+                    LocalInvestmentOperationEntity(
+                        uuid = it.uuid,
+                        positionUuid = it.positionUuid,
+                        kind = it.kind,
+                        date = it.date,
+                        quantity = it.quantity,
+                        unitPrice = it.unitPrice,
+                        grossAmountCents = it.grossAmountCents,
+                        commissionCents = it.commissionCents,
+                        cashAmountCents = it.cashAmountCents,
+                        description = it.description,
+                    ),
+                )
+            }
+            data.automations.forEach {
+                dao.saveAutomation(
+                    LocalAutomationEntity(
+                        uuid = it.uuid,
+                        kind = it.kind,
+                        savingsUuid = it.savingsUuid,
+                        sourceAccountUuid = it.sourceAccountUuid,
+                        amountCents = it.amountCents,
+                        description = it.description,
+                        intervalCount = it.intervalCount,
+                        intervalUnit = it.intervalUnit,
+                        anchorDay = it.anchorDay,
+                        advanceNoticeDays = it.advanceNoticeDays,
+                        nextRunOn = it.nextRunOn,
+                        status = it.status,
+                    ),
+                )
+            }
+        }
+    }
+
+    /**
+     * Valida e sostituisce tutto l'archivio locale in un'unica transazione
+     * Room. Usato anche dalla copia server → locale.
+     */
+    suspend fun restoreArchiveData(
+        data: com.loreexe.spendy.data.local.LocalArchiveData,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            LocalArchive.validate(data)
+            applyArchiveData(data)
+        }
+    }
+
     override suspend fun confirmArchive(bytes: ByteArray): Result<JsonObject> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val data = LocalArchive.readArchive(bytes)
-                dao.clearTransactions()
-                dao.clearAccounts()
-                dao.clearCategories()
-                dao.clearTags()
-                dao.clearSavings()
-                dao.clearInvestmentPositions()
-                dao.clearInvestmentOperations()
-                dao.clearAutomations()
-                dao.clearAutomationExecutions()
-                dao.clearNotifications()
-                if (data.profile.email.isNotBlank() || data.profile.username.isNotBlank()) {
-                    dao.saveProfile(
-                        LocalProfileEntity(
-                            firstName = data.profile.firstName,
-                            lastName = data.profile.lastName,
-                            email = data.profile.email,
-                            username = data.profile.username,
-                            createdAt = data.profile.createdAt,
-                        ),
-                    )
-                }
-                data.categories.forEach {
-                    dao.saveCategory(
-                        LocalCategoryEntity(
-                            it.uuid,
-                            it.name,
-                            it.isDefault,
-                            icon = CategoryIcons.normalize(it.icon),
-                        ),
-                    )
-                }
-                data.tags.forEach { dao.saveTag(LocalTagEntity(it.uuid, it.name)) }
-                data.accounts.forEach {
-                    dao.saveAccount(
-                        LocalAccountEntity(
-                            uuid = it.uuid,
-                            name = it.name,
-                            type = it.type,
-                            initialBalanceCents = it.initialBalanceCents,
-                            archived = it.archived,
-                            color = it.color,
-                        ),
-                    )
-                }
-                data.savings.forEach {
-                    dao.saveSavings(LocalSavingsEntity(it.uuid, it.name, it.backingAccountUuid))
-                }
-                data.transactions.forEach {
-                    dao.saveTransaction(
-                        LocalTransactionEntity(
-                            uuid = it.uuid,
-                            kind = it.kind,
-                            date = it.date,
-                            description = it.description,
-                            amountCents = it.amountCents,
-                            accountUuid = it.accountUuid,
-                            categoryUuid = it.categoryUuid,
-                            tags = it.tags,
-                            fromAccountUuid = it.fromAccountUuid,
-                            toAccountUuid = it.toAccountUuid,
-                            savingsUuid = it.savingsUuid,
-                            fromSavingsUuid = it.fromSavingsUuid,
-                            toSavingsUuid = it.toSavingsUuid,
-                            time = normalizeTime(it.time),
-                        ),
-                    )
-                }
-                data.positions.forEach {
-                    dao.saveInvestmentPosition(
-                        LocalInvestmentPositionEntity(
-                            uuid = it.uuid,
-                            name = it.name,
-                            category = it.category,
-                            identifier = it.identifier,
-                            currentPriceMicros = it.currentPriceMicros,
-                            archived = it.archived,
-                        ),
-                    )
-                }
-                data.operations.forEach {
-                    dao.saveInvestmentOperation(
-                        LocalInvestmentOperationEntity(
-                            uuid = it.uuid,
-                            positionUuid = it.positionUuid,
-                            kind = it.kind,
-                            date = it.date,
-                            quantity = it.quantity,
-                            unitPrice = it.unitPrice,
-                            grossAmountCents = it.grossAmountCents,
-                            commissionCents = it.commissionCents,
-                            cashAmountCents = it.cashAmountCents,
-                            description = it.description,
-                        ),
-                    )
-                }
-                data.automations.forEach {
-                    dao.saveAutomation(
-                        LocalAutomationEntity(
-                            uuid = it.uuid,
-                            kind = it.kind,
-                            savingsUuid = it.savingsUuid,
-                            sourceAccountUuid = it.sourceAccountUuid,
-                            amountCents = it.amountCents,
-                            description = it.description,
-                            intervalCount = it.intervalCount,
-                            intervalUnit = it.intervalUnit,
-                            anchorDay = it.anchorDay,
-                            advanceNoticeDays = it.advanceNoticeDays,
-                            nextRunOn = it.nextRunOn,
-                            status = it.status,
-                        ),
-                    )
-                }
+                applyArchiveData(data)
                 kotlinx.serialization.json.buildJsonObject {
                     put("ripristinati", kotlinx.serialization.json.JsonPrimitive(true))
                     put(

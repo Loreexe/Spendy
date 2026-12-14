@@ -43,6 +43,8 @@ class LocalFinanceRepositoryTest {
             flowOf(listOf(LocalCategoryEntity("cat", "Alimentari", icon = "shopping-cart")))
         override fun observeTags(): Flow<List<LocalTagEntity>> = flowOf(listOf(LocalTagEntity("tag", "casa")))
         override fun observeSavings(): Flow<List<com.loreexe.spendy.data.local.LocalSavingsEntity>> = flowOf(savings)
+        override suspend fun savingsByUuid(uuid: String): com.loreexe.spendy.data.local.LocalSavingsEntity? =
+            savings.firstOrNull { it.uuid == uuid }
         override fun observeInvestmentPositions(): Flow<List<com.loreexe.spendy.data.local.LocalInvestmentPositionEntity>> = flowOf(positions)
         override fun observeInvestmentOperations(): Flow<List<com.loreexe.spendy.data.local.LocalInvestmentOperationEntity>> = flowOf(operations)
         override fun observeAutomations(): Flow<List<com.loreexe.spendy.data.local.LocalAutomationEntity>> = flowOf(automations)

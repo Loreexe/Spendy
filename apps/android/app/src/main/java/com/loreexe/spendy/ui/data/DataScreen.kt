@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +50,8 @@ data class DataUiState(
     val migrationMessage: String? = null,
     val migrating: Boolean = false,
     val serverMode: Boolean = false,
+    /** Direzione in attesa di conferma esplicita (AND-SYS-05). */
+    val pendingMigration: String? = null,
 )
 
 @HiltViewModel
@@ -94,9 +97,42 @@ class DataViewModel @Inject constructor(
     }
 
     fun migrateToServer() {
+        requestMigration(LOCAL_TO_SERVER)
+    }
+
+    fun migrateToLocal() {
+        requestMigration(SERVER_TO_LOCAL)
+    }
+
+    fun requestMigration(direction: String) {
+        if (direction != LOCAL_TO_SERVER && direction != SERVER_TO_LOCAL) return
+        if (_state.value.migrating || _state.value.pendingMigration != null) return
+        _state.update { it.copy(pendingMigration = direction, error = null) }
+    }
+
+    fun cancelMigration() {
+        if (_state.value.migrating) return
+        _state.update { it.copy(pendingMigration = null) }
+    }
+
+    fun confirmMigration() {
+        val direction = _state.value.pendingMigration ?: return
+        if (_state.value.migrating) return
+        _state.update {
+            it.copy(
+                pendingMigration = null,
+                migrating = true,
+                error = null,
+                migrationMessage = null,
+            )
+        }
         viewModelScope.launch {
-            _state.update { it.copy(migrating = true, error = null, migrationMessage = null) }
-            migration.localToServer()
+            val result = if (direction == LOCAL_TO_SERVER) {
+                migration.localToServer()
+            } else {
+                migration.serverToLocal()
+            }
+            result
                 .onSuccess { text ->
                     _state.update { it.copy(migrating = false, migrationMessage = text) }
                 }
@@ -106,17 +142,9 @@ class DataViewModel @Inject constructor(
         }
     }
 
-    fun migrateToLocal() {
-        viewModelScope.launch {
-            _state.update { it.copy(migrating = true, error = null, migrationMessage = null) }
-            migration.serverToLocal()
-                .onSuccess { text ->
-                    _state.update { it.copy(migrating = false, migrationMessage = text) }
-                }
-                .onFailure { error ->
-                    _state.update { it.copy(migrating = false, error = error.message) }
-                }
-        }
+    companion object {
+        const val LOCAL_TO_SERVER = "local_to_server"
+        const val SERVER_TO_LOCAL = "server_to_local"
     }
 
     fun confirm() {
@@ -249,12 +277,12 @@ fun DataScreen(
             )
             Button(
                 onClick = viewModel::migrateToServer,
-                enabled = !state.migrating,
+                enabled = !state.migrating && state.pendingMigration == null,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Copia archivio locale → server") }
             Button(
                 onClick = viewModel::migrateToLocal,
-                enabled = !state.migrating,
+                enabled = !state.migrating && state.pendingMigration == null,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Copia server → archivio locale") }
         } else {
@@ -270,5 +298,54 @@ fun DataScreen(
             Text("Migrazione", style = MaterialTheme.typography.titleMedium)
             Text(text, style = MaterialTheme.typography.bodySmall)
         }
+    }
+
+    state.pendingMigration?.let { direction ->
+        val localToServer = direction == DataViewModel.LOCAL_TO_SERVER
+        AlertDialog(
+            onDismissRequest = { if (!state.migrating) viewModel.cancelMigration() },
+            title = {
+                Text(
+                    if (localToServer) {
+                        "Copia archivio locale → server"
+                    } else {
+                        "Copia server → archivio locale"
+                    },
+                )
+            },
+            text = {
+                Text(
+                    if (localToServer) {
+                        "Origine: Archivio locale\n" +
+                            "Destinazione: Server\n\n" +
+                            "La copia ricrea conti, categorie, tag, salvadanai, movimenti, " +
+                            "investimenti e automazioni sul server. Il server deve essere vuoto; " +
+                            "in caso contrario la copia viene rifiutata. Perdita dati: nessuna " +
+                            "sull'archivio locale, che non viene cancellato né modificato."
+                    } else {
+                        "Origine: Server\n" +
+                            "Destinazione: Archivio locale\n\n" +
+                            "Perdita dati: i dati attuali dell'archivio locale (conti, categorie, " +
+                            "tag, salvadanai, movimenti, investimenti e automazioni) verranno " +
+                            "cancellati e sostituiti definitivamente con i dati del server. " +
+                            "L'operazione non è reversibile senza un backup."
+                    },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmMigration,
+                    enabled = !state.migrating && state.pendingMigration != null,
+                ) {
+                    Text(if (state.migrating) "Copia in corso…" else "Conferma copia")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::cancelMigration,
+                    enabled = !state.migrating,
+                ) { Text("Annulla") }
+            },
+        )
     }
 }

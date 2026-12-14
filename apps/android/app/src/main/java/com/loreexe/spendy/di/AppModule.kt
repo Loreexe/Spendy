@@ -23,6 +23,7 @@ import dagger.hilt.components.SingletonComponent
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SupportFactory
 import androidx.room.Room
+import androidx.room.withTransaction
 import javax.inject.Singleton
 
 @Module
@@ -70,6 +71,7 @@ object AppModule {
             .addMigrations(
                 DatabaseMigrations.MIGRATION_6_7,
                 DatabaseMigrations.MIGRATION_7_8,
+                DatabaseMigrations.MIGRATION_8_9,
             )
             .fallbackToDestructiveMigration()
             .build()
@@ -81,8 +83,10 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideLocalFinanceRepository(dao: SpendyDao): LocalFinanceRepository =
-        LocalFinanceRepository(dao)
+    fun provideLocalFinanceRepository(database: SpendyDatabase): LocalFinanceRepository =
+        LocalFinanceRepository(database.dao()) { block ->
+            database.withTransaction { block() }
+        }
 
     @Provides
     @Singleton

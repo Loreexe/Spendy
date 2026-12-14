@@ -48,6 +48,9 @@ interface SpendyDao {
     @Query("SELECT * FROM local_savings WHERE deletedAt IS NULL ORDER BY name")
     fun observeSavings(): Flow<List<LocalSavingsEntity>>
 
+    @Query("SELECT * FROM local_savings WHERE uuid = :uuid")
+    suspend fun savingsByUuid(uuid: String): LocalSavingsEntity?
+
     @Query("SELECT * FROM local_investment_positions WHERE deletedAt IS NULL ORDER BY archived, name")
     fun observeInvestmentPositions(): Flow<List<LocalInvestmentPositionEntity>>
 

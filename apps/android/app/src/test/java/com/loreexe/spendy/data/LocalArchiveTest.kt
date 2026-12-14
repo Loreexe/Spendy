@@ -114,27 +114,50 @@ class LocalArchiveTest {
         assertEquals("07:05", rows[1].time)
     }
 
+    private fun zipWithManifest(payload: String): ByteArray {
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payloadBytes)
+            .joinToString("") { "%02x".format(it) }
+        val manifest = """
+            {
+              "schema": "1",
+              "tipo": "spendy-archivio-locale",
+              "file": {
+                "spendy-archivio-locale.json": {
+                  "sha256": "$digest",
+                  "byte": ${payloadBytes.size}
+                }
+              }
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val buffer = ByteArrayOutputStream()
+        ZipOutputStream(buffer).use { zip ->
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(manifest)
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("spendy-archivio-locale.json"))
+            zip.write(payloadBytes)
+            zip.closeEntry()
+        }
+        return buffer.toByteArray()
+    }
+
     @Test
     fun archiveSchemaOneStillRestoresWithDefaults() {
         val payload = """
             {
               "schema": 1,
               "tipo": "spendy-archivio-locale",
+              "accounts": [{"uuid": "a", "name": "Contanti", "initialBalanceCents": 0}],
               "categories": [{"uuid": "c1", "name": "Alimentari"}],
               "transactions": [{
-                "uuid": "t1", "kind": "expense", "date": "2026-11-01",
-                "description": "Spesa", "amountCents": 100, "accountUuid": "a"
+                "uuid": "t1", "kind": "income", "date": "2026-11-01",
+                "description": "Entrata", "amountCents": 100, "accountUuid": "a"
               }]
             }
         """.trimIndent()
-        val buffer = ByteArrayOutputStream()
-        ZipOutputStream(buffer).use { zip ->
-            zip.putNextEntry(ZipEntry("spendy-archivio-locale.json"))
-            zip.write(payload.toByteArray(Charsets.UTF_8))
-            zip.closeEntry()
-        }
-
-        val restored = LocalArchive.readArchive(buffer.toByteArray())
+        val restored = LocalArchive.readArchive(zipWithManifest(payload))
 
         assertEquals(1, restored.schema)
         assertEquals("12:00", restored.transactions.first().time)

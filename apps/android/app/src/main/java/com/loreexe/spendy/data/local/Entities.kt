@@ -67,6 +67,8 @@ data class LocalSavingsEntity(
     val name: String,
     val backingAccountUuid: String,
     val deletedAt: String? = null,
+    /** Movimento tecnico di chiusura creato all'eliminazione (BUG-044). */
+    val closingTransactionUuid: String? = null,
 )
 
 @Entity(tableName = "local_investment_positions")
