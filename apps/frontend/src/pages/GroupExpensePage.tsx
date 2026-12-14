@@ -5,8 +5,10 @@ import {
   errorText,
   type Account,
   type GroupDetail,
+  type GroupExpense,
   type GroupExpensePayload,
   type GroupExpenseShareInput,
+  type GroupExpenseUpdatePayload,
 } from "../api";
 import { useAuth } from "../auth";
 import {
@@ -92,10 +94,16 @@ function centsToDecimal(cents: number): string {
 export function GroupExpensePage() {
   const params = useParams();
   const groupId = Number(params.groupId);
+  const isEdit = params.expenseId !== undefined;
+  const editExpenseId = isEdit ? Number(params.expenseId) : null;
   const navigate = useNavigate();
   const { user } = useAuth();
   const { notify } = useToast();
   const [group, setGroup] = useState<GroupDetail | null>(null);
+  const [existingExpense, setExistingExpense] = useState<GroupExpense | null>(
+    null,
+  );
+  const [editBlocked, setEditBlocked] = useState<string | null>(null);
   const [personalAccounts, setPersonalAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -118,11 +126,22 @@ export function GroupExpensePage() {
       setLoading(false);
       return;
     }
+    if (isEdit && (editExpenseId === null || !Number.isFinite(editExpenseId))) {
+      setError("Spesa non valida.");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setEditBlocked(null);
+    setError(null);
+    setExistingExpense(null);
     try {
-      const [groupData, accountsData] = await Promise.all([
+      const [groupData, accountsData, expenseData] = await Promise.all([
         api.group(groupId),
         api.accounts(),
+        isEdit && editExpenseId !== null
+          ? api.groupExpense(groupId, editExpenseId)
+          : Promise.resolve(null),
       ]);
       setGroup(groupData);
       const accounts = accountsData.accounts.filter(
@@ -132,13 +151,90 @@ export function GroupExpensePage() {
       const own = groupData.members.find(
         (member) => member.user === user?.id && member.is_active,
       );
+      const groupAccounts = groupData.accounts.filter(
+        (account) => !account.archived,
+      );
+      if (expenseData) {
+        const expense = expenseData;
+        const admin =
+          groupData.role === "admin" || groupData.role === "permanent_admin";
+        const editable =
+          !expense.is_locked &&
+          expense.status !== "rejected" &&
+          (admin || expense.payer_member_id === own?.id);
+        if (!editable) {
+          setEditBlocked(
+            expense.is_locked
+              ? "La spesa è bloccata dal primo pareggiamento e non può essere modificata."
+              : expense.status === "rejected"
+                ? "La spesa è stata rifiutata e non può essere modificata."
+                : "Non puoi modificare questa spesa.",
+          );
+          setExistingExpense(null);
+          return;
+        }
+        setExistingExpense(expense);
+        setAmount(expense.amount);
+        setDescription(expense.description ?? "");
+        setDate(expense.date);
+        setSource(expense.source);
+        if (expense.source === "group") {
+          setGroupAccountId(
+            expense.account_id ? String(expense.account_id) : "",
+          );
+        } else {
+          const fallbackPersonal =
+            accounts.find((account) => account.id === own?.personal_account) ??
+            accounts[0];
+          setPersonalAccountId(
+            expense.account_id
+              ? String(expense.account_id)
+              : fallbackPersonal
+                ? String(fallbackPersonal.id)
+                : "",
+          );
+          const defaultGroup =
+            groupAccounts.find(
+              (account) => account.id === groupData.default_account?.id,
+            ) ?? groupAccounts[0];
+          setGroupAccountId(defaultGroup ? String(defaultGroup.id) : "");
+        }
+        const activeOtherIds = new Set(
+          groupData.members
+            .filter(
+              (member) =>
+                member.is_active && member.id !== expense.payer_member_id,
+            )
+            .map((member) => member.id),
+        );
+        const existingShares = expense.shares.filter(
+          (share) =>
+            share.status !== "cancelled" &&
+            share.debtor_member_id !== null &&
+            activeOtherIds.has(share.debtor_member_id),
+        );
+        setParticipants(
+          new Set(
+            existingShares.map((share) => share.debtor_member_id as number),
+          ),
+        );
+        setShareValues({
+          percent: {},
+          fixed: Object.fromEntries(
+            existingShares.map((share) => [
+              share.debtor_member_id as number,
+              share.amount,
+            ]),
+          ),
+        });
+        setSplitMode(existingShares.length > 0 ? "fixed" : "equal");
+        return;
+      }
+      setExistingExpense(null);
       const defaultPersonal =
         accounts.find((account) => account.id === own?.personal_account) ??
         accounts[0];
       setPersonalAccountId(defaultPersonal ? String(defaultPersonal.id) : "");
-      const groupAccounts = groupData.accounts.filter(
-        (account) => !account.archived,
-      );
       const defaultGroup =
         groupAccounts.find(
           (account) => account.id === groupData.default_account?.id,
@@ -156,7 +252,7 @@ export function GroupExpensePage() {
     } finally {
       setLoading(false);
     }
-  }, [groupId, user?.id]);
+  }, [editExpenseId, groupId, isEdit, user?.id]);
 
   useEffect(() => {
     void load();
@@ -173,9 +269,19 @@ export function GroupExpensePage() {
     () => (group?.members ?? []).filter((member) => member.is_active),
     [group?.members],
   );
+  const payerMember = useMemo(() => {
+    if (isEdit && existingExpense?.payer_member_id != null) {
+      return (
+        group?.members.find(
+          (member) => member.id === existingExpense.payer_member_id,
+        ) ?? ownMember
+      );
+    }
+    return ownMember;
+  }, [existingExpense, group?.members, isEdit, ownMember]);
   const others = useMemo(
-    () => activeMembers.filter((member) => member.id !== ownMember?.id),
-    [activeMembers, ownMember?.id],
+    () => activeMembers.filter((member) => member.id !== payerMember?.id),
+    [activeMembers, payerMember?.id],
   );
   const selectedMembers = useMemo(
     () => others.filter((member) => participants.has(member.id)),
@@ -234,7 +340,7 @@ export function GroupExpensePage() {
       setError("L’importo deve essere maggiore di zero.");
       return;
     }
-    if (source === "group" && !groupAccountId) {
+    if (!isEdit && source === "group" && !groupAccountId) {
       setError("Scegli un conto di gruppo.");
       return;
     }
@@ -242,7 +348,7 @@ export function GroupExpensePage() {
       setError("Le quote superano l’importo della spesa.");
       return;
     }
-    if (splitMode !== "equal") {
+    if (source === "personal" && splitMode !== "equal") {
       const missing = selectedMembers.find(
         (member) => !(activeShareValues[member.id] ?? "").trim(),
       );
@@ -270,27 +376,45 @@ export function GroupExpensePage() {
         }
       }
     }
-    const payload: GroupExpensePayload = {
-      source,
-      amount,
-      date,
-      description: description.trim(),
-    };
-    if (source === "personal") {
-      if (personalAccountId) {
-        payload.account_id = Number(personalAccountId);
-      }
-      payload.shares = shares;
-    } else {
-      payload.account_id = Number(groupAccountId);
-    }
     setBusy(true);
     try {
-      await api.createGroupExpense(groupId, payload);
-      notify("Spesa registrata.");
+      if (isEdit && editExpenseId !== null) {
+        const payload: GroupExpenseUpdatePayload = {
+          amount,
+          date,
+          description: description.trim(),
+        };
+        if (source === "personal") {
+          payload.shares = shares;
+        }
+        await api.updateGroupExpense(groupId, editExpenseId, payload);
+        notify("Spesa aggiornata.");
+      } else {
+        const payload: GroupExpensePayload = {
+          source,
+          amount,
+          date,
+          description: description.trim(),
+        };
+        if (source === "personal") {
+          if (personalAccountId) {
+            payload.account_id = Number(personalAccountId);
+          }
+          payload.shares = shares;
+        } else {
+          payload.account_id = Number(groupAccountId);
+        }
+        await api.createGroupExpense(groupId, payload);
+        notify("Spesa registrata.");
+      }
       navigate(`/groups/${groupId}`);
     } catch (err) {
-      setError(errorText(err, "Registrazione non riuscita."));
+      setError(
+        errorText(
+          err,
+          isEdit ? "Modifica non riuscita." : "Registrazione non riuscita.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -303,7 +427,7 @@ export function GroupExpensePage() {
         <section className="page-heading">
           <div>
             <p className="eyebrow">Gruppi</p>
-            <h1>Nuova spesa</h1>
+            <h1>{isEdit ? "Modifica spesa" : "Nuova spesa"}</h1>
           </div>
           <Link to="/groups" className="button secondary">
             Torna ai gruppi
@@ -315,19 +439,43 @@ export function GroupExpensePage() {
       </div>
     );
   }
+  if (isEdit && (editBlocked || !existingExpense)) {
+    return (
+      <div className="stack-page">
+        <section className="page-heading">
+          <div>
+            <p className="eyebrow">Gruppi / {group.name}</p>
+            <h1>Modifica spesa</h1>
+          </div>
+          <Link to={`/groups/${group.id}`} className="button secondary">
+            Bacheca
+          </Link>
+        </section>
+        <InlineMessage tone="error">
+          {editBlocked ?? "Spesa non trovata."}
+        </InlineMessage>
+      </div>
+    );
+  }
 
   const admin =
     group.role === "admin" || group.role === "permanent_admin";
+  const payerName = payerMember?.display_name ?? "Tu";
+  const previewGroupAccount =
+    group.accounts.find(
+      (account) => String(account.id) === groupAccountId,
+    ) ?? null;
 
   return (
     <div className="stack-page">
       <section className="page-heading">
         <div>
           <p className="eyebrow">Gruppi / {group.name}</p>
-          <h1>Nuova spesa</h1>
+          <h1>{isEdit ? "Modifica spesa" : "Nuova spesa"}</h1>
           <p className="muted">
-            La spesa personale genera le quote; la spesa da cassa comune scala
-            il conto del gruppo.
+            {isEdit
+              ? "Aggiorna importo, data, descrizione e quote; fonte e conto restano invariati."
+              : "La spesa personale genera le quote; la spesa da cassa comune scala il conto del gruppo."}
           </p>
         </div>
         <Link
@@ -381,19 +529,41 @@ export function GroupExpensePage() {
               </label>
               <label>
                 Pagato da
-                <select
-                  value={source}
-                  onChange={(event) =>
-                    setSource(event.target.value as "personal" | "group")
-                  }
-                >
-                  <option value="personal">Tu · conto personale</option>
-                  <option value="group">Cassa del gruppo</option>
-                </select>
+                {isEdit ? (
+                  <input
+                    value={
+                      source === "personal"
+                        ? `${payerName} · conto personale`
+                        : "Cassa del gruppo"
+                    }
+                    disabled
+                    readOnly
+                  />
+                ) : (
+                  <select
+                    value={source}
+                    onChange={(event) =>
+                      setSource(event.target.value as "personal" | "group")
+                    }
+                  >
+                    <option value="personal">Tu · conto personale</option>
+                    <option value="group">Cassa del gruppo</option>
+                  </select>
+                )}
               </label>
             </div>
 
-            {source === "personal" ? (
+            {isEdit ? (
+              <p className="notice">
+                {source === "personal"
+                  ? `Conto personale: ${
+                      existingExpense?.account_name || "predefinito"
+                    }. Fonte e conto non si modificano.`
+                  : `Conto di gruppo: ${
+                      existingExpense?.account_name || "—"
+                    }. Fonte e conto non si modificano.`}
+              </p>
+            ) : source === "personal" ? (
               personalAccounts.length > 0 ? (
                 <label>
                   Conto personale
@@ -458,8 +628,8 @@ export function GroupExpensePage() {
                 </label>
                 {others.length === 0 ? (
                   <p className="muted small">
-                    Non ci sono altri membri attivi: la spesa resta a tuo
-                    carico.
+                    Non ci sono altri membri attivi: la spesa resta a carico
+                    del pagatore.
                   </p>
                 ) : (
                   <fieldset className="radio-group">
@@ -511,9 +681,13 @@ export function GroupExpensePage() {
 
             {source === "group" && (
               <div className="notice">
-                {admin
-                  ? "La spesa scala subito il conto di gruppo."
-                  : "La spesa resta in attesa di approvazione di un admin."}
+                {isEdit
+                  ? existingExpense?.status === "pending"
+                    ? "La spesa resta in attesa di approvazione di un admin."
+                    : "La modifica aggiorna subito il movimento della cassa del gruppo."
+                  : admin
+                    ? "La spesa scala subito il conto di gruppo."
+                    : "La spesa resta in attesa di approvazione di un admin."}
               </div>
             )}
           </div>
@@ -532,22 +706,14 @@ export function GroupExpensePage() {
             <div className="stack">
               <div className="group-row">
                 <AccountAvatar
-                  type={
-                    group.accounts.find(
-                      (account) => String(account.id) === groupAccountId,
-                    )?.type ?? "other"
-                  }
-                  color={
-                    group.accounts.find(
-                      (account) => String(account.id) === groupAccountId,
-                    )?.color
-                  }
+                  type={previewGroupAccount?.type ?? "other"}
+                  color={previewGroupAccount?.color}
                 />
                 <div className="group-meta">
                   <strong>
-                    {group.accounts.find(
-                      (account) => String(account.id) === groupAccountId,
-                    )?.name ?? "Cassa del gruppo"}
+                    {previewGroupAccount?.name ??
+                      (isEdit ? existingExpense?.account_name : null) ??
+                      "Cassa del gruppo"}
                   </strong>
                   <span className="muted small">Uscita dalla cassa</span>
                 </div>
@@ -565,11 +731,11 @@ export function GroupExpensePage() {
                 <li>
                   <div className="group-row">
                     <MemberAvatar
-                      name={ownMember?.display_name ?? "Tu"}
-                      tone={avatarTone(ownMember?.id ?? 0)}
+                      name={payerName}
+                      tone={avatarTone(payerMember?.id ?? 0)}
                     />
                     <div className="group-meta">
-                      <strong>{ownMember?.display_name ?? "Tu"}</strong>
+                      <strong>{payerName}</strong>
                       <span className="muted small">
                         Pagatore · parte a carico
                       </span>
@@ -603,8 +769,9 @@ export function GroupExpensePage() {
                 </InlineMessage>
               )}
               <div className="notice" style={{ marginTop: "0.75rem" }}>
-                La spesa sarà bloccata al primo pareggiamento. Le quote accettate
-                tornano in attesa se modifichi la spesa prima di allora.
+                {isEdit
+                  ? "Le quote esistenti vengono ricalcolate e tornano in attesa di conferma. La spesa si blocca al primo pareggiamento."
+                  : "La spesa sarà bloccata al primo pareggiamento. Le quote accettate tornano in attesa se modifichi la spesa prima di allora."}
               </div>
             </>
           )}
@@ -623,11 +790,19 @@ export function GroupExpensePage() {
                 busy ||
                 amountCents <= 0 ||
                 (source === "personal" && overAssigned) ||
-                (source === "group" && !groupAccountId) ||
-                (source === "personal" && personalAccounts.length === 0)
+                (!isEdit && source === "group" && !groupAccountId) ||
+                (!isEdit &&
+                  source === "personal" &&
+                  personalAccounts.length === 0)
               }
             >
-              {busy ? "Registrazione…" : "Registra spesa"}
+              {busy
+                ? isEdit
+                  ? "Salvataggio…"
+                  : "Registrazione…"
+                : isEdit
+                  ? "Salva modifiche"
+                  : "Registra spesa"}
             </button>
           </div>
         </section>

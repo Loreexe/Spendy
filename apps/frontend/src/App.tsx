@@ -176,6 +176,16 @@ export function App() {
                 }
               />
               <Route
+                path="/groups/:groupId/expenses/:expenseId/edit"
+                element={
+                  <ProfileRoute>
+                    <GroupRoute>
+                      <GroupExpensePage />
+                    </GroupRoute>
+                  </ProfileRoute>
+                }
+              />
+              <Route
                 path="/groups/:groupId/settlements"
                 element={
                   <ProfileRoute>

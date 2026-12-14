@@ -588,6 +588,13 @@ export interface GroupExpensePayload {
   shares?: GroupExpenseShareInput[];
 }
 
+export interface GroupExpenseUpdatePayload {
+  amount?: string;
+  date?: string;
+  description?: string;
+  shares?: GroupExpenseShareInput[];
+}
+
 export interface GroupSettlementPayload {
   from_member_id: number;
   to_member_id: number;
@@ -1583,12 +1590,10 @@ export const api = {
       "/api/finance/groups/invitations/",
     ),
 
-  acceptGroupInvitation: (id: number, personalAccountId?: number | null) =>
+  acceptGroupInvitation: (id: number, personalAccountId: number) =>
     request<GroupMember>(`/api/finance/groups/invitations/${id}/accept/`, {
       method: "POST",
-      body: JSON.stringify(
-        personalAccountId ? { personal_account_id: personalAccountId } : {},
-      ),
+      body: JSON.stringify({ personal_account_id: personalAccountId }),
     }),
 
   declineGroupInvitation: (id: number) =>
@@ -1715,6 +1720,11 @@ export const api = {
       `/api/finance/groups/${id}/expenses/`,
     ),
 
+  groupExpense: (id: number, expenseId: number) =>
+    request<GroupExpense>(
+      `/api/finance/groups/${id}/expenses/${expenseId}/`,
+    ),
+
   createGroupExpense: (id: number, data: GroupExpensePayload) =>
     request<GroupExpense>(`/api/finance/groups/${id}/expenses/`, {
       method: "POST",
@@ -1724,7 +1734,7 @@ export const api = {
   updateGroupExpense: (
     id: number,
     expenseId: number,
-    data: Partial<GroupExpensePayload>,
+    data: GroupExpenseUpdatePayload,
   ) =>
     request<GroupExpense>(
       `/api/finance/groups/${id}/expenses/${expenseId}/`,

@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Users } from "lucide-react";
 import {
   api,
   errorText,
+  type Account,
   type GroupDetail,
   type GroupExpense,
   type GroupInvitation,
@@ -11,6 +18,7 @@ import {
   type GroupSummary,
 } from "../api";
 import { useAuth } from "../auth";
+import { ModalFrame } from "../components/accounts/ModalFrame";
 import { EmptyState } from "../components/EmptyState";
 import {
   AccountAvatar,
@@ -68,6 +76,14 @@ export function GroupsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [inviteTarget, setInviteTarget] = useState<GroupInvitation | null>(
+    null,
+  );
+  const [inviteAccounts, setInviteAccounts] = useState<Account[] | null>(null);
+  const [inviteAccountId, setInviteAccountId] = useState("");
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -124,17 +140,68 @@ export function GroupsPage() {
 
   const unread = notifications.filter((item) => !item.is_read);
 
-  async function acceptInvitation(invitation: GroupInvitation) {
-    setBusy(`invite-${invitation.id}`);
-    setError(null);
+  async function loadInviteAccounts() {
+    setInviteLoading(true);
+    setInviteError(null);
     try {
-      await api.acceptGroupInvitation(invitation.id);
-      notify(`Sei entrato nel gruppo «${invitation.group_name}».`);
-      navigate(`/groups/${invitation.group}`);
+      const data = await api.accounts();
+      // L'API restituisce solo i conti personali non eliminati: escludiamo
+      // anche gli archiviati, che il backend non accetta come predefiniti.
+      const active = data.accounts.filter((account) => !account.archived);
+      setInviteAccounts(active);
+      setInviteAccountId(active[0] ? String(active[0].id) : "");
     } catch (err) {
-      setError(errorText(err, "Invito non accettato."));
+      setInviteAccounts(null);
+      setInviteError(
+        errorText(err, "Caricamento dei conti personali non riuscito."),
+      );
     } finally {
-      setBusy(null);
+      setInviteLoading(false);
+    }
+  }
+
+  function openAcceptInvitation(invitation: GroupInvitation) {
+    setError(null);
+    setInviteTarget(invitation);
+    setInviteAccounts(null);
+    setInviteAccountId("");
+    setInviteError(null);
+    void loadInviteAccounts();
+  }
+
+  function closeAcceptInvitation() {
+    if (inviteBusy) return;
+    setInviteTarget(null);
+    setInviteAccounts(null);
+    setInviteAccountId("");
+    setInviteError(null);
+  }
+
+  async function confirmAcceptInvitation(event: FormEvent) {
+    event.preventDefault();
+    if (!inviteTarget) return;
+    if (!inviteAccountId) {
+      setInviteError("Scegli un conto personale predefinito.");
+      return;
+    }
+    setInviteBusy(true);
+    setInviteError(null);
+    try {
+      await api.acceptGroupInvitation(
+        inviteTarget.id,
+        Number(inviteAccountId),
+      );
+      const group = inviteTarget.group;
+      const groupName = inviteTarget.group_name;
+      setInviteTarget(null);
+      setInviteAccounts(null);
+      setInviteAccountId("");
+      notify(`Sei entrato nel gruppo «${groupName}».`);
+      navigate(`/groups/${group}`);
+    } catch (err) {
+      setInviteError(errorText(err, "Invito non accettato."));
+    } finally {
+      setInviteBusy(false);
     }
   }
 
@@ -234,7 +301,7 @@ export function GroupsPage() {
                     <button
                       type="button"
                       disabled={busy === `invite-${invitation.id}`}
-                      onClick={() => void acceptInvitation(invitation)}
+                      onClick={() => openAcceptInvitation(invitation)}
                     >
                       Accetta
                     </button>
@@ -490,6 +557,108 @@ export function GroupsPage() {
             </div>
           </div>
         </>
+      )}
+
+      {inviteTarget && (
+        <ModalFrame
+          label="Scegli il conto personale"
+          onClose={closeAcceptInvitation}
+          dismissible={!inviteBusy}
+        >
+          <form className="accounts-form" onSubmit={confirmAcceptInvitation}>
+            <h2 className="accounts-modal-title">
+              Entra in «{inviteTarget.group_name}»
+            </h2>
+            {inviteError && (
+              <InlineMessage tone="error">{inviteError}</InlineMessage>
+            )}
+            {inviteLoading || (inviteAccounts === null && !inviteError) ? (
+              <p className="muted small" role="status">
+                Caricamento dei conti personali…
+              </p>
+            ) : inviteAccounts === null ? (
+              <div className="actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void loadInviteAccounts()}
+                  disabled={inviteLoading}
+                >
+                  Riprova
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={closeAcceptInvitation}
+                >
+                  Annulla
+                </button>
+              </div>
+            ) : inviteAccounts.length === 0 ? (
+              <>
+                <p className="notice warning">
+                  Per entrare nel gruppo serve un conto personale attivo.
+                  Creane uno e riprova.
+                </p>
+                <div className="actions accounts-form-actions">
+                  <Link
+                    to="/accounts"
+                    className="button"
+                    onClick={closeAcceptInvitation}
+                  >
+                    Crea un conto
+                  </Link>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={closeAcceptInvitation}
+                  >
+                    Chiudi
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="muted small">
+                  Scegli il conto personale predefinito per questo gruppo.
+                </p>
+                <label>
+                  Conto personale predefinito
+                  <select
+                    value={inviteAccountId}
+                    onChange={(event) =>
+                      setInviteAccountId(event.target.value)
+                    }
+                    disabled={inviteBusy}
+                    required
+                  >
+                    {inviteAccounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.name} · {money(account.balance)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="actions accounts-form-actions">
+                  <button
+                    type="submit"
+                    disabled={inviteBusy || !inviteAccountId}
+                  >
+                    {inviteBusy ? "Accettazione…" : "Accetta invito"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={closeAcceptInvitation}
+                    disabled={inviteBusy}
+                  >
+                    Annulla
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
+        </ModalFrame>
       )}
     </div>
   );

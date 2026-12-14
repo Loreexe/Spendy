@@ -392,6 +392,10 @@ export function GroupDetailPage() {
                   const canDelete =
                     !expense.is_locked &&
                     (admin || expense.payer_member_id === ownMember?.id);
+                  const canEdit =
+                    !expense.is_locked &&
+                    expense.status !== "rejected" &&
+                    (admin || expense.payer_member_id === ownMember?.id);
                   return (
                     <li className="feed-card" key={`expense-${expense.id}`}>
                       <div className="feed-head">
@@ -476,6 +480,14 @@ export function GroupDetailPage() {
                             >
                               Approva
                             </button>
+                          )}
+                          {canEdit && (
+                            <Link
+                              to={`/groups/${group.id}/expenses/${expense.id}/edit`}
+                              className="button secondary"
+                            >
+                              Modifica
+                            </Link>
                           )}
                           {canDelete && (
                             <button
@@ -830,20 +842,31 @@ export function GroupDetailPage() {
                           </strong>
                           <span className="muted small">Spesa da approvare</span>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busy === `approve-${expense.id}`}
-                          onClick={() =>
-                            void run(
-                              `approve-${expense.id}`,
-                              () =>
-                                api.approveGroupExpense(group.id, expense.id),
-                              "Spesa approvata.",
-                            )
-                          }
-                        >
-                          Approva
-                        </button>
+                        <div className="group-share-actions">
+                          {!expense.is_locked &&
+                            expense.status !== "rejected" && (
+                              <Link
+                                to={`/groups/${group.id}/expenses/${expense.id}/edit`}
+                                className="button secondary"
+                              >
+                                Modifica
+                              </Link>
+                            )}
+                          <button
+                            type="button"
+                            disabled={busy === `approve-${expense.id}`}
+                            onClick={() =>
+                              void run(
+                                `approve-${expense.id}`,
+                                () =>
+                                  api.approveGroupExpense(group.id, expense.id),
+                                "Spesa approvata.",
+                              )
+                            }
+                          >
+                            Approva
+                          </button>
+                        </div>
                       </div>
                     </li>
                   ))}
