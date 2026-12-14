@@ -32,6 +32,7 @@ import com.loreexe.spendy.data.model.SearchResults
 import com.loreexe.spendy.ui.components.CategoryIconBadge
 import com.loreexe.spendy.ui.components.IconBadge
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
+import com.loreexe.spendy.ui.util.movementKindLabel
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatDateTimeItalian
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -127,7 +128,7 @@ fun SearchScreen(
                         items(state.results.transactions, key = { "tx-${it.uuid}" }) {
                             val isTransfer = it.kind == "transfer"
                             ResultRow(
-                                title = it.description.ifBlank { it.kind },
+                                title = it.description.ifBlank { movementKindLabel(it.kind) },
                                 subtitle = "${formatDateTimeItalian(it.date, it.time)} · " +
                                     formatCents(it.amountCents),
                                 icon = if (isTransfer) null else it.categoryIcon,

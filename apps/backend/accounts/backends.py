@@ -13,7 +13,8 @@ class EmailOrUsernameBackend(ModelBackend):
             return None
 
         user = (
-            User.objects.filter(
+            User.objects.defer("avatar")
+            .filter(
                 Q(email__iexact=identifier) | Q(username__iexact=identifier)
             )
             .order_by("id")
@@ -25,3 +26,11 @@ class EmailOrUsernameBackend(ModelBackend):
         if user.check_password(password) and self.user_can_authenticate(user):
             return user
         return None
+
+    def get_user(self, user_id):
+        # Evita di caricare il BLOB dell'avatar a ogni richiesta di sessione.
+        try:
+            user = User.objects.defer("avatar").get(pk=user_id)
+        except User.DoesNotExist:
+            return None
+        return user if self.user_can_authenticate(user) else None

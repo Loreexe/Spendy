@@ -4,7 +4,7 @@ from datetime import date, timedelta, timezone as dt_timezone
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Prefetch, Q, Sum
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -52,6 +52,7 @@ from .models import (
     account_can_be_purged,
     ensure_default_categories,
     match_category,
+    resolve_tags,
     savings_can_be_purged,
 )
 from .services import (
@@ -1377,7 +1378,7 @@ class TagListCreateView(FinanceView):
             raise ValidationError(
                 {"name": "Indica un nome da 1 a 30 caratteri."}
             )
-        tag, _ = Tag.objects.get_or_create(profile=profile, name=name)
+        tag = resolve_tags(profile, [name])[0]
         return Response(
             TagSerializer(tag).data,
             status=status.HTTP_201_CREATED,
@@ -1468,7 +1469,9 @@ def _trash_queryset(profile: Profile, item_type: str):
         "category": Category.all_objects.filter(profile=profile),
         "tag": Tag.all_objects.filter(profile=profile),
     }
-    return mapping[item_type].filter(is_deleted=True)
+    return mapping[item_type].filter(is_deleted=True).select_related(
+        "deleted_by"
+    )
 
 
 class TrashView(FinanceView):
@@ -2101,6 +2104,53 @@ def _get_position(profile: Profile, pk: int) -> InvestmentPosition:
         raise ValidationError({"detail": "Posizione non trovata."}) from exc
 
 
+class _LedgerOperationList:
+    """Lista già ordinata compatibile con ``operations.order_by``."""
+
+    def __init__(self, operations):
+        self._operations = operations
+
+    def order_by(self, *fields):
+        return self._operations
+
+
+class _LedgerPosition:
+    """Posizione con operazioni precaricate per ``recalculate_position``.
+
+    Evita una query per posizione senza duplicare la logica del ledger né
+    modificare il servizio degli investimenti.
+    """
+
+    def __init__(self, position: InvestmentPosition, operations):
+        self._position = position
+        self.operations = _LedgerOperationList(operations)
+
+    def __getattr__(self, name):
+        return getattr(self._position, name)
+
+
+def _position_ledgers(positions) -> dict[int, dict]:
+    """Calcola i ledger delle posizioni con una sola query sulle operazioni."""
+    positions = list(positions)
+    if not positions:
+        return {}
+    grouped: dict[int, list] = defaultdict(list)
+    operations = (
+        InvestmentOperation.objects.filter(
+            position_id__in=[position.pk for position in positions]
+        )
+        .order_by("position_id", "date", "id")
+    )
+    for operation in operations:
+        grouped[operation.position_id].append(operation)
+    return {
+        position.pk: recalculate_position(
+            _LedgerPosition(position, grouped.get(position.pk, []))
+        )
+        for position in positions
+    }
+
+
 def _position_ledger(position: InvestmentPosition):
     ledger = recalculate_position(position)
     rows = {row["operation"].pk: row for row in ledger["operations"]}
@@ -2166,8 +2216,21 @@ class InvestmentDetailView(FinanceView):
 
     def get(self, request, pk: int):
         position = self.get_object(request, pk)
-        ledger, rows = _position_ledger(position)
-        operations = position.operations.select_related("transaction").all()
+        operations = list(
+            position.operations.select_related("transaction")
+            .prefetch_related(
+                Prefetch(
+                    "transaction__lines",
+                    queryset=Line.objects.filter(
+                        role=Line.Role.PRINCIPAL,
+                        account__isnull=False,
+                    ).select_related("account"),
+                )
+            )
+            .order_by("date", "id")
+        )
+        ledger = recalculate_position(_LedgerPosition(position, operations))
+        rows = {row["operation"].pk: row for row in ledger["operations"]}
         return Response(
             {
                 "position": InvestmentPositionSerializer(
@@ -2453,8 +2516,12 @@ class AutomationExecutionListView(FinanceView):
             limit = min(max(int(request.query_params.get("limit", 100)), 1), 500)
         except (TypeError, ValueError):
             limit = 100
+        ordering = (request.query_params.get("ordering") or "").strip().lower()
+        if ordering == "desc":
+            queryset = queryset.order_by("-scheduled_date", "-id")
+        elif ordering == "asc":
+            queryset = queryset.order_by("scheduled_date", "id")
         total = queryset.count()
-        queryset = queryset.order_by("-scheduled_date", "-id")
         return Response(
             {
                 "executions": AutomationExecutionSerializer(
@@ -2554,19 +2621,54 @@ class SearchView(FinanceView):
             .order_by("-date", "-time", "-id")[:limit]
         )
         transaction_rows = list(transactions)
-        accounts = Account.objects.filter(
-            profile=profile, name__icontains=query
-        ).order_by("name")[:limit]
-        savings = SavingsAccount.objects.filter(
-            profile=profile, name__icontains=query
-        ).order_by("name")[:limit]
-        investments = InvestmentPosition.objects.filter(
-            profile=profile
-        ).filter(
-            Q(name__icontains=query)
-            | Q(identifier__icontains=query)
-            | Q(category__icontains=query)
-        ).order_by("name")[:limit]
+        account_rows = list(
+            Account.objects.filter(
+                profile=profile, name__icontains=query
+            ).order_by("name")[:limit]
+        )
+        savings_rows = list(
+            SavingsAccount.objects.filter(profile=profile, name__icontains=query)
+            .select_related("backing_account")
+            .order_by("name")[:limit]
+        )
+        investment_rows = list(
+            InvestmentPosition.objects.filter(profile=profile)
+            .filter(
+                Q(name__icontains=query)
+                | Q(identifier__icontains=query)
+                | Q(category__icontains=query)
+            )
+            .order_by("name")[:limit]
+        )
+        account_ids = [account.pk for account in account_rows]
+        savings_ids = [savings.pk for savings in savings_rows]
+        account_balances = (
+            {
+                row["account_id"]: row["total"]
+                for row in Line.objects.filter(
+                    account_id__in=account_ids,
+                    transaction__is_deleted=False,
+                )
+                .values("account_id")
+                .annotate(total=Sum("amount"))
+            }
+            if account_ids
+            else {}
+        )
+        savings_balances = (
+            {
+                row["savings_id"]: row["total"]
+                for row in Line.objects.filter(
+                    savings_id__in=savings_ids,
+                    transaction__is_deleted=False,
+                )
+                .values("savings_id")
+                .annotate(total=Sum("amount"))
+            }
+            if savings_ids
+            else {}
+        )
+        ledgers = _position_ledgers(investment_rows)
         categories = Category.objects.filter(
             profile=profile, name__icontains=query
         ).order_by("-is_default", "name")[:limit]
@@ -2584,10 +2686,20 @@ class SearchView(FinanceView):
                         "automation_names": _automation_context(transaction_rows)
                     },
                 ).data,
-                "accounts": AccountSerializer(accounts, many=True).data,
-                "savings": SavingsAccountSerializer(savings, many=True).data,
+                "accounts": AccountSerializer(
+                    account_rows,
+                    many=True,
+                    context={"account_balances": account_balances},
+                ).data,
+                "savings": SavingsAccountSerializer(
+                    savings_rows,
+                    many=True,
+                    context={"savings_balances": savings_balances},
+                ).data,
                 "investments": InvestmentPositionSerializer(
-                    investments, many=True
+                    investment_rows,
+                    many=True,
+                    context={"_ledger_cache": ledgers},
                 ).data,
                 "categories": CategorySerializer(categories, many=True).data,
                 "tags": TagSerializer(tags, many=True).data,

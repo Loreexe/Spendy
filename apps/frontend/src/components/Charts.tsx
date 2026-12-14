@@ -8,22 +8,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
+import type { CategoryTotal, SeriesPoint } from "../api";
 import { formatDate, money } from "../format";
 import { CategoryIcon } from "./CategoryIcon";
 
-export interface SeriesPoint {
-  date: string;
-  saldo: string;
-  patrimonio: string;
-}
-
-export interface CategoryTotal {
-  id: number;
-  name: string;
-  total: string;
-  /** Nome Lucide dell'icona; fallback `tag` se assente (server 0.8.3). */
-  icon?: string;
-}
+export type { CategoryTotal, SeriesPoint } from "../api";
 
 /** Etichetta compatta per le assi: stessa lingua e stesso separatore di money(). */
 function shortEuro(value: number): string {
@@ -46,6 +35,32 @@ const CHART_H = 220;
 const CHART_PAD_B = 22;
 const CHART_PAD_T = 10;
 const CHART_LABEL_BASE = 11;
+
+interface TrendGeometry {
+  W: number;
+  H: number;
+  PAD_L: number;
+  PAD_B: number;
+  PAD_T: number;
+  iw: number;
+  x: (index: number) => number;
+  y: (value: number) => number;
+  ticks: { value: number; y: number; label: string }[];
+  saldoPath: string;
+  patrimonioPoints: string;
+  dots: {
+    date: string;
+    x: number;
+    saldoY: number;
+    patrimonioY: number;
+  }[];
+  xLabels: {
+    key: number;
+    x: number;
+    anchor: "start" | "middle" | "end";
+    label: string;
+  }[];
+}
 
 export function TrendChart({ points }: { points: SeriesPoint[] }) {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -81,58 +96,222 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
     );
   }, [points.length]);
 
-  const visibleValues = useMemo(() => {
+  const geometry = useMemo<TrendGeometry | null>(() => {
+    if (points.length < 2) return null;
     const values: number[] = [];
     for (const point of points) {
       if (visible.saldo) values.push(Number(point.saldo));
       if (visible.patrimonio) values.push(Number(point.patrimonio));
     }
-    return values.length > 0
-      ? values
-      : points.flatMap((point) => [
-          Number(point.saldo),
-          Number(point.patrimonio),
-        ]);
-  }, [points, visible]);
+    const visibleValues =
+      values.length > 0
+        ? values
+        : points.flatMap((point) => [
+            Number(point.saldo),
+            Number(point.patrimonio),
+          ]);
 
-  if (points.length < 2) {
+    const W = CHART_W;
+    const H = CHART_H;
+    const PAD_L = Math.max(56, Math.round(labelSize * 4.2));
+    const PAD_B = CHART_PAD_B;
+    const PAD_T = Math.max(CHART_PAD_T, Math.round(labelSize * 0.9));
+    let min = Math.min(...visibleValues);
+    let max = Math.max(...visibleValues);
+    if (min === max) {
+      min -= 1;
+      max += 1;
+    }
+    const rawSpan = max - min || 1;
+    min -= rawSpan * 0.06;
+    max += rawSpan * 0.06;
+    const span = max - min || 1;
+    const iw = W - PAD_L - 8;
+    const ih = H - PAD_T - PAD_B;
+    const x = (i: number) =>
+      PAD_L + (points.length === 1 ? 0 : (i / (points.length - 1)) * iw);
+    const y = (value: number) => PAD_T + (1 - (value - min) / span) * ih;
+
+    const ticks = [0, 1, 2, 3].map((index) => {
+      const value = min + (span * index) / 3;
+      return { value, y: y(value), label: shortEuro(value) };
+    });
+    const saldoPath = points
+      .map(
+        (point, index) =>
+          `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(Number(point.saldo)).toFixed(1)}`,
+      )
+      .join(" ");
+    const patrimonioPoints = points
+      .map(
+        (point, index) =>
+          `${x(index).toFixed(1)},${y(Number(point.patrimonio)).toFixed(1)}`,
+      )
+      .join(" ");
+    const showDots = points.length <= 24;
+    const dots = showDots
+      ? points.map((point, index) => ({
+          date: point.date,
+          x: x(index),
+          saldoY: y(Number(point.saldo)),
+          patrimonioY: y(Number(point.patrimonio)),
+        }))
+      : [];
+    const xLabelIndices = Array.from(
+      new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]),
+    );
+    const xLabels = xLabelIndices.map((index) => ({
+      key: index,
+      x:
+        index === 0
+          ? PAD_L
+          : index === points.length - 1
+            ? W - 8
+            : x(index),
+      anchor:
+        index === 0
+          ? ("start" as const)
+          : index === points.length - 1
+            ? ("end" as const)
+            : ("middle" as const),
+      label: shortDate(points[index].date),
+    }));
+
+    return {
+      W,
+      H,
+      PAD_L,
+      PAD_B,
+      PAD_T,
+      iw,
+      x,
+      y,
+      ticks,
+      saldoPath,
+      patrimonioPoints,
+      dots,
+      xLabels,
+    };
+  }, [points, visible, labelSize]);
+
+  const dataLayer = useMemo(() => {
+    if (!geometry) return null;
+    const { W, PAD_L, ticks, dots } = geometry;
+    return (
+      <>
+        {ticks.map((tick) => (
+          <g key={tick.value}>
+            <line
+              x1={PAD_L}
+              x2={W - 8}
+              y1={tick.y}
+              y2={tick.y}
+              stroke="var(--line)"
+              strokeWidth={1}
+            />
+            <text
+              x={PAD_L - 6}
+              y={tick.y + 4}
+              textAnchor="end"
+              fontSize={labelSize}
+              fill="var(--muted)"
+            >
+              {tick.label}
+            </text>
+          </g>
+        ))}
+        {visible.patrimonio && (
+          <polyline
+            points={geometry.patrimonioPoints}
+            fill="none"
+            stroke="var(--muted)"
+            strokeWidth={2}
+            strokeDasharray="5 3"
+            aria-hidden="true"
+          />
+        )}
+        {visible.saldo && (
+          <path
+            d={geometry.saldoPath}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth={2.5}
+            strokeLinejoin="round"
+            aria-hidden="true"
+          />
+        )}
+        {dots.map((dot) => (
+          <g key={dot.date} aria-hidden="true">
+            {visible.patrimonio && (
+              <circle
+                cx={dot.x}
+                cy={dot.patrimonioY}
+                r={2}
+                fill="var(--muted)"
+              />
+            )}
+            {visible.saldo && (
+              <circle cx={dot.x} cy={dot.saldoY} r={2.2} fill="var(--accent)" />
+            )}
+          </g>
+        ))}
+      </>
+    );
+  }, [geometry, labelSize, visible]);
+
+  const axisLabelLayer = useMemo(() => {
+    if (!geometry) return null;
+    const { H, xLabels } = geometry;
+    return xLabels.map((item) => (
+      <text
+        key={item.key}
+        x={item.x}
+        y={H - 6}
+        textAnchor={item.anchor}
+        fontSize={labelSize}
+        fill="var(--muted)"
+      >
+        {item.label}
+      </text>
+    ));
+  }, [geometry, labelSize]);
+
+  const hiddenTable = useMemo(
+    () => (
+      <table className="visually-hidden">
+        <caption>Valori del saldo e del patrimonio nel periodo</caption>
+        <thead>
+          <tr>
+            <th scope="col">Data</th>
+            <th scope="col">Saldo</th>
+            <th scope="col">Patrimonio</th>
+          </tr>
+        </thead>
+        <tbody>
+          {points.map((point) => (
+            <tr key={point.date}>
+              <th scope="row">{formatDate(point.date)}</th>
+              <td>{money(point.saldo)}</td>
+              <td>{money(point.patrimonio)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    ),
+    [points],
+  );
+
+  if (!geometry) {
     return (
       <p className="muted">Dati insufficienti per il grafico di andamento.</p>
     );
   }
-  const W = CHART_W;
-  const H = CHART_H;
-  const PAD_L = Math.max(56, Math.round(labelSize * 4.2));
-  const PAD_B = CHART_PAD_B;
-  const PAD_T = Math.max(CHART_PAD_T, Math.round(labelSize * 0.9));
-  let min = Math.min(...visibleValues);
-  let max = Math.max(...visibleValues);
-  if (min === max) {
-    min -= 1;
-    max += 1;
-  }
-  const rawSpan = max - min || 1;
-  min -= rawSpan * 0.06;
-  max += rawSpan * 0.06;
-  const span = max - min || 1;
-  const iw = W - PAD_L - 8;
-  const ih = H - PAD_T - PAD_B;
-  const x = (i: number) =>
-    PAD_L + (points.length === 1 ? 0 : (i / (points.length - 1)) * iw);
-  const y = (value: number) => PAD_T + (1 - (value - min) / span) * ih;
-  const line = (pick: (point: SeriesPoint) => number) =>
-    points
-      .map(
-        (point, index) =>
-          `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(pick(point)).toFixed(1)}`,
-      )
-      .join(" ");
-  const ticks = [0, 1, 2, 3].map((index) => min + (span * index) / 3);
-  const xLabelIndices = Array.from(
-    new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]),
-  );
-  const active = activeIndex === null ? null : points[activeIndex];
-  const activeX = activeIndex === null ? 0 : x(activeIndex);
+
+  const { W, H, PAD_L, PAD_B, PAD_T, iw, x, y } = geometry;
+  const active =
+    activeIndex === null ? null : (points[activeIndex] ?? null);
+  const activeX =
+    active !== null && activeIndex !== null ? x(activeIndex) : 0;
   const activeTop =
     active === null
       ? 0
@@ -148,7 +327,6 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
         : activeIndex === points.length - 1
           ? "end"
           : "center";
-  const showDots = points.length <= 24;
 
   function selectFromClientX(clientX: number) {
     const svg = svgRef.current;
@@ -161,7 +339,7 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
       0,
       Math.min(points.length - 1, Math.round(raw)),
     );
-    setActiveIndex(index);
+    setActiveIndex((current) => (current === index ? current : index));
   }
 
   function handlePointerMove(event: ReactPointerEvent<SVGSVGElement>) {
@@ -235,73 +413,7 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
           }}
           onKeyDown={handleKeyDown}
         >
-          {ticks.map((tick) => (
-            <g key={tick}>
-              <line
-                x1={PAD_L}
-                x2={W - 8}
-                y1={y(tick)}
-                y2={y(tick)}
-                stroke="var(--line)"
-                strokeWidth={1}
-              />
-              <text
-                x={PAD_L - 6}
-                y={y(tick) + 4}
-                textAnchor="end"
-                fontSize={labelSize}
-                fill="var(--muted)"
-              >
-                {shortEuro(tick)}
-              </text>
-            </g>
-          ))}
-          {visible.patrimonio && (
-            <polyline
-              points={points
-                .map(
-                  (point, index) =>
-                    `${x(index).toFixed(1)},${y(Number(point.patrimonio)).toFixed(1)}`,
-                )
-                .join(" ")}
-              fill="none"
-              stroke="var(--muted)"
-              strokeWidth={2}
-              strokeDasharray="5 3"
-              aria-hidden="true"
-            />
-          )}
-          {visible.saldo && (
-            <path
-              d={line((point) => Number(point.saldo))}
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth={2.5}
-              strokeLinejoin="round"
-              aria-hidden="true"
-            />
-          )}
-          {showDots &&
-            points.map((point, index) => (
-              <g key={point.date} aria-hidden="true">
-                {visible.patrimonio && (
-                  <circle
-                    cx={x(index)}
-                    cy={y(Number(point.patrimonio))}
-                    r={2}
-                    fill="var(--muted)"
-                  />
-                )}
-                {visible.saldo && (
-                  <circle
-                    cx={x(index)}
-                    cy={y(Number(point.saldo))}
-                    r={2.2}
-                    fill="var(--accent)"
-                  />
-                )}
-              </g>
-            ))}
+          {dataLayer}
           {active && (
             <g aria-hidden="true">
               <line
@@ -335,30 +447,7 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
               )}
             </g>
           )}
-          {xLabelIndices.map((index) => (
-            <text
-              key={index}
-              x={
-                index === 0
-                  ? PAD_L
-                  : index === points.length - 1
-                    ? W - 8
-                    : x(index)
-              }
-              y={H - 6}
-              textAnchor={
-                index === 0
-                  ? "start"
-                  : index === points.length - 1
-                    ? "end"
-                    : "middle"
-              }
-              fontSize={labelSize}
-              fill="var(--muted)"
-            >
-              {shortDate(points[index].date)}
-            </text>
-          ))}
+          {axisLabelLayer}
         </svg>
         {active && (
           <div
@@ -431,25 +520,7 @@ export function TrendChart({ points }: { points: SeriesPoint[] }) {
         mostra o nasconde le serie.
       </span>
 
-      <table className="visually-hidden">
-        <caption>Valori del saldo e del patrimonio nel periodo</caption>
-        <thead>
-          <tr>
-            <th scope="col">Data</th>
-            <th scope="col">Saldo</th>
-            <th scope="col">Patrimonio</th>
-          </tr>
-        </thead>
-        <tbody>
-          {points.map((point) => (
-            <tr key={point.date}>
-              <th scope="row">{formatDate(point.date)}</th>
-              <td>{money(point.saldo)}</td>
-              <td>{money(point.patrimonio)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {hiddenTable}
     </figure>
   );
 }

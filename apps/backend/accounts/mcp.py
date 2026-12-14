@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
+from django.conf import settings
 from django.urls import NoReverseMatch, reverse
 
 
@@ -124,8 +126,10 @@ def catalog() -> list[dict]:
     ]
 
 
-def operations_with_paths() -> list[dict]:
-    """Catalog enriched with concrete API paths for the MCP service."""
+@lru_cache(maxsize=4)
+def _cached_operations_with_paths(
+    urlconf: str | None,
+) -> tuple[tuple[tuple[str, object], ...], ...]:
     result: list[dict] = []
     for operation in OPERATIONS:
         path = None
@@ -155,4 +159,15 @@ def operations_with_paths() -> list[dict]:
                 "tool_name": operation.id.replace(".", "_"),
             }
         )
-    return result
+    # Tuple di tuple immutabili: i chiamanti ricevono sempre copie nuove.
+    return tuple(tuple(item.items()) for item in result)
+
+
+def operations_with_paths() -> list[dict]:
+    """Catalog enriched with concrete API paths for the MCP service."""
+    urlconf = getattr(settings, "ROOT_URLCONF", None)
+    return [dict(item) for item in _cached_operations_with_paths(urlconf)]
+
+
+def clear_operations_with_paths_cache() -> None:
+    _cached_operations_with_paths.cache_clear()

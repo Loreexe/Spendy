@@ -3,7 +3,11 @@ import { Trash2 } from "lucide-react";
 import type { Account } from "../../api";
 import { money } from "../../format";
 import { InlineMessage } from "../InlineMessage";
-import { accountTypeLabel, lastUsedLabel } from "./materials";
+import {
+  accountTypeLabel,
+  lastUsedContext,
+  lastUsedLabel,
+} from "./materials";
 import { ModalFrame } from "./ModalFrame";
 
 /** Conti archiviati: restano fuori dal mazzo e dal totale attivo. */
@@ -24,6 +28,7 @@ export function ArchivedAccountsModal({
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const previousCount = useRef(accounts.length);
+  const dayContext = lastUsedContext();
 
   // Riattivando un conto la riga sparisce: il focus resta nella modale.
   useEffect(() => {
@@ -57,7 +62,7 @@ export function ArchivedAccountsModal({
                 <strong>{account.name}</strong>
                 <span className="accounts-archived-meta">
                   {accountTypeLabel(account)} · {money(account.balance)} ·{" "}
-                  {lastUsedLabel(account.last_used_at)}
+                  {lastUsedLabel(account.last_used_at, dayContext)}
                 </span>
               </div>
               <div className="accounts-archived-actions">

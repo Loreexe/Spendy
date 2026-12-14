@@ -16,6 +16,7 @@ import {
   GroupPageSkeleton,
   MemberAvatar,
   avatarTone,
+  isAdminRole,
 } from "../components/groups/GroupUI";
 import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
@@ -156,8 +157,7 @@ export function GroupExpensePage() {
       );
       if (expenseData) {
         const expense = expenseData;
-        const admin =
-          groupData.role === "admin" || groupData.role === "permanent_admin";
+        const admin = isAdminRole(groupData.role);
         const editable =
           !expense.is_locked &&
           expense.status !== "rejected" &&
@@ -458,8 +458,7 @@ export function GroupExpensePage() {
     );
   }
 
-  const admin =
-    group.role === "admin" || group.role === "permanent_admin";
+  const admin = isAdminRole(group.role);
   const payerName = payerMember?.display_name ?? "Tu";
   const previewGroupAccount =
     group.accounts.find(
@@ -657,6 +656,11 @@ export function GroupExpensePage() {
                             step="0.01"
                             min="0"
                             max={splitMode === "percent" ? 100 : undefined}
+                            aria-label={`Quota di ${member.display_name} ${
+                              splitMode === "percent"
+                                ? "in percentuale"
+                                : "in euro"
+                            }`}
                             value={activeShareValues[member.id] ?? ""}
                             onChange={(event) =>
                               updateShareValue(member.id, event.target.value)

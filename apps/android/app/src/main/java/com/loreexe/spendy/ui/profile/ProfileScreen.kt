@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -308,6 +309,10 @@ class ProfileViewModel @Inject constructor(
         _state.update { it.copy(passwordError = null) }
     }
 
+    fun clearPasswordState() {
+        _state.update { it.copy(passwordMessage = null, passwordError = null) }
+    }
+
     /** Passa a un altro account già salvato, senza reinserire la password. */
     fun switchProfile(profileId: String, onDone: () -> Unit) {
         if (profileId == _state.value.activeProfileId) return
@@ -405,7 +410,10 @@ fun ProfileScreen(
                 )
                 AccessSection(
                     state = state,
-                    onChangePassword = { showPassword = true },
+                    onChangePassword = {
+                        viewModel.clearPasswordState()
+                        showPassword = true
+                    },
                 )
                 AccountSection(
                     state = state,
@@ -423,17 +431,24 @@ fun ProfileScreen(
             }
         }
 
+        LaunchedEffect(showPassword, state.passwordMessage) {
+            if (showPassword && state.passwordMessage != null) {
+                showPassword = false
+            }
+        }
+
         if (showPassword) {
             ChangePasswordDialog(
                 changing = state.changingPassword,
                 error = state.passwordError,
                 onDismiss = {
                     showPassword = false
-                    viewModel.dismissPasswordError()
+                    viewModel.clearPasswordState()
                 },
                 onConfirm = { current, new, revoke ->
+                    // Il dialogo resta aperto fino alla risposta del server:
+                    // in caso di errore campi ed errore restano visibili.
                     viewModel.changePassword(current, new, revoke)
-                    showPassword = false
                 },
             )
         }
@@ -904,7 +919,7 @@ private fun ChangePasswordDialog(
     var localError by remember { mutableStateOf<String?>(null) }
     val mismatchText = stringResource(R.string.profile_password_mismatch)
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!changing) onDismiss() },
         title = { Text(stringResource(R.string.profile_change_password)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -952,7 +967,7 @@ private fun ChangePasswordDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !changing) {
                 Text(stringResource(R.string.cancel))
             }
         },

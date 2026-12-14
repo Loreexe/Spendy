@@ -100,6 +100,14 @@ import com.loreexe.spendy.util.formatIsoDateItalian
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
+private val MainTabs = listOf(
+    SpendyBottomBarItem(R.string.nav_home, R.drawable.ic_lucide_house),
+    SpendyBottomBarItem(R.string.nav_movements, R.drawable.ic_lucide_receipt_text),
+    SpendyBottomBarItem(R.string.nav_savings, R.drawable.ic_lucide_piggy_bank),
+    SpendyBottomBarItem(R.string.nav_investments, R.drawable.ic_lucide_trending_up),
+    SpendyBottomBarItem(R.string.automations_title, R.drawable.ic_lucide_clock),
+)
+
 /**
  * Shell principale dell'app (DC-114).
  *
@@ -124,13 +132,7 @@ fun MainScreen(
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val tabs = listOf(
-        SpendyBottomBarItem(R.string.nav_home, R.drawable.ic_lucide_house),
-        SpendyBottomBarItem(R.string.nav_movements, R.drawable.ic_lucide_receipt_text),
-        SpendyBottomBarItem(R.string.nav_savings, R.drawable.ic_lucide_piggy_bank),
-        SpendyBottomBarItem(R.string.nav_investments, R.drawable.ic_lucide_trending_up),
-        SpendyBottomBarItem(R.string.automations_title, R.drawable.ic_lucide_clock),
-    )
+    val tabs = MainTabs
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
     // Tipo richiesto dalle azioni rapide della Home: la tab Movimenti apre il

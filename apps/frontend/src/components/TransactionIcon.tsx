@@ -1,7 +1,26 @@
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, TrendingUp, Wallet } from "lucide-react";
-import type { TransactionKind } from "../api";
-import type { Transaction } from "../api";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  TrendingUp,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
+import type { Transaction, TransactionKind } from "../api";
 import { CategoryIcon } from "./CategoryIcon";
+
+const KIND_ICONS: Partial<Record<TransactionKind, LucideIcon>> = {
+  income: ArrowDownLeft,
+  expense: ArrowUpRight,
+  transfer: ArrowLeftRight,
+  investment_buy: TrendingUp,
+  investment_sell: TrendingUp,
+  investment_dividend: TrendingUp,
+};
+
+function movementKindIcon(kind: TransactionKind): LucideIcon {
+  return KIND_ICONS[kind] ?? Wallet;
+}
 
 /**
  * Icona che apre una riga di movimento: l'icona della categoria quando c'è,
@@ -23,22 +42,9 @@ export function TransactionIcon({
       />
     );
   }
-  switch (transaction.kind) {
-    case "income":
-      return <ArrowDownLeft size={size} aria-hidden="true" />;
-    case "expense":
-      return <ArrowUpRight size={size} aria-hidden="true" />;
-    case "transfer":
-      return <ArrowLeftRight size={size} aria-hidden="true" />;
-    case "investment_buy":
-    case "investment_sell":
-    case "investment_dividend":
-      return <TrendingUp size={size} aria-hidden="true" />;
-    default:
-      return <Wallet size={size} aria-hidden="true" />;
-  }
+  const Icon = movementKindIcon(transaction.kind);
+  return <Icon size={size} aria-hidden="true" />;
 }
-
 
 /** Icona del tipo di movimento, usata nelle righe compatte della Home. */
 export function MovementKindIcon({
@@ -48,18 +54,6 @@ export function MovementKindIcon({
   kind: TransactionKind;
   size?: number;
 }) {
-  switch (kind) {
-    case "income":
-      return <ArrowDownLeft size={size} aria-hidden="true" />;
-    case "expense":
-      return <ArrowUpRight size={size} aria-hidden="true" />;
-    case "transfer":
-      return <ArrowLeftRight size={size} aria-hidden="true" />;
-    case "investment_buy":
-    case "investment_sell":
-    case "investment_dividend":
-      return <TrendingUp size={size} aria-hidden="true" />;
-    default:
-      return <Wallet size={size} aria-hidden="true" />;
-  }
+  const Icon = movementKindIcon(kind);
+  return <Icon size={size} aria-hidden="true" />;
 }

@@ -17,6 +17,14 @@
       media="(prefers-color-scheme: light)"
     />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- Peso critico del testo: parte prima del parsing del CSS. -->
+    <link
+      rel="preload"
+      href="/fonts/Inter-Regular.ttf"
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
     <title>Spendy</title>
     <script>
       // Pre-paint: risolve il tema (dark/light/system) prima del primo

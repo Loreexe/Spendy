@@ -167,6 +167,11 @@ fun AppNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    // Al primo ingresso in Main (anche dopo login) ripete il controllo update
+    // se all'avvio non c'era ancora un profilo.
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == Routes.MAIN) updateViewModel.check()
+    }
     val canShowUpdate = currentRoute != null && currentRoute !in setOf(
         Routes.ONBOARDING,
         Routes.SERVER,

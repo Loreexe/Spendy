@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -28,6 +28,7 @@ from .groups import (
     delete_group_account,
     delete_group_expense,
     get_group_for_user,
+    group_accounts_with_balances,
     group_balances,
     invite_member,
     leave_group,
@@ -121,22 +122,23 @@ class GroupAPIView(APIView):
 
 class GroupListCreateView(GroupAPIView):
     def get(self, request):
-        groups = (
-            GroupMember.objects.filter(user=request.user, left_at__isnull=True)
-            .select_related("group")
-            .values_list("group_id", flat=True)
+        memberships = list(
+            GroupMember.objects.filter(
+                user=request.user, left_at__isnull=True
+            ).select_related("group")
         )
+        members = {member.group_id: member for member in memberships}
         queryset = (
-            Group.objects.filter(pk__in=groups)
+            Group.objects.filter(pk__in=members)
             .select_related("default_account", "created_by")
+            .annotate(
+                member_count=Count(
+                    "members",
+                    filter=Q(members__left_at__isnull=True),
+                )
+            )
             .order_by("name", "id")
         )
-        members = {
-            member.group_id: member
-            for member in GroupMember.objects.filter(
-                user=request.user, left_at__isnull=True
-            )
-        }
         data = []
         for group in queryset:
             serializer = GroupSerializer(
@@ -214,11 +216,9 @@ class GroupDetailView(GroupAPIView):
             many=True,
             context={"request": request},
         ).data
-        data["accounts"] = GroupAccountSerializer(
-            Account.all_objects.filter(group=group, is_deleted=False),
-            many=True,
-        ).data
-        data["balances"] = group_balances(group)
+        accounts = list(group_accounts_with_balances(group))
+        data["accounts"] = GroupAccountSerializer(accounts, many=True).data
+        data["balances"] = group_balances(group, accounts=accounts)
         return Response(data)
 
     def patch(self, request, pk):
@@ -349,7 +349,7 @@ class GroupInvitationRevokeView(GroupAPIView):
 class GroupAccountListCreateView(GroupAPIView):
     def get(self, request, pk):
         group, _member = self.access(request, pk)
-        accounts = Account.all_objects.filter(group=group, is_deleted=False)
+        accounts = group_accounts_with_balances(group)
         return Response(
             {"accounts": GroupAccountSerializer(accounts, many=True).data}
         )

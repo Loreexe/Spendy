@@ -71,10 +71,15 @@ function AutomationEditForm({
     String(automation.advance_notice_days),
   );
   const [nextRunOn, setNextRunOn] = useState(automation.next_run_on);
+  const ruleLabel =
+    automation.kind === "expense"
+      ? automation.description || "spesa ricorrente"
+      : automation.savings_name || "salvadanaio";
 
   return (
     <form
       className="inline-form"
+      aria-label={`Modifica automazione «${ruleLabel}»`}
       onSubmit={(event) => {
         event.preventDefault();
         onSave({
@@ -92,6 +97,7 @@ function AutomationEditForm({
           value={description}
           onChange={(event) => setDescription(event.target.value)}
           placeholder="Descrizione spesa"
+          aria-label={`Descrizione della spesa per «${ruleLabel}»`}
           required
         />
       )}
@@ -101,6 +107,7 @@ function AutomationEditForm({
         min="0.01"
         value={amount}
         onChange={(event) => setAmount(event.target.value)}
+        aria-label={`Importo per «${ruleLabel}»`}
         required
       />
       <input
@@ -110,6 +117,7 @@ function AutomationEditForm({
         value={intervalCount}
         onChange={(event) => setIntervalCount(event.target.value)}
         title="Ogni quanti..."
+        aria-label={`Intervallo numerico per «${ruleLabel}»`}
         required
       />
       <select
@@ -117,6 +125,7 @@ function AutomationEditForm({
         onChange={(event) =>
           setIntervalUnit(event.target.value as AutomationIntervalUnit)
         }
+        aria-label={`Unità di periodicità per «${ruleLabel}»`}
       >
         <option value="day">giorni</option>
         <option value="week">settimane</option>
@@ -130,12 +139,14 @@ function AutomationEditForm({
         value={noticeDays}
         onChange={(event) => setNoticeDays(event.target.value)}
         title="Giorni di preavviso (0 = disattivato)"
+        aria-label={`Giorni di preavviso per «${ruleLabel}»`}
         required
       />
       <input
         type="date"
         value={nextRunOn}
         onChange={(event) => setNextRunOn(event.target.value)}
+        aria-label={`Prossima esecuzione per «${ruleLabel}»`}
         required
       />
       <button type="submit" disabled={busy}>
@@ -184,7 +195,10 @@ export function AutomationsPage() {
         savingsData,
       ] = await Promise.all([
         api.automations(),
-        api.automationExecutions({ limit: EXECUTIONS_LIMIT }),
+        api.automationExecutions({
+          limit: EXECUTIONS_LIMIT,
+          ordering: "desc",
+        }),
         api.automationExecutions({
           status: "pending",
           limit: EXECUTIONS_LIMIT,

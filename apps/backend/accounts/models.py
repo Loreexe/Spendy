@@ -55,6 +55,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     first_name = models.CharField(max_length=80, blank=True)
     last_name = models.CharField(max_length=80, blank=True)
     avatar = models.BinaryField(null=True, blank=True)
+    # Flag booleano sincronizzato con il BLOB: serializer e liste admin
+    # possono evitare di caricare l'immagine (BE-OPT-01).
+    has_avatar = models.BooleanField(default=False)
     avatar_content_type = models.CharField(max_length=40, blank=True)
     avatar_updated_at = models.DateTimeField(null=True, blank=True)
     is_global_admin = models.BooleanField(default=False)
@@ -119,6 +122,20 @@ class User(AbstractBaseUser, PermissionsMixin):
     def has_2fa(self) -> bool:
         return bool(self.totp_enabled and self.totp_secret)
 
+    def save(self, *args, **kwargs):
+        # Mantiene ``has_avatar`` sincronizzato anche quando l'avatar viene
+        # salvato da altri moduli tramite update_fields (es. ripristino archivio).
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            self.has_avatar = self.avatar is not None
+        else:
+            fields = set(update_fields)
+            if "avatar" in fields:
+                self.has_avatar = self.avatar is not None
+                if "has_avatar" not in fields:
+                    kwargs["update_fields"] = [*update_fields, "has_avatar"]
+        super().save(*args, **kwargs)
+
 
 class RecoveryCode(models.Model):
     """Codice di recupero monouso per la 2FA (DC-121)."""
@@ -182,9 +199,7 @@ class AuditEvent(models.Model):
         on_delete=models.SET_NULL,
         related_name="audit_events",
     )
-    action = models.CharField(
-        max_length=40, choices=Action.choices, db_index=True
-    )
+    action = models.CharField(max_length=40, choices=Action.choices)
     target = models.CharField(max_length=200, blank=True)
     ip = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=255, blank=True)
@@ -193,6 +208,12 @@ class AuditEvent(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["action", "-created_at"],
+                name="accounts_audit_action_created",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"{self.created_at:%Y-%m-%d %H:%M} {self.action}"
@@ -206,7 +227,8 @@ class HashedToken(models.Model):
     McpToken lo richiede obbligatorio e DeviceToken lo ammette vuoto.
     """
 
-    prefix = models.CharField(max_length=12, db_index=True)
+    # Il prefisso è mostrato in UI, non usato nelle ricerche: niente indice.
+    prefix = models.CharField(max_length=12)
     key_hash = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
     last_used_at = models.DateTimeField(null=True, blank=True)

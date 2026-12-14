@@ -333,7 +333,10 @@ fun AccountsScreen(
     var menuOpen by remember { mutableStateOf(false) }
     val reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() }
 
-    LaunchedEffect(activeAccounts.map { it.uuid }) {
+    LaunchedEffect(state.loading, activeAccounts.map { it.uuid }) {
+        // Durante il caricamento la lista è vuota: non azzerare la selezione
+        // ripristinata da rememberSaveable (rotazione/processo).
+        if (state.loading) return@LaunchedEffect
         if (activeAccounts.none { it.uuid == selectedUuid }) {
             selectedUuid = activeAccounts.firstOrNull()?.uuid
         }

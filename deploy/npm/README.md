@@ -41,7 +41,7 @@ In **Advanced** incolla il contenuto di
 Nel `.env` dell'LXC imposta:
 
 ```bash
-DJANGO_ALLOWED_HOSTS=spendy.example.com
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,spendy.example.com
 CSRF_TRUSTED_ORIGINS=https://spendy.example.com
 SECURE_COOKIES=1
 SECURE_SSL_REDIRECT=1

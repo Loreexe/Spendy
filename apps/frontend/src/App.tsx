@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -17,29 +24,77 @@ import {
 } from "./components/Guards";
 import { RouteSkeleton } from "./components/PageSkeletons";
 import { Layout } from "./components/Layout";
-import { AdminPage } from "./pages/AdminPage";
-import { AccountPage } from "./pages/AccountPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { AccountsPage } from "./pages/AccountsPage";
-import { AutomationsPage } from "./pages/AutomationsPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { GroupCashPage } from "./pages/GroupCashPage";
-import { GroupCreatePage } from "./pages/GroupCreatePage";
-import { GroupDetailPage } from "./pages/GroupDetailPage";
-import { GroupExpensePage } from "./pages/GroupExpensePage";
-import { GroupMembersPage } from "./pages/GroupMembersPage";
-import { GroupsPage } from "./pages/GroupsPage";
-import { GroupSettlementsPage } from "./pages/GroupSettlementsPage";
-import { ImportPage } from "./pages/ImportPage";
-import { InvestmentsPage } from "./pages/InvestmentsPage";
-import { LoginPage } from "./pages/LoginPage";
-import { MovementsPage } from "./pages/MovementsPage";
-import { NotFoundPage } from "./pages/NotFoundPage";
-import { PendingPage } from "./pages/PendingPage";
-import { RegisterPage } from "./pages/RegisterPage";
-import { SavingsPage } from "./pages/SavingsPage";
-import { SetupPage } from "./pages/SetupPage";
-import { TrashPage } from "./pages/TrashPage";
+const AdminPage = lazy(() =>
+  import("./pages/AdminPage").then((module) => ({ default: module.AdminPage })),
+);
+const AccountPage = lazy(() =>
+  import("./pages/AccountPage").then((module) => ({ default: module.AccountPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((module) => ({ default: module.SettingsPage })),
+);
+const AccountsPage = lazy(() =>
+  import("./pages/AccountsPage").then((module) => ({ default: module.AccountsPage })),
+);
+const AutomationsPage = lazy(() =>
+  import("./pages/AutomationsPage").then((module) => ({ default: module.AutomationsPage })),
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage").then((module) => ({ default: module.DashboardPage })),
+);
+const GroupCashPage = lazy(() =>
+  import("./pages/GroupCashPage").then((module) => ({ default: module.GroupCashPage })),
+);
+const GroupCreatePage = lazy(() =>
+  import("./pages/GroupCreatePage").then((module) => ({ default: module.GroupCreatePage })),
+);
+const GroupDetailPage = lazy(() =>
+  import("./pages/GroupDetailPage").then((module) => ({ default: module.GroupDetailPage })),
+);
+const GroupExpensePage = lazy(() =>
+  import("./pages/GroupExpensePage").then((module) => ({ default: module.GroupExpensePage })),
+);
+const GroupMembersPage = lazy(() =>
+  import("./pages/GroupMembersPage").then((module) => ({ default: module.GroupMembersPage })),
+);
+const GroupsPage = lazy(() =>
+  import("./pages/GroupsPage").then((module) => ({ default: module.GroupsPage })),
+);
+const GroupSettlementsPage = lazy(() =>
+  import("./pages/GroupSettlementsPage").then((module) => ({
+    default: module.GroupSettlementsPage,
+  })),
+);
+const ImportPage = lazy(() =>
+  import("./pages/ImportPage").then((module) => ({ default: module.ImportPage })),
+);
+const InvestmentsPage = lazy(() =>
+  import("./pages/InvestmentsPage").then((module) => ({ default: module.InvestmentsPage })),
+);
+const LoginPage = lazy(() =>
+  import("./pages/LoginPage").then((module) => ({ default: module.LoginPage })),
+);
+const MovementsPage = lazy(() =>
+  import("./pages/MovementsPage").then((module) => ({ default: module.MovementsPage })),
+);
+const NotFoundPage = lazy(() =>
+  import("./pages/NotFoundPage").then((module) => ({ default: module.NotFoundPage })),
+);
+const PendingPage = lazy(() =>
+  import("./pages/PendingPage").then((module) => ({ default: module.PendingPage })),
+);
+const RegisterPage = lazy(() =>
+  import("./pages/RegisterPage").then((module) => ({ default: module.RegisterPage })),
+);
+const SavingsPage = lazy(() =>
+  import("./pages/SavingsPage").then((module) => ({ default: module.SavingsPage })),
+);
+const SetupPage = lazy(() =>
+  import("./pages/SetupPage").then((module) => ({ default: module.SetupPage })),
+);
+const TrashPage = lazy(() =>
+  import("./pages/TrashPage").then((module) => ({ default: module.TrashPage })),
+);
 
 /**
  * Cambiando gruppo la pagina si rimonta: i form non trascinano ID o valori
@@ -86,7 +141,8 @@ export function App() {
         <ToastProvider>
           <Layout>
           <SetupGate>
-            <Routes>
+            <Suspense fallback={<RouteSkeleton />}>
+              <Routes>
               <Route path="/setup" element={<SetupPage />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
@@ -256,7 +312,8 @@ export function App() {
                 }
               />
               <Route path="*" element={<NotFoundPage />} />
-            </Routes>
+              </Routes>
+            </Suspense>
           </SetupGate>
           </Layout>
         </ToastProvider>

@@ -83,6 +83,7 @@ export function MovementsPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [savings, setSavings] = useState<SavingsAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [referenceLoading, setReferenceLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export function MovementsPage() {
   const [filterEnd, setFilterEnd] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [filterTag, setFilterTag] = useState("");
+  const [appliedFilterTag, setAppliedFilterTag] = useState("");
   const [categories, setCategories] = useState<Category[]>([]);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [categoryId, setCategoryId] = useState("");
@@ -130,6 +132,8 @@ export function MovementsPage() {
   const listAbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const loadedCountRef = useRef(0);
+  const metaRequestSeq = useRef(0);
+  const metaAbortRef = useRef<AbortController | null>(null);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryIcon, setNewCategoryIcon] = useState("tag");
   const [editingCategoryId, setEditingCategoryId] = useState<number | null>(null);
@@ -138,6 +142,7 @@ export function MovementsPage() {
   const [editingTagId, setEditingTagId] = useState<number | null>(null);
   const [editingTagName, setEditingTagName] = useState("");
   const [taxonomyOpen, setTaxonomyOpen] = useState(false);
+  const [taxonomyError, setTaxonomyError] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [formStep, setFormStep] = useState<0 | 1 | 2>(0);
   const typePillRef = useRef<HTMLDivElement | null>(null);
@@ -152,7 +157,7 @@ export function MovementsPage() {
     start: filterStart || undefined,
     end: filterEnd || undefined,
     category: filterCategory ? Number(filterCategory) : undefined,
-    tag: filterTag || undefined,
+    tag: appliedFilterTag || undefined,
   };
   const filtersRef = useRef(currentFilters);
   filtersRef.current = currentFilters;
@@ -192,9 +197,19 @@ export function MovementsPage() {
       listRequestSeq.current += 1;
       listAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
+      metaRequestSeq.current += 1;
+      metaAbortRef.current?.abort();
     },
     [],
   );
+
+  // Il filtro tag viene applicato dopo una breve pausa, così la digitazione
+  // non genera una richiesta al registro per ogni tasto.
+  useEffect(() => {
+    if (filterTag === appliedFilterTag) return;
+    const timer = window.setTimeout(() => setAppliedFilterTag(filterTag), 350);
+    return () => window.clearTimeout(timer);
+  }, [filterTag, appliedFilterTag]);
 
   // `?new=expense|transfer|income` (azioni rapide della Home): preseleziona il
   // tipo, porta al form, mette il focus sull'importo e ripulisce il parametro.
@@ -204,6 +219,8 @@ export function MovementsPage() {
     if (requested === "income" || requested === "expense" || requested === "transfer") {
       resetForm();
       setKind(requested);
+      setComposerOpen(true);
+      setFormStep(0);
     }
     const timer = window.setTimeout(() => {
       const reduceMotion =
@@ -223,52 +240,31 @@ export function MovementsPage() {
   const [total, setTotal] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const load = useCallback(async (limit = 200) => {
-    const seq = ++listRequestSeq.current;
-    listAbortRef.current?.abort();
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
+  // Anagrafiche (conti, salvadanai, categorie, tag e default): caricate una
+  // volta all'apertura e rinfrescate solo dopo mutazioni, non a ogni filtro.
+  const loadReferenceData = useCallback(async () => {
+    const seq = ++metaRequestSeq.current;
+    metaAbortRef.current?.abort();
     const controller = new AbortController();
-    listAbortRef.current = controller;
-    const requestedFilters: MovementFilters = {
-      account: filterAccount ? Number(filterAccount) : undefined,
-      savings: filterSavings ? Number(filterSavings) : undefined,
-      start: filterStart || undefined,
-      end: filterEnd || undefined,
-      category: filterCategory ? Number(filterCategory) : undefined,
-      tag: filterTag || undefined,
-    };
-    const requestedKey = movementFiltersKey(requestedFilters);
+    metaAbortRef.current = controller;
     const isStale = () =>
-      seq !== listRequestSeq.current ||
-      controller.signal.aborted ||
-      filterKeyRef.current !== requestedKey;
+      seq !== metaRequestSeq.current || controller.signal.aborted;
 
-    setLoadingMore(false);
-    setLoading(true);
+    setReferenceLoading(true);
     try {
-      const [
-        transactionsData,
-        accountsData,
-        savingsData,
-        categoriesData,
-        tagsData,
-        defaultsData,
-      ] = await Promise.all([
-        api.transactions({ ...requestedFilters, limit }),
-        api.accounts(),
-        api.savings(),
-        api.categories(),
-        api.tags(),
-        // Compatibilità con server precedenti: senza l'endpoint si ricade
-        // sul primo conto attivo, senza bloccare il registro.
-        api
-          .movementDefaults()
-          .catch(() => ({ expense_account: null }) as const),
-      ]);
+      const [accountsData, savingsData, categoriesData, tagsData, defaultsData] =
+        await Promise.all([
+          api.accounts(),
+          api.savings(),
+          api.categories(),
+          api.tags(),
+          // Compatibilità con server precedenti: senza l'endpoint si ricade
+          // sul primo conto attivo, senza bloccare il registro.
+          api
+            .movementDefaults()
+            .catch(() => ({ expense_account: null }) as const),
+        ]);
       if (isStale()) return;
-      setTransactions(transactionsData.transactions);
-      setTotal(transactionsData.count);
       setCategories(categoriesData);
       setAllTags(tagsData);
       const activeAccounts = accountsData.accounts.filter((item) => !item.archived);
@@ -293,15 +289,68 @@ export function MovementsPage() {
       if (isStale()) return;
       setError(movementError(err));
     } finally {
+      if (seq === metaRequestSeq.current && !controller.signal.aborted) {
+        setReferenceLoading(false);
+        if (metaAbortRef.current === controller) metaAbortRef.current = null;
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadReferenceData();
+  }, [loadReferenceData]);
+
+  const loadTransactions = useCallback(async (limit = 200) => {
+    const seq = ++listRequestSeq.current;
+    listAbortRef.current?.abort();
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const requestedFilters: MovementFilters = {
+      account: filterAccount ? Number(filterAccount) : undefined,
+      savings: filterSavings ? Number(filterSavings) : undefined,
+      start: filterStart || undefined,
+      end: filterEnd || undefined,
+      category: filterCategory ? Number(filterCategory) : undefined,
+      tag: appliedFilterTag || undefined,
+    };
+    const requestedKey = movementFiltersKey(requestedFilters);
+    const isStale = () =>
+      seq !== listRequestSeq.current ||
+      controller.signal.aborted ||
+      filterKeyRef.current !== requestedKey;
+
+    setLoadingMore(false);
+    setLoading(true);
+    try {
+      const transactionsData = await api.transactions({
+        ...requestedFilters,
+        limit,
+      });
+      if (isStale()) return;
+      setTransactions(transactionsData.transactions);
+      setTotal(transactionsData.count);
+    } catch (err) {
+      if (isStale()) return;
+      setError(movementError(err));
+    } finally {
       if (seq === listRequestSeq.current && !controller.signal.aborted) {
         setLoading(false);
         if (listAbortRef.current === controller) listAbortRef.current = null;
       }
     }
-  }, [filterAccount, filterSavings, filterStart, filterEnd, filterCategory, filterTag]);
+  }, [
+    filterAccount,
+    filterSavings,
+    filterStart,
+    filterEnd,
+    filterCategory,
+    appliedFilterTag,
+  ]);
 
-  const loadRef = useRef(load);
-  loadRef.current = load;
+  const loadRef = useRef(loadTransactions);
+  loadRef.current = loadTransactions;
 
   useEffect(() => {
     if (filterStart && filterEnd && filterStart > filterEnd) {
@@ -315,9 +364,16 @@ export function MovementsPage() {
       return;
     }
     setError(null);
-    void load();
+    void loadTransactions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterAccount, filterSavings, filterStart, filterEnd, filterCategory, filterTag]);
+  }, [
+    filterAccount,
+    filterSavings,
+    filterStart,
+    filterEnd,
+    filterCategory,
+    appliedFilterTag,
+  ]);
 
   async function loadMore() {
     if (loading) return;
@@ -363,7 +419,10 @@ export function MovementsPage() {
   }
 
   function reload() {
-    return loadRef.current(Math.max(200, loadedCountRef.current));
+    return Promise.all([
+      loadRef.current(Math.max(200, loadedCountRef.current)),
+      loadReferenceData(),
+    ]);
   }
 
   async function suggestForDescription(value: string) {
@@ -461,32 +520,29 @@ export function MovementsPage() {
     setFilterEnd("");
     setFilterCategory("");
     setFilterTag("");
+    setAppliedFilterTag("");
   }
 
   async function refreshTaxonomy() {
-    try {
-      const [categoriesData, tagsData] = await Promise.all([
-        api.categories(),
-        api.tags(),
-      ]);
-      setCategories(categoriesData);
-      setAllTags(tagsData);
-    } catch (err) {
-      setError(movementError(err));
-    }
+    const [categoriesData, tagsData] = await Promise.all([
+      api.categories(),
+      api.tags(),
+    ]);
+    setCategories(categoriesData);
+    setAllTags(tagsData);
   }
 
   async function handleCreateCategory() {
     const name = newCategoryName.trim();
     if (!name) return;
-    setError(null);
+    setTaxonomyError(null);
     try {
       await api.createCategory(name, newCategoryIcon);
       setNewCategoryName("");
       setNewCategoryIcon("tag");
       await refreshTaxonomy();
     } catch (err) {
-      setError(movementError(err));
+      setTaxonomyError(movementError(err));
     }
   }
 
@@ -505,7 +561,7 @@ export function MovementsPage() {
   async function handleSaveCategory(category: Category) {
     const name = editingCategoryName.trim();
     if (!category.is_default && !name) return;
-    setError(null);
+    setTaxonomyError(null);
     try {
       await api.updateCategory(
         category.id,
@@ -514,15 +570,14 @@ export function MovementsPage() {
           : { name, icon: editingCategoryIcon },
       );
       cancelCategoryEdit();
-      await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(movementError(err));
+      setTaxonomyError(movementError(err));
     }
   }
 
   async function handleDeleteCategory(category: Category) {
-    setError(null);
+    setTaxonomyError(null);
     try {
       await api.deleteCategory(category.id);
       notify(`Categoria «${category.name}» eliminata.`, {
@@ -545,33 +600,33 @@ export function MovementsPage() {
       if (filterCleared) setFilterCategory("");
       if (editingCategoryId === category.id) cancelCategoryEdit();
       if (filterCleared) {
-        // Il cambio di filtro fa ripartire il caricamento dall'effetto:
-        // evitiamo un secondo fetch e una risposta legata al filtro vecchio.
+        // Il cambio di filtro fa ripartire il solo caricamento del registro
+        // dall'effetto: aggiorniamo qui le categorie senza un doppio fetch.
+        await refreshTaxonomy();
         return;
       }
       await reload();
     } catch (err) {
-      setError(movementError(err));
+      setTaxonomyError(movementError(err));
     }
   }
 
   async function handleRenameTag(tag: Tag) {
     const name = editingTagName.trim();
     if (!name) return;
-    setError(null);
+    setTaxonomyError(null);
     try {
       await api.updateTag(tag.id, name);
       setEditingTagId(null);
       setEditingTagName("");
-      await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(movementError(err));
+      setTaxonomyError(movementError(err));
     }
   }
 
   async function handleDeleteTag(tag: Tag) {
-    setError(null);
+    setTaxonomyError(null);
     try {
       await api.deleteTag(tag.id);
       notify(`Tag «${tag.name}» eliminato.`, {
@@ -579,17 +634,13 @@ export function MovementsPage() {
         onClick: () => {
           api
             .restoreTrash("tag", tag.id)
-            .then(() => {
-              refreshTaxonomy();
-              reload();
-            })
+            .then(() => reload())
             .catch((err) => setError(movementError(err)));
         },
       });
-      await refreshTaxonomy();
       await reload();
     } catch (err) {
-      setError(movementError(err));
+      setTaxonomyError(movementError(err));
     }
   }
 
@@ -736,7 +787,7 @@ export function MovementsPage() {
         await api.createTransaction(payload);
         setMessage("Movimento registrato.");
       }
-      resetForm();
+      closeComposer();
       await reload();
     } catch (err) {
       setError(movementError(err));
@@ -751,6 +802,7 @@ export function MovementsPage() {
       window.clearTimeout(suggestionTimer.current);
       suggestionTimer.current = null;
     }
+    setError(null);
     setEditingId(null);
     setKind("expense");
     setDate(todayISO());
@@ -766,7 +818,6 @@ export function MovementsPage() {
     categoryAutoRef.current = false;
     setTagInput("");
     setSuggestion(null);
-    setComposerOpen(false);
     setFormStep(0);
   }
 
@@ -856,7 +907,7 @@ export function MovementsPage() {
     setMessage(null);
     try {
       await api.deleteTransaction(transaction.id);
-      if (editingId === transaction.id) resetForm();
+      if (editingId === transaction.id) closeComposer();
       notify(
         `Movimento eliminato: ${transaction.description || transaction.kind_label}.`,
         {
@@ -904,6 +955,7 @@ export function MovementsPage() {
 
   function closeComposer() {
     resetForm();
+    setComposerOpen(false);
   }
 
   function accountLabel(id: string): string {
@@ -1054,7 +1106,9 @@ export function MovementsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerOpen]);
 
-  if (loading && transactions.length === 0) return <MovementsSkeleton />;
+  if ((loading || referenceLoading) && transactions.length === 0) {
+    return <MovementsSkeleton />;
+  }
 
   const filtersActive = Boolean(
     filterAccount ||
@@ -1075,13 +1129,19 @@ export function MovementsPage() {
       </section>
 
       {message && <p className="notice success">{message}</p>}
-      {!composerOpen && error && <p className="error">{error}</p>}
+      {!composerOpen && !taxonomyOpen && error && (
+        <p className="error">{error}</p>
+      )}
 
       <div className="movement-composer-launch">
         <button
           type="button"
           className="btn secondary"
-          onClick={() => setTaxonomyOpen(true)}
+          onClick={() => {
+            setError(null);
+            setTaxonomyError(null);
+            setTaxonomyOpen(true);
+          }}
         >
           <Tags size={18} aria-hidden="true" /> Categorie e tag
         </button>
@@ -1729,6 +1789,11 @@ export function MovementsPage() {
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
+            {(taxonomyError ?? error) && (
+              <p className="error" role="alert">
+                {taxonomyError ?? error}
+              </p>
+            )}
             <ul className="entity-list">
               {categories.map((category) => (
                 <li key={category.id}>

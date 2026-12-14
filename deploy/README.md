@@ -127,6 +127,10 @@ sudo journalctl -u spendy-backup.service -n 100
 
 Le unità `spendy-backup.service` e `spendy-restore-test.service` hanno
 `OnFailure=spendy-alert@%N.service`: un fallimento avvia l'invio dell'alert.
+Se aggiorni o aggiungi unità (inclusa `spendy-alert@.service` e
+`spendy-mcp-toggle.*`) ricopia i file in `/etc/systemd/system/` e esegui
+sempre `sudo systemctl daemon-reload` prima di `enable`/`start`: systemd non
+rilegge le unità già caricate senza reload.
 
 ## 4bis. Alert e monitoraggio
 
@@ -166,6 +170,21 @@ Per un uptime esterno usa Uptime Kuma o Healthchecks.io su
 `https://<dominio>/api/health/` (intervallo 1–5 minuti) e configura l'alert
 sullo stesso canale. NPM rinnova il certificato Let's Encrypt; il controllo di
 `healthcheck.py` segnala se il rinnovo non è andato a buon fine.
+
+Codici di uscita: `healthcheck.py` esce `0` senza problemi, `1` con problemi
+(alert inviato oppure solo journal se il webhook non è impostato) e `2` con
+problemi e webhook configurato ma invio fallito; i problemi sono sempre anche
+nel journal. `alert.py failure|test` esce `0` se l'alert è inviato o se il
+webhook non è configurato (solo journal), `1` se il webhook è configurato ma
+l'invio fallisce.
+
+Lock operativi: `update.sh` usa `flock` su `/run/lock/spendy-update.lock`
+(override `SPENDY_UPDATE_LOCK`) e rifiuta un secondo aggiornamento in corso;
+`backup_global.py` usa `SPENDY_BACKUP_LOCK` (default
+`/run/lock/spendy-backup.lock`) e rifiuta backup/ripristini concorrenti;
+`mcp_toggle.sh` usa `/run/lock/spendy-mcp-toggle.lock` (override
+`SPENDY_MCP_LOCK`). Se un lock risulta occupato controlla i processi in corso
+prima di riprovare.
 
 ```bash
 sudo systemctl start spendy-healthcheck.service
@@ -216,12 +235,22 @@ docker compose exec -T mcp python -c \
 curl -sS https://<dominio>/mcp -H 'Authorization: Bearer <token>' ...
 ```
 
+`/health` risponde `200` con `{"status":"ok","catalog":"loaded","tools":N}`
+(N > 0) solo se il catalogo MCP è stato caricato dal backend; se il catalogo è
+vuoto o non caricato risponde `503` con
+`{"status":"error","catalog":"not_loaded","tools":0}`. `update.sh` attende
+questa condizione prima di dichiarare sano il servizio.
+
 In assenza di token validi l'endpoint rifiuta le chiamate; le operazioni non
 abilitate per il token sono rifiutate dal backend con `403` e registrate
 nell'audit. Il servizio non espone tool di amministrazione o sicurezza.
 
 Verifica su staging: [STAGING-MCP.md](./STAGING-MCP.md) e smoke test
-[scripts/mcp_smoke_test.py](../scripts/mcp_smoke_test.py).
+[scripts/mcp_smoke_test.py](../scripts/mcp_smoke_test.py). Lo smoke test
+`--write` altera dati reali: crea un movimento sul conto indicato con
+`--account ID` (o sul primo conto esistente) e lo rimuove nel blocco
+`finally`; non crea conti automaticamente. Per la pulizia servono
+`transactions_delete` e, per svuotare subito il cestino, `trash.purge`.
 
 ## 5. Prova manuale
 
@@ -237,6 +266,12 @@ database temporaneo, ripristina l'ultimo backup, verifica `accounts_user` e lo
 elimina. Se il manifest manca o non è valido, oppure se un file del bundle è
 mancante o alterato, il test fallisce con un errore esplicito senza toccare il
 database di produzione.
+
+Il manifest dello schema 1 contiene `files` (mappa nome → SHA-256) e `sizes`
+(mappa nome → dimensione in byte). I backup più vecchi privi di `sizes`
+restano accettati verificando comunque il checksum SHA-256; se `sizes` è
+presente con valori non interi o una dimensione non coincide con il file, la
+verifica fallisce.
 
 ## 6. Stato nel pannello admin
 
@@ -303,6 +338,9 @@ Note operative:
   `rm maintenance/on` disattiva. La pagina è servita con stato `503`.
 - Il backup locale è in chiaro e va trattato come dato finanziario: usa
   `./scripts/backup.sh` solo per il rollback e conservalo fuori dal repository.
+  I dump in `backups/` non hanno retention automatica: dopo ogni aggiornamento
+  verifica il backup globale cifrato su B2 e conserva solo i dump locali
+  necessari al rollback, rimuovendo i più vecchi (permessi `600`).
 - Il controllo della versione attiva viene saltato per release anteriori alla
   `0.3.0`, che non esponevano `SPENDY_VERSION`.
 

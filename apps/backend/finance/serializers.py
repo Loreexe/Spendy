@@ -1151,10 +1151,13 @@ class InvestmentOperationSerializer(serializers.ModelSerializer):
         rows = self.context.get("ledger_rows")
         if rows is not None:
             return rows.get(obj.pk)
-        for row in recalculate_position(obj.position)["operations"]:
-            if row["operation"].pk == obj.pk:
-                return row
-        return None
+        cache = self.context.setdefault("_operation_rows_cache", {})
+        if obj.position_id not in cache:
+            cache[obj.position_id] = {
+                row["operation"].pk: row
+                for row in recalculate_position(obj.position)["operations"]
+            }
+        return cache[obj.position_id].get(obj.pk)
 
     def get_quantity(self, obj: InvestmentOperation):
         return _quantity(obj.quantity)
@@ -1172,21 +1175,50 @@ class InvestmentOperationSerializer(serializers.ModelSerializer):
     def get_cash_amount(self, obj: InvestmentOperation):
         return money(obj.cash_amount)
 
+    def _principal_line_cache(self) -> dict:
+        return self.context.setdefault("_principal_lines", {})
+
     def _principal_line(self, obj: InvestmentOperation):
-        if obj.transaction_id is None:
-            return None
-        return (
-            obj.transaction.lines.filter(
-                role=Line.Role.PRINCIPAL, account__isnull=False
-            ).first()
-        )
+        cache = self._principal_line_cache()
+        if obj.pk in cache:
+            return cache[obj.pk]
+        line = None
+        if obj.transaction_id is not None:
+            transaction = obj.transaction
+            prefetched = getattr(transaction, "_prefetched_objects_cache", {})
+            if "lines" in prefetched:
+                line = next(
+                    (
+                        item
+                        for item in prefetched["lines"]
+                        if item.role == Line.Role.PRINCIPAL
+                        and item.account_id is not None
+                    ),
+                    None,
+                )
+            else:
+                line = (
+                    transaction.lines.filter(
+                        role=Line.Role.PRINCIPAL, account__isnull=False
+                    )
+                    .select_related("account")
+                    .first()
+                )
+        cache[obj.pk] = line
+        return line
+
+    def _cached_principal_line(self, obj: InvestmentOperation):
+        cache = self._principal_line_cache()
+        if obj.pk in cache:
+            return cache[obj.pk]
+        return self._principal_line(obj)
 
     def get_account(self, obj: InvestmentOperation):
-        line = self._principal_line(obj)
+        line = self._cached_principal_line(obj)
         return line.account_id if line is not None else None
 
     def get_account_name(self, obj: InvestmentOperation):
-        line = self._principal_line(obj)
+        line = self._cached_principal_line(obj)
         return line.account.name if line is not None else None
 
     def get_cost_removed(self, obj: InvestmentOperation):

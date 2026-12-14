@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -77,15 +76,14 @@ import com.loreexe.spendy.data.model.TransactionData
 import com.loreexe.spendy.data.model.SavingsData
 import com.loreexe.spendy.data.model.TagData
 import com.loreexe.spendy.data.model.TransactionFilters
-import com.loreexe.spendy.util.currentTimeHhMm
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatDateTimeItalian
 import com.loreexe.spendy.util.isTimeValid
-import com.loreexe.spendy.util.normalizeTime
 import com.loreexe.spendy.util.parseMoneyToCents
 import com.loreexe.spendy.ui.components.CategoryIconBadge
 import com.loreexe.spendy.ui.components.RefreshWhenActive
 import com.loreexe.spendy.ui.util.FormParsers
+import com.loreexe.spendy.ui.util.movementKindLabel
 import com.loreexe.spendy.ui.util.LatestRequestGate
 import com.loreexe.spendy.ui.components.EmptyState
 import com.loreexe.spendy.ui.components.IconBadge
@@ -461,6 +459,20 @@ fun MovementsScreen(
     var minText by rememberSaveable { mutableStateOf("") }
     var maxText by rememberSaveable { mutableStateOf("") }
     var showFilters by rememberSaveable { mutableStateOf(false) }
+    // I campi testo restano allineati ai filtri del ViewModel (rotazione,
+    // ripristino o reset esterno) senza cancellare ciò che si sta digitando.
+    LaunchedEffect(state.filters.minCents) {
+        val cents = state.filters.minCents
+        if (FormParsers.parsePositiveMoneyCents(minText) != cents) {
+            minText = cents?.let(FormParsers::formatMoneyInput).orEmpty()
+        }
+    }
+    LaunchedEffect(state.filters.maxCents) {
+        val cents = state.filters.maxCents
+        if (FormParsers.parsePositiveMoneyCents(maxText) != cents) {
+            maxText = cents?.let(FormParsers::formatMoneyInput).orEmpty()
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.undoMessage) {
         val message = state.undoMessage ?: return@LaunchedEffect
@@ -747,14 +759,20 @@ fun MovementsScreen(
 
         if (state.showDialog) {
             val suggestCategory = remember(viewModel) { viewModel::suggestCategory }
+            val recentCategoryUuids = remember(state.transactions) {
+                state.transactions.mapNotNull { it.categoryUuid }.distinct().take(5)
+            }
+            val recentTagNames = remember(state.transactions) {
+                state.transactions.flatMap { it.tags }.distinct().take(6)
+            }
             MovementWizardDialog(
                 accounts = FormParsers.activeAccounts(state.accounts),
                 defaultAccountUuid = state.defaultExpenseAccountUuid,
                 savings = state.savings,
                 categories = state.categories,
                 existingTags = state.tags,
-                recentCategoryUuids = state.transactions.mapNotNull { it.categoryUuid }.distinct().take(5),
-                recentTagNames = state.transactions.flatMap { it.tags }.distinct().take(6),
+                recentCategoryUuids = recentCategoryUuids,
+                recentTagNames = recentTagNames,
                 onSuggestCategory = suggestCategory,
                 initial = state.editing,
                 initialKind = state.newKind,
@@ -833,14 +851,7 @@ private fun MovementCardBody(
         Column(Modifier.weight(1f)) {
             Text(
                 transaction.description.ifBlank {
-                    when (transaction.kind) {
-                        "income" -> "Entrata"
-                        "expense" -> "Spesa"
-                        "investment_buy" -> "Acquisto investimento"
-                        "investment_sell" -> "Vendita investimento"
-                        "investment_dividend" -> "Dividendo"
-                        else -> "Trasferimento"
-                    }
+                    movementKindLabel(transaction.kind)
                 },
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -919,204 +930,6 @@ fun Selector(
             }
         }
     }
-}
-
-@Composable
-private fun AddMovementDialog(
-    accounts: List<AccountData>,
-    categories: List<CategoryData>,
-    initial: TransactionData?,
-    initialKind: String? = null,
-    saving: Boolean,
-    onDismiss: () -> Unit,
-    onCreate: (NewTransaction) -> Unit,
-    onUpdate: (TransactionData, NewTransaction) -> Unit,
-) {
-    var kind by remember(initial, initialKind) {
-        mutableStateOf(initial?.kind ?: initialKind ?: "expense")
-    }
-    var amount by remember(initial) {
-        mutableStateOf(initial?.let { String.format(Locale.US, "%.2f", it.amountCents / 100.0) } ?: "")
-    }
-    var description by remember(initial) { mutableStateOf(initial?.description ?: "") }
-    var date by remember(initial) { mutableStateOf(initial?.date ?: LocalDate.now().toString()) }
-    // Ora del movimento (DC-116): default l'ora corrente, come nel dialogo web.
-    var time by remember(initial) { mutableStateOf(initial?.time ?: currentTimeHhMm()) }
-    var account by remember(initial) {
-        mutableStateOf(initial?.accountUuid ?: accounts.firstOrNull()?.uuid ?: "")
-    }
-    var fromAccount by remember(initial) {
-        mutableStateOf(initial?.fromAccountUuid ?: accounts.firstOrNull()?.uuid ?: "")
-    }
-    var toAccount by remember(initial) {
-        mutableStateOf(initial?.toAccountUuid ?: accounts.getOrNull(1)?.uuid ?: "")
-    }
-    var category by remember(initial) {
-        mutableStateOf(initial?.categoryUuid ?: categories.firstOrNull()?.uuid ?: "")
-    }
-    var tags by remember(initial) { mutableStateOf(initial?.tags?.joinToString(", ") ?: "") }
-
-    LaunchedEffect(accounts) {
-        if (account.isBlank()) account = accounts.firstOrNull()?.uuid ?: ""
-        if (fromAccount.isBlank()) fromAccount = accounts.firstOrNull()?.uuid ?: ""
-        if (toAccount.isBlank()) toAccount = accounts.getOrNull(1)?.uuid ?: ""
-    }
-    LaunchedEffect(categories) {
-        if (category.isBlank()) category = categories.firstOrNull()?.uuid ?: ""
-    }
-
-    val timeValid = isTimeValid(time)
-    val amountCents = FormParsers.parsePositiveMoneyCents(amount)
-    val valid = amountCents != null &&
-        timeValid &&
-        (if (kind == "transfer") {
-            fromAccount.isNotBlank() && toAccount.isNotBlank() && fromAccount != toAccount
-        } else {
-            account.isNotBlank()
-        })
-
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = {
-            Text(
-                if (initial == null) stringResource(R.string.movement_add)
-                else stringResource(R.string.movement_save),
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(
-                        "expense" to R.string.movement_expense,
-                        "income" to R.string.movement_income,
-                        "transfer" to R.string.movement_transfer,
-                    ).forEach { (key, label) ->
-                        FilterChip(
-                            selected = kind == key,
-                            onClick = { kind = key },
-                            label = {
-                                Text(
-                                    stringResource(label),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Visible,
-                                )
-                            },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { amount = it },
-                    label = { Text(stringResource(R.string.movement_amount)) },
-                    singleLine = true,
-                    isError = amount.isNotBlank() && amountCents == null,
-                    supportingText = {
-                        if (amount.isNotBlank() && amountCents == null) {
-                            Text("Importo non valido: indica un valore maggiore di zero.")
-                        }
-                    },
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text(stringResource(R.string.movement_description)) },
-                    singleLine = true,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DatePickerField(
-                        label = stringResource(R.string.movement_date),
-                        value = date,
-                        onDateChange = { picked -> date = picked ?: date },
-                        allowClear = false,
-                        modifier = Modifier.weight(1.4f),
-                    )
-                    OutlinedTextField(
-                        value = time,
-                        onValueChange = { time = it },
-                        label = { Text(stringResource(R.string.movement_time)) },
-                        placeholder = { Text(stringResource(R.string.movement_time_hint)) },
-                        singleLine = true,
-                        isError = !timeValid,
-                        supportingText = {
-                            if (!timeValid) {
-                                Text(stringResource(R.string.movement_time_invalid))
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (kind == "transfer") {
-                    OutlinedSelectorField(
-                        label = stringResource(R.string.movement_from),
-                        selected = accounts.firstOrNull { it.uuid == fromAccount }?.name ?: "—",
-                        options = accounts.map { it.uuid to it.name },
-                        onSelect = { fromAccount = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedSelectorField(
-                        label = stringResource(R.string.movement_to),
-                        selected = accounts.firstOrNull { it.uuid == toAccount }?.name ?: "—",
-                        options = accounts.map { it.uuid to it.name },
-                        onSelect = { toAccount = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    OutlinedSelectorField(
-                        label = stringResource(R.string.movement_account),
-                        selected = accounts.firstOrNull { it.uuid == account }?.name ?: "—",
-                        options = accounts.map { it.uuid to it.name },
-                        onSelect = { account = it },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    CategorySelectorField(
-                        label = stringResource(R.string.movement_category),
-                        categories = categories,
-                        selectedUuid = category,
-                        onSelect = { category = it.orEmpty() },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                OutlinedTextField(
-                    value = tags,
-                    onValueChange = { tags = it },
-                    label = { Text(stringResource(R.string.movement_tags)) },
-                    singleLine = true,
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val payload = NewTransaction(
-                        kind = kind,
-                        date = date,
-                        time = normalizeTime(time),
-                        description = description,
-                        amountCents = amountCents ?: 0L,
-                        accountUuid = if (kind == "transfer") null else account.ifBlank { null },
-                        fromAccountUuid = if (kind == "transfer") fromAccount.ifBlank { null } else null,
-                        toAccountUuid = if (kind == "transfer") toAccount.ifBlank { null } else null,
-                        categoryUuid = if (kind == "transfer") null else category.ifBlank { null },
-                        tags = tags.split(",").map(String::trim).filter(String::isNotEmpty),
-                    )
-                    if (initial == null) onCreate(payload) else onUpdate(initial, payload)
-                },
-                enabled = valid && !saving,
-            ) { Text(stringResource(R.string.movement_save)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
 }
 
 /**

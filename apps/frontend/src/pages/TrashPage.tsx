@@ -5,6 +5,7 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import { EmptyState } from "../components/EmptyState";
 import { SkeletonLines } from "../components/SkeletonLines";
 import { useToast } from "../components/Toast";
+import { isoDate } from "../format";
 
 const TYPE_LABELS: Record<TrashType, string> = {
   movement: "Movimenti",
@@ -26,6 +27,12 @@ function formatDate(iso: string | null): string {
   });
 }
 
+function localDay(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return isoDate(date);
+}
+
 export function TrashPage() {
   const { notify } = useToast();
   const [items, setItems] = useState<TrashItem[]>([]);
@@ -36,6 +43,7 @@ export function TrashPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [confirmPurge, setConfirmPurge] = useState<TrashItem | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const loadSeq = useRef(0);
@@ -79,15 +87,16 @@ export function TrashPage() {
   }
 
   async function handlePurge(item: TrashItem) {
-    setError(null);
+    setModalError(null);
     setBusy(true);
     try {
       await api.purgeTrash(item.type, item.id);
       notify("Elemento eliminato definitivamente.");
+      setModalError(null);
       setConfirmPurge(null);
       await load();
     } catch (err) {
-      setError(
+      setModalError(
         err instanceof Error ? err.message : "Eliminazione non riuscita.",
       );
     } finally {
@@ -96,15 +105,18 @@ export function TrashPage() {
   }
 
   async function handleEmpty() {
-    setError(null);
+    setModalError(null);
     setBusy(true);
     try {
       const result = await api.emptyTrash();
       notify(`Cestino svuotato (${result.purged} elementi).`);
+      setModalError(null);
       setConfirmEmpty(false);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Operazione non riuscita.");
+      setModalError(
+        err instanceof Error ? err.message : "Operazione non riuscita.",
+      );
     } finally {
       setBusy(false);
     }
@@ -113,7 +125,8 @@ export function TrashPage() {
   const visibleItems = items.filter((item) => {
     if (!filterFrom && !filterTo) return true;
     if (!item.deleted_at) return false;
-    const day = item.deleted_at.slice(0, 10);
+    const day = localDay(item.deleted_at);
+    if (!day) return false;
     if (filterFrom && day < filterFrom) return false;
     if (filterTo && day > filterTo) return false;
     return true;
@@ -132,7 +145,10 @@ export function TrashPage() {
             type="button"
             className="danger"
             disabled={busy || loading}
-            onClick={() => setConfirmEmpty(true)}
+            onClick={() => {
+              setModalError(null);
+              setConfirmEmpty(true);
+            }}
           >
             Svuota tutto il cestino
           </button>
@@ -249,7 +265,10 @@ export function TrashPage() {
                     type="button"
                     className="danger"
                     disabled={busy}
-                    onClick={() => setConfirmPurge(item)}
+                    onClick={() => {
+                      setModalError(null);
+                      setConfirmPurge(item);
+                    }}
                   >
                     Elimina
                   </button>
@@ -271,9 +290,13 @@ export function TrashPage() {
             `«${confirmPurge.label}» (${TYPE_LABELS[confirmPurge.type]}).`,
             "L'eliminazione definitiva non si può annullare.",
           ]}
+          error={modalError}
           busy={busy}
           onConfirm={() => void handlePurge(confirmPurge)}
-          onCancel={() => setConfirmPurge(null)}
+          onCancel={() => {
+            setModalError(null);
+            setConfirmPurge(null);
+          }}
         />
       )}
       {confirmEmpty && (
@@ -292,9 +315,13 @@ export function TrashPage() {
           ]}
           confirmLabel="Svuota tutto"
           busyLabel="Svuotamento…"
+          error={modalError}
           busy={busy}
           onConfirm={() => void handleEmpty()}
-          onCancel={() => setConfirmEmpty(false)}
+          onCancel={() => {
+            setModalError(null);
+            setConfirmEmpty(false);
+          }}
         />
       )}
     </div>

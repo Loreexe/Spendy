@@ -425,10 +425,6 @@ export function AdminPage() {
               </div>
             )}
 
-            <p className="muted small">
-              Disco, stato dei container e ultimo backup saranno disponibili con
-              l'agente host della Tappa 2.
-            </p>
           </div>
         ) : (
           <p className="muted">Informazioni di sistema non disponibili.</p>

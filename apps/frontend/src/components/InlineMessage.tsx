@@ -23,5 +23,9 @@ export function InlineMessage({
         ? "notice warning"
         : "notice success";
 
-  return <p className={className}>{children}</p>;
+  return (
+    <p className={className} role={tone === "error" ? "alert" : undefined}>
+      {children}
+    </p>
+  );
 }

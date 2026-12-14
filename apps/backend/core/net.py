@@ -1,5 +1,6 @@
 """Client address helpers shared by the setup and authentication flows."""
 import ipaddress
+from functools import lru_cache
 from typing import Optional
 
 from django.conf import settings
@@ -14,14 +15,24 @@ def _parse(value: Optional[str]):
         return None
 
 
-def _networks(values):
+@lru_cache(maxsize=32)
+def _cached_networks(values: tuple[str, ...]):
+    """Parse CIDR strings once per distinct configured tuple.
+
+    The cache key includes the configured values, so ``override_settings``
+    in tests (or a configuration reload) never reuses stale networks.
+    """
     networks = []
     for value in values:
         try:
             networks.append(ipaddress.ip_network(value, strict=False))
         except ValueError:
             continue
-    return networks
+    return tuple(networks)
+
+
+def _networks(values):
+    return _cached_networks(tuple(values or ()))
 
 
 def _trusted_proxies():

@@ -83,6 +83,7 @@ class DashboardViewModel @Inject constructor(
     val state: StateFlow<DashboardUiState> = _state.asStateFlow()
 
     private var loadJob: Job? = null
+    private var userJob: Job? = null
     private val requests = LatestRequestGate()
 
     /**
@@ -117,7 +118,8 @@ class DashboardViewModel @Inject constructor(
      * schermata Profilo (foto cambiata) e alla top bar dell'app.
      */
     fun refreshUser() {
-        viewModelScope.launch {
+        if (userJob?.isActive == true) return
+        userJob = viewModelScope.launch {
             if (_state.value.mode == AppMode.LOCAL) {
                 val profile = local.readProfile()
                 val first = profile?.firstName.orEmpty()

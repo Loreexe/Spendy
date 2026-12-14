@@ -502,27 +502,63 @@ def _profile_payload(profile: Profile) -> dict:
     }
 
 
+UUID_MODELS = (
+    Account,
+    SavingsAccount,
+    Category,
+    Tag,
+    Transaction,
+    Automation,
+    AutomationExecution,
+    InvestmentPosition,
+    InvestmentOperation,
+)
+
+
+def _existing_uuids() -> dict[type, set[uuid.UUID]]:
+    """UUID già presenti nel database, una query per modello (BE-PERF-02)."""
+    existing: dict[type, set[uuid.UUID]] = {}
+    for model in UUID_MODELS:
+        manager = getattr(model, "all_objects", model._default_manager)
+        existing[model] = set(manager.values_list("uuid", flat=True))
+    return existing
+
+
 def _entity_uuid(
     profile: Profile,
     kind: str,
     old_id: int,
     explicit,
     model=None,
+    used: dict[type, set[uuid.UUID]] | None = None,
 ) -> uuid.UUID:
     candidate = explicit or uuid.uuid5(
         UUID_NAMESPACE, f"{profile.uuid}:{kind}:{old_id}"
     )
     if model is not None:
-        # Nello stesso database l'archivio di origine può essere ancora
-        # presente: in quel caso non riusiamo un UUID già occupato.
-        manager = getattr(model, "all_objects", model._default_manager)
-        attempt = 0
-        while manager.filter(uuid=candidate).exists():
-            attempt += 1
-            candidate = uuid.uuid5(
-                UUID_NAMESPACE,
-                f"{profile.uuid}:{kind}:{old_id}:{attempt}",
-            )
+        if used is not None:
+            # BE-PERF-02: risolve le collisioni in memoria con gli UUID
+            # precaricati, senza una query per ogni entità.
+            taken = used.setdefault(model, set())
+            attempt = 0
+            while candidate in taken:
+                attempt += 1
+                candidate = uuid.uuid5(
+                    UUID_NAMESPACE,
+                    f"{profile.uuid}:{kind}:{old_id}:{attempt}",
+                )
+            taken.add(candidate)
+        else:
+            # Nello stesso database l'archivio di origine può essere ancora
+            # presente: in quel caso non riusiamo un UUID già occupato.
+            manager = getattr(model, "all_objects", model._default_manager)
+            attempt = 0
+            while manager.filter(uuid=candidate).exists():
+                attempt += 1
+                candidate = uuid.uuid5(
+                    UUID_NAMESPACE,
+                    f"{profile.uuid}:{kind}:{old_id}:{attempt}",
+                )
     return candidate
 
 
@@ -2664,6 +2700,8 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
                 "su un profilo vuoto."
             )
 
+        used_uuids = _existing_uuids()
+
         if manifest.get("schema", 1) >= 4 and profile_data:
             changed = []
             archive_fields = {
@@ -2704,7 +2742,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
         account_objects = [
             Account(
                 profile=profile,
-                uuid=_entity_uuid(profile, "account", entry["id"], entry.get("uuid"), Account),
+                uuid=_entity_uuid(
+                    profile,
+                    "account",
+                    entry["id"],
+                    entry.get("uuid"),
+                    Account,
+                    used_uuids,
+                ),
                 name=entry["name"],
                 type=entry["type"],
                 color=entry.get("color", ""),
@@ -2727,7 +2772,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
         savings_objects = [
             SavingsAccount(
                 profile=profile,
-                uuid=_entity_uuid(profile, "savings", entry["id"], entry.get("uuid"), SavingsAccount),
+                uuid=_entity_uuid(
+                    profile,
+                    "savings",
+                    entry["id"],
+                    entry.get("uuid"),
+                    SavingsAccount,
+                    used_uuids,
+                ),
                 name=entry["name"],
                 backing_account=account_map[entry["backing_account_id"]],
                 is_deleted=entry.get("is_deleted", False),
@@ -2753,7 +2805,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             category_objects = [
                 Category(
                     profile=profile,
-                    uuid=_entity_uuid(profile, "category", entry["id"], entry.get("uuid"), Category),
+                    uuid=_entity_uuid(
+                        profile,
+                        "category",
+                        entry["id"],
+                        entry.get("uuid"),
+                        Category,
+                        used_uuids,
+                    ),
                     name=entry["name"],
                     icon=(
                         entry.get("icon")
@@ -2772,7 +2831,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             tag_objects = [
                 Tag(
                     profile=profile,
-                    uuid=_entity_uuid(profile, "tag", entry["id"], entry.get("uuid"), Tag),
+                    uuid=_entity_uuid(
+                        profile,
+                        "tag",
+                        entry["id"],
+                        entry.get("uuid"),
+                        Tag,
+                        used_uuids,
+                    ),
                     name=entry["name"],
                 )
                 for entry in tags
@@ -2791,7 +2857,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
         transaction_objects = [
             Transaction(
                 profile=profile,
-                uuid=_entity_uuid(profile, "transaction", entry["id"], entry.get("uuid"), Transaction),
+                uuid=_entity_uuid(
+                    profile,
+                    "transaction",
+                    entry["id"],
+                    entry.get("uuid"),
+                    Transaction,
+                    used_uuids,
+                ),
                 kind=entry["kind"],
                 date=entry["date"],
                 time=(
@@ -2841,7 +2914,12 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             Automation(
                 profile=profile,
                 uuid=_entity_uuid(
-                    profile, "automation", entry["id"], entry.get("uuid"), Automation
+                    profile,
+                    "automation",
+                    entry["id"],
+                    entry.get("uuid"),
+                    Automation,
+                    used_uuids,
                 ),
                 kind=entry["kind"],
                 savings=savings_by_uuid.get(entry.get("savings_uuid")),
@@ -2869,7 +2947,12 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
                 AutomationExecution(
                     profile=profile,
                     uuid=_entity_uuid(
-                        profile, "execution", entry["id"], entry.get("uuid"), AutomationExecution
+                        profile,
+                        "execution",
+                        entry["id"],
+                        entry.get("uuid"),
+                        AutomationExecution,
+                        used_uuids,
                     ),
                     automation=automation_by_uuid.get(entry.get("automation_uuid")),
                     automation_ref=(
@@ -2938,7 +3021,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
         position_objects = [
             InvestmentPosition(
                 profile=profile,
-                uuid=_entity_uuid(profile, "position", entry["id"], entry.get("uuid"), InvestmentPosition),
+                uuid=_entity_uuid(
+                    profile,
+                    "position",
+                    entry["id"],
+                    entry.get("uuid"),
+                    InvestmentPosition,
+                    used_uuids,
+                ),
                 name=entry["name"],
                 category=entry["category"],
                 identifier=entry["identifier"],
@@ -2958,7 +3048,14 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             [
                 InvestmentOperation(
                     profile=profile,
-                    uuid=_entity_uuid(profile, "operation", entry["id"], entry.get("uuid"), InvestmentOperation),
+                    uuid=_entity_uuid(
+                        profile,
+                        "operation",
+                        entry["id"],
+                        entry.get("uuid"),
+                        InvestmentOperation,
+                        used_uuids,
+                    ),
                     position=position_map[entry["position_id"]],
                     kind=entry["kind"],
                     date=entry["date"],
@@ -3000,26 +3097,40 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
                 investment_account=account_map[investment_account_id]
             )
 
+    # BE-PERF-02: saldi calcolati dalle righe già caricate, senza un
+    # aggregato per conto o salvadanaio.
+    account_balance_by_id: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    savings_balance_by_id: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for entry in lines:
+        if entry["account_id"] is not None:
+            account_balance_by_id[entry["account_id"]] += entry["amount"]
+        elif entry["savings_id"] is not None:
+            savings_balance_by_id[entry["savings_id"]] += entry["amount"]
     account_balances = sorted(
         (
-            {"name": account.name, "balance": f"{account.balance:.2f}"}
-            for account in account_objects
+            {
+                "name": entry["name"],
+                "balance": f"{account_balance_by_id[entry['id']]:.2f}",
+            }
+            for entry in accounts
         ),
         key=lambda item: item["name"].casefold(),
     )
     savings_balances = sorted(
         (
             {
-                "name": savings_account.name,
-                "balance": f"{savings_account.balance:.2f}",
+                "name": entry["name"],
+                "balance": f"{savings_balance_by_id[entry['id']]:.2f}",
             }
-            for savings_account in savings_objects
+            for entry in savings
         ),
         key=lambda item: item["name"].casefold(),
     )
-    accounts_total = sum((account.balance for account in account_objects), ZERO)
+    accounts_total = sum(
+        (account_balance_by_id[entry["id"]] for entry in accounts), ZERO
+    )
     savings_total = sum(
-        (savings_account.balance for savings_account in savings_objects), ZERO
+        (savings_balance_by_id[entry["id"]] for entry in savings), ZERO
     )
     investment = _investment_totals(positions, operations)
     return {

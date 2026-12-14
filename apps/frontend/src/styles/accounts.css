@@ -969,6 +969,17 @@
   outline-offset: -2px;
 }
 
+/* Lo stage opaco copre lo scroller: l'indicatore di focus resta visibile
+   sopra il contenuto, senza intercettare i puntatori. */
+.accounts-deck-scroller:focus-visible + .accounts-deck-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+}
+
 .accounts-deck-step {
   height: 300px;
   scroll-snap-align: start;

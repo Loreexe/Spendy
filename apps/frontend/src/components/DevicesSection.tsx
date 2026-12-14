@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Check,
   Pencil,
@@ -199,9 +199,10 @@ export function DevicesSection({ query }: { query: string }) {
     }
   }
 
-  async function saveName(device: DeviceToken) {
+  async function saveName(event: FormEvent, device: DeviceToken) {
+    event.preventDefault();
     const name = draft.trim();
-    if (!name) return;
+    if (!name || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -264,7 +265,10 @@ export function DevicesSection({ query }: { query: string }) {
               </span>
               <div className="device-info">
                 {editing === device.id ? (
-                  <div className="device-rename">
+                  <form
+                    className="device-rename"
+                    onSubmit={(event) => void saveName(event, device)}
+                  >
                     <input
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
@@ -273,10 +277,9 @@ export function DevicesSection({ query }: { query: string }) {
                       autoFocus
                     />
                     <button
-                      type="button"
+                      type="submit"
                       className="icon-button"
                       aria-label="Salva nome"
-                      onClick={() => void saveName(device)}
                       disabled={busy || !draft.trim()}
                     >
                       <Check size={16} />
@@ -289,7 +292,7 @@ export function DevicesSection({ query }: { query: string }) {
                     >
                       <X size={16} />
                     </button>
-                  </div>
+                  </form>
                 ) : (
                   <>
                     <strong>

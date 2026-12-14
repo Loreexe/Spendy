@@ -9,7 +9,8 @@ export function AccountsMazzoSkeleton() {
   );
 
   return (
-    <div className="accounts-skeleton" aria-busy="true">
+    <div className="accounts-skeleton" role="status" aria-busy="true">
+      <span className="visually-hidden">Caricamento conti…</span>
       <div className="accounts-skeleton-summary">
         <div className="accounts-sk-summary-top">
           {line("34%")}

@@ -68,12 +68,14 @@ object AppModule {
         val passphrase = keyStore.passphrase()
         return Room.databaseBuilder(context, SpendyDatabase::class.java, "spendy-local.db")
             .openHelperFactory(SupportFactory(passphrase))
+            // Le migrazioni coprono tutte le versioni rilasciate dell'archivio
+            // locale (6 → 7 → 8 → 9): niente fallback distruttivo, per non
+            // cancellare dati in caso di schema inatteso.
             .addMigrations(
                 DatabaseMigrations.MIGRATION_6_7,
                 DatabaseMigrations.MIGRATION_7_8,
                 DatabaseMigrations.MIGRATION_8_9,
             )
-            .fallbackToDestructiveMigration()
             .build()
     }
 

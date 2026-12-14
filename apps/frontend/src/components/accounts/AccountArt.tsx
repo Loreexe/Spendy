@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Wifi } from "lucide-react";
 import type { Account } from "../../api";
 import { money } from "../../format";
@@ -7,7 +8,7 @@ import { accountTypeLabel, type AccountMaterial } from "./materials";
  * Oggetto del conto: portafoglio per il contante, carta per gli altri tipi.
  * La resa è puramente decorativa; il chiamante fornisce l'etichetta accessibile.
  */
-export function AccountArt({
+export const AccountArt = memo(function AccountArt({
   account,
   material,
   bare = false,
@@ -93,4 +94,4 @@ export function AccountArt({
       </div>
     </div>
   );
-}
+});

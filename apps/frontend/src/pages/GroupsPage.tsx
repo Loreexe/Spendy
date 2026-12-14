@@ -33,7 +33,9 @@ import { formatDate, formatDateTime, money, signedMoney } from "../format";
 type GroupBundle = {
   group: GroupSummary;
   detail: GroupDetail | null;
+  detailError: string | null;
   expenses: GroupExpense[];
+  expensesError: string | null;
 };
 
 function ownMemberId(
@@ -89,24 +91,45 @@ export function GroupsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [groupsData, invitationData, notificationData] = await Promise.all([
-        api.groups(),
-        api.groupInvitations(),
-        api.groupNotifications(),
-      ]);
-      const enriched = await Promise.all(
-        groupsData.groups.map(async (group) => {
-          try {
-            const [detail, expenses] = await Promise.all([
+      const groupsPromise = api.groups().then((groupsData) =>
+        Promise.all(
+          groupsData.groups.map(async (group): Promise<GroupBundle> => {
+            const [detailResult, expensesResult] = await Promise.allSettled([
               api.group(group.id),
               api.groupExpenses(group.id),
             ]);
-            return { group, detail, expenses: expenses.expenses };
-          } catch {
-            return { group, detail: null, expenses: [] };
-          }
-        }),
+            return {
+              group,
+              detail:
+                detailResult.status === "fulfilled" ? detailResult.value : null,
+              detailError:
+                detailResult.status === "rejected"
+                  ? errorText(
+                      detailResult.reason,
+                      "Dettaglio del gruppo non caricato.",
+                    )
+                  : null,
+              expenses:
+                expensesResult.status === "fulfilled"
+                  ? expensesResult.value.expenses
+                  : [],
+              expensesError:
+                expensesResult.status === "rejected"
+                  ? errorText(
+                      expensesResult.reason,
+                      "Spese del gruppo non caricate.",
+                    )
+                  : null,
+            };
+          }),
+        ),
       );
+      // Inviti e notifiche procedono in parallelo con i dettagli dei gruppi.
+      const [enriched, invitationData, notificationData] = await Promise.all([
+        groupsPromise,
+        api.groupInvitations(),
+        api.groupNotifications(),
+      ]);
       setBundles(enriched);
       setInvitations(invitationData.invitations);
       setNotifications(notificationData.notifications);
@@ -121,24 +144,60 @@ export function GroupsPage() {
     void load();
   }, [load]);
 
-  const totals = useMemo(() => {
+  const derived = useMemo(() => {
     let cash = 0;
     let owedToMe = 0;
     let iOwe = 0;
     let pending = 0;
-    for (const bundle of bundles) {
-      cash += Number(bundle.detail?.balances.total ?? 0);
+    let hasIncomplete = false;
+    const cards = bundles.map((bundle) => {
+      const shares = pendingShares(bundle, user?.id);
       const own = bundle.detail?.balances.members.find(
         (entry) => entry.user_id === user?.id,
       );
-      owedToMe += Math.max(0, Number(own?.net ?? 0));
-      iOwe += Math.max(0, -Number(own?.net ?? 0));
-      pending += pendingShares(bundle, user?.id).length;
-    }
-    return { cash, owedToMe, iOwe, pending };
+      const net = own ? Number(own.net) : null;
+      const accounts = bundle.detail?.accounts ?? [];
+      if (bundle.detail) {
+        cash += Number(bundle.detail.balances.total ?? 0);
+        owedToMe += Math.max(0, Number(own?.net ?? 0));
+        iOwe += Math.max(0, -Number(own?.net ?? 0));
+      }
+      pending += shares.length;
+      if (bundle.detailError || bundle.expensesError) hasIncomplete = true;
+      return {
+        bundle,
+        shares,
+        net,
+        accounts,
+        pendingCount: shares.length,
+        lastActivity: lastActivity(bundle),
+      };
+    });
+    const sortedCards = cards
+      .slice()
+      .sort((a, b) =>
+        (b.lastActivity ?? "").localeCompare(a.lastActivity ?? ""),
+      );
+    const pendingList = cards.flatMap(({ bundle, shares }) =>
+      shares.map((entry) => ({ bundle, ...entry })),
+    );
+    const accountList = cards.flatMap(({ bundle, accounts }) =>
+      accounts.map((account) => ({ bundle, account })),
+    );
+    return {
+      sortedCards,
+      pendingList,
+      accountList,
+      totals: { cash, owedToMe, iOwe, pending },
+      hasIncomplete,
+    };
   }, [bundles, user?.id]);
 
-  const unread = notifications.filter((item) => !item.is_read);
+  const unread = useMemo(
+    () => notifications.filter((item) => !item.is_read),
+    [notifications],
+  );
+  const totals = derived.totals;
 
   async function loadInviteAccounts() {
     setInviteLoading(true);
@@ -210,8 +269,10 @@ export function GroupsPage() {
     setError(null);
     try {
       await api.declineGroupInvitation(invitation.id);
+      setInvitations((current) =>
+        current.filter((item) => item.id !== invitation.id),
+      );
       notify(`Invito a «${invitation.group_name}» rifiutato.`);
-      await load();
     } catch (err) {
       setError(errorText(err, "Invito non rifiutato."));
     } finally {
@@ -266,7 +327,36 @@ export function GroupsPage() {
         </div>
       </section>
 
-      {error && <InlineMessage tone="error">{error}</InlineMessage>}
+      {error && (
+        <div className="error error-stack" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="secondary small-button"
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            Riprova
+          </button>
+        </div>
+      )}
+
+      {derived.hasIncomplete && (
+        <div className="notice warning error-stack" role="alert">
+          <span>
+            Alcuni dati dei gruppi non sono stati caricati: totali e quote
+            potrebbero essere incompleti.
+          </span>
+          <button
+            type="button"
+            className="secondary small-button"
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            Riprova
+          </button>
+        </div>
+      )}
 
       {invitations.length > 0 && (
         <section className="card">
@@ -314,15 +404,17 @@ export function GroupsPage() {
       )}
 
       {bundles.length === 0 && invitations.length === 0 ? (
-        <section className="card">
-          <EmptyState
-            illustration="groups"
-            title="Nessun gruppo ancora"
-            description="Crea un gruppo per dividere spese, tenere una cassa comune e pareggiare i conti con altre persone."
-            actionLabel="Crea il primo gruppo"
-            onAction={() => navigate("/groups/new")}
-          />
-        </section>
+        error ? null : (
+          <section className="card">
+            <EmptyState
+              illustration="groups"
+              title="Nessun gruppo ancora"
+              description="Crea un gruppo per dividere spese, tenere una cassa comune e pareggiare i conti con altre persone."
+              actionLabel="Crea il primo gruppo"
+              onAction={() => navigate("/groups/new")}
+            />
+          </section>
+        )
       ) : (
         <>
           <section className="card">
@@ -357,32 +449,26 @@ export function GroupsPage() {
                 <span className="muted small">Ordine: attività recente</span>
               </div>
               <ul className="feed">
-                {bundles
-                  .slice()
-                  .sort((a, b) => {
-                    const dateA = lastActivity(a) ?? "";
-                    const dateB = lastActivity(b) ?? "";
-                    return dateB.localeCompare(dateA);
-                  })
-                  .map((bundle) => {
-                    const own = bundle.detail?.balances.members.find(
-                      (entry) => entry.user_id === user?.id,
-                    );
-                    const net = own ? Number(own.net) : null;
-                    const pending = pendingShares(bundle, user?.id).length;
-                    const accounts = bundle.detail?.accounts ?? [];
-                    const badge =
-                      net === null
+                {derived.sortedCards.map(
+                  ({ bundle, net, pendingCount, accounts }) => {
+                    const detailReady = bundle.detail !== null;
+                    const loadErrors = [
+                      bundle.detailError,
+                      bundle.expensesError,
+                    ].filter(Boolean);
+                    const badge = !detailReady
+                      ? { className: "badge rejected", label: "Dati non disponibili" }
+                      : net === null
                         ? { className: "badge", label: "Saldo non disponibile" }
                         : net > 0
                           ? { className: "badge ok", label: "A tuo favore" }
                           : net < 0
                             ? { className: "badge pending", label: "Da coprire" }
-                            : pending > 0
+                            : pendingCount > 0
                               ? {
                                   className: "badge pending",
-                                  label: `${pending} ${
-                                    pending === 1 ? "quota" : "quote"
+                                  label: `${pendingCount} ${
+                                    pendingCount === 1 ? "quota" : "quote"
                                   }`,
                                 }
                               : { className: "badge ok", label: "In pari" };
@@ -399,7 +485,12 @@ export function GroupsPage() {
                               {bundle.group.member_count === 1
                                 ? "membro"
                                 : "membri"}{" "}
-                              · cassa {money(bundle.detail?.balances.total ?? 0)}
+                              ·{" "}
+                              {detailReady
+                                ? `cassa ${money(
+                                    bundle.detail?.balances.total ?? 0,
+                                  )}`
+                                : "cassa non disponibile"}
                             </span>
                           </div>
                           <strong
@@ -413,20 +504,32 @@ export function GroupsPage() {
                                     : "muted"
                             }
                           >
-                            {own ? signedMoney(own.net) : "—"}
+                            {detailReady && net !== null
+                              ? signedMoney(net)
+                              : "—"}
                           </strong>
                         </div>
                         <div className="feed-body">
-                          {pending > 0
-                            ? `${pending} ${
-                                pending === 1 ? "quota da accettare" : "quote da accettare"
-                              }`
-                            : "Nessuna quota in attesa"}
-                          {accounts.length > 0
-                            ? ` · ${accounts.length} ${
-                                accounts.length === 1 ? "conto" : "conti"
-                              }`
-                            : ""}
+                          {loadErrors.length > 0 ? (
+                            <span className="error-text">
+                              Dati non caricati: {loadErrors.join(" · ")}
+                            </span>
+                          ) : (
+                            <>
+                              {pendingCount > 0
+                                ? `${pendingCount} ${
+                                    pendingCount === 1
+                                      ? "quota da accettare"
+                                      : "quote da accettare"
+                                  }`
+                                : "Nessuna quota in attesa"}
+                              {accounts.length > 0
+                                ? ` · ${accounts.length} ${
+                                    accounts.length === 1 ? "conto" : "conti"
+                                  }`
+                                : ""}
+                            </>
+                          )}
                         </div>
                         <div className="feed-foot">
                           <span className={badge.className}>
@@ -441,7 +544,8 @@ export function GroupsPage() {
                         </div>
                       </li>
                     );
-                  })}
+                  },
+                )}
               </ul>
             </section>
 
@@ -453,35 +557,32 @@ export function GroupsPage() {
                     <span className="badge pending">{totals.pending}</span>
                   )}
                 </div>
-                {buffersWithPendingShares(bundles, user?.id).length === 0 ? (
+                {derived.pendingList.length === 0 ? (
                   <p className="muted small">Nessuna quota da accettare.</p>
                 ) : (
                   <ul className="entity-list">
-                    {buffersWithPendingShares(bundles, user?.id).map(
-                      ({ bundle, expense, share }) => (
-                        <li key={`${expense.id}-${share.id}`}>
-                          <div className="group-row">
-                            <MemberAvatar name={share.debtor_name} />
-                            <div className="group-meta">
-                              <strong>
-                                La tua quota · {money(share.amount)}
-                              </strong>
-                              <span className="muted small">
-                                {expense.description || "Spesa"} ·{" "}
-                                {bundle.group.name} ·{" "}
-                                {formatDate(expense.date)}
-                              </span>
-                            </div>
-                            <Link
-                              to={`/groups/${bundle.group.id}`}
-                              className="button secondary"
-                            >
-                              Apri
-                            </Link>
+                    {derived.pendingList.map(({ bundle, expense, share }) => (
+                      <li key={`${expense.id}-${share.id}`}>
+                        <div className="group-row">
+                          <MemberAvatar name={share.debtor_name} />
+                          <div className="group-meta">
+                            <strong>
+                              La tua quota · {money(share.amount)}
+                            </strong>
+                            <span className="muted small">
+                              {expense.description || "Spesa"} ·{" "}
+                              {bundle.group.name} · {formatDate(expense.date)}
+                            </span>
                           </div>
-                        </li>
-                      ),
-                    )}
+                          <Link
+                            to={`/groups/${bundle.group.id}`}
+                            className="button secondary"
+                          >
+                            Apri
+                          </Link>
+                        </div>
+                      </li>
+                    ))}
                   </ul>
                 )}
               </section>
@@ -525,14 +626,14 @@ export function GroupsPage() {
                 )}
               </section>
 
-              {buffersWithAccounts(bundles).length > 0 && (
+              {derived.accountList.length > 0 && (
                 <section className="card">
                   <div className="card-heading">
                     <h2>Cassa</h2>
                     <span className="muted small">Conti di gruppo</span>
                   </div>
                   <ul className="entity-list">
-                    {buffersWithAccounts(bundles).map(({ bundle, account }) => (
+                    {derived.accountList.map(({ bundle, account }) => (
                       <li key={`${bundle.group.id}-${account.id}`}>
                         <div className="group-row">
                           <AccountAvatar
@@ -661,20 +762,5 @@ export function GroupsPage() {
         </ModalFrame>
       )}
     </div>
-  );
-}
-
-function buffersWithPendingShares(
-  bundles: GroupBundle[],
-  userId: number | undefined,
-) {
-  return bundles.flatMap((bundle) =>
-    pendingShares(bundle, userId).map((entry) => ({ bundle, ...entry })),
-  );
-}
-
-function buffersWithAccounts(bundles: GroupBundle[]) {
-  return bundles.flatMap((bundle) =>
-    (bundle.detail?.accounts ?? []).map((account) => ({ bundle, account })),
   );
 }

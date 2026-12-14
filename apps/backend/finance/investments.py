@@ -451,6 +451,11 @@ def recalculate_position(position: InvestmentPosition) -> dict:
     if position.current_price is not None:
         current_value = money(held * quantity(position.current_price))
         unrealized = money(current_value - cost)
+    elif held == 0:
+        # Una posizione chiusa vale zero anche senza prezzo corrente: non
+        # richiede una quotazione (BE-INV-08).
+        current_value = ZERO
+        unrealized = ZERO
     average_cost = ZERO if held == 0 else (cost / held).quantize(
         QUANTITY, rounding=ROUND_HALF_UP
     )
@@ -468,12 +473,15 @@ def recalculate_position(position: InvestmentPosition) -> dict:
 
 
 def portfolio_summary(
-    profile: Profile, ledgers: dict[int, dict] | None = None
+    profile: Profile,
+    ledgers: dict[int, dict] | None = None,
+    positions=None,
 ) -> dict:
     """Aggregate the summaries of every position of a profile.
 
     ``ledgers`` è la cache opzionale ``{position.pk: ledger}`` già calcolata
-    dal chiamante: evita di ricalcolare due volte lo stesso portafoglio.
+    dal chiamante: se completa evita di ricalcolare e rileggere le posizioni.
+    ``positions`` permette di passare una lista/queryset già caricato.
     """
     total_cost = ZERO
     total_value = ZERO
@@ -481,16 +489,34 @@ def portfolio_summary(
     realized = ZERO
     dividends = ZERO
     without_price = 0
-    for position in profile.investment_positions.all():
-        if ledgers is not None and position.pk in ledgers:
-            ledger = ledgers[position.pk]
-        else:
-            ledger = recalculate_position(position)
+
+    if positions is not None:
+        items = []
+        for position in positions:
+            if ledgers is not None and position.pk in ledgers:
+                ledger = ledgers[position.pk]
+            else:
+                ledger = recalculate_position(position)
+            items.append((position, ledger))
+    elif ledgers is not None:
+        # La cache contiene il ledger di tutte le posizioni del profilo:
+        # non serve interrogare di nuovo il database (BE-INV-07).
+        items = [(None, ledger) for ledger in ledgers.values()]
+    else:
+        items = [
+            (position, recalculate_position(position))
+            for position in profile.investment_positions.all()
+        ]
+
+    for position, ledger in items:
         total_cost = money(total_cost + ledger["cost"])
         realized = money(realized + ledger["realized_gain"])
         dividends = money(dividends + ledger["dividends"])
         if ledger["current_value"] is None:
-            without_price += 1
+            if ledger["quantity"] != 0 and not (
+                position is not None and position.archived
+            ):
+                without_price += 1
         else:
             total_value = money(total_value + ledger["current_value"])
             total_unrealized = money(total_unrealized + ledger["unrealized_gain"])
@@ -576,15 +602,21 @@ def _lock_position(position: InvestmentPosition) -> InvestmentPosition:
     return InvestmentPosition.objects.select_for_update().get(pk=position.pk)
 
 
-def _sync_archived(position: InvestmentPosition) -> None:
+def _sync_archived(
+    position: InvestmentPosition, ledger: dict | None = None
+) -> None:
     """Una posizione chiusa (quantità zero) si archivia da sola.
 
     Riaprirla con un'operazione o eliminare la vendita che l'aveva chiusa la
-    riporta tra le attive.
+    riporta tra le attive. Il ledger già calcolato dal chiamante viene riusato
+    (comprese le operazioni attive), evitando un secondo ricalcolo e una query
+    ``exists`` a ogni scrittura (BE-INV-06).
     """
-    ledger = recalculate_position(position)
+    if ledger is None:
+        ledger = recalculate_position(position)
     quantity = ledger["quantity"]
-    if quantity == 0 and position.operations.exists():
+    has_operations = bool(ledger["operations"])
+    if quantity == 0 and has_operations:
         if not position.archived:
             position.archived = True
             position.save(update_fields=("archived",))
@@ -599,8 +631,8 @@ def refresh_position_state(position: InvestmentPosition) -> None:
     Usato anche dal ripristino dal cestino: una vendita ripristinata che
     riporta la quantità a zero deve riarchiviare la posizione (BUG-051).
     """
-    recalculate_position(position)
-    _sync_archived(position)
+    ledger = recalculate_position(position)
+    _sync_archived(position, ledger)
 
 
 def _create_transaction(position, kind, day, amount, description):
@@ -705,8 +737,8 @@ def create_operation(
                 locked, kind, date, values["cash_amount"], description
             )
         operation.save()
-        recalculate_position(locked)
-        _sync_archived(locked)
+        ledger = recalculate_position(locked)
+        _sync_archived(locked, ledger)
         return operation
 
 
@@ -822,8 +854,8 @@ def update_operation(operation: InvestmentOperation, **changes) -> InvestmentOpe
         locked.date = day
         locked.description = description
         locked.save()
-        recalculate_position(position)
-        _sync_archived(position)
+        ledger = recalculate_position(position)
+        _sync_archived(position, ledger)
         return locked
 
 
@@ -863,5 +895,5 @@ def delete_operation(operation: InvestmentOperation, user=None) -> None:
         locked.soft_delete(user)
         if movement is not None:
             movement.soft_delete(user)
-        recalculate_position(position)
-        _sync_archived(position)
+        ledger = recalculate_position(position)
+        _sync_archived(position, ledger)

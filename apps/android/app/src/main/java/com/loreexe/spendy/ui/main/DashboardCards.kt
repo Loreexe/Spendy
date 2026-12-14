@@ -41,6 +41,7 @@ import com.loreexe.spendy.data.model.TransactionData
 import com.loreexe.spendy.ui.components.CategoryIconBadge
 import com.loreexe.spendy.ui.components.IconBadge
 import com.loreexe.spendy.ui.theme.LocalSpendySemanticColors
+import com.loreexe.spendy.ui.util.movementKindLabel
 import com.loreexe.spendy.util.formatCents
 import com.loreexe.spendy.util.formatDateTimeItalian
 import com.loreexe.spendy.util.percentShare
@@ -280,21 +281,19 @@ fun RecentMovementsCard(
 private fun MovementRow(transaction: TransactionData) {
     val isTransfer = transaction.kind == "transfer"
     val label = transaction.description.ifBlank {
-        when (transaction.kind) {
-            "income" -> stringResource(R.string.movement_income)
-            "expense" -> stringResource(R.string.movement_expense)
-            else -> stringResource(R.string.movement_transfer)
-        }
+        movementKindLabel(transaction.kind)
     }
     val details = listOfNotNull(
         formatDateTimeItalian(transaction.date, transaction.time),
+        transaction.investmentPositionName,
         transaction.categoryName,
     ).joinToString(" · ")
     val sign = when (transaction.kind) {
-        "income" -> "+"
-        "expense" -> "−"
+        "income", "investment_sell", "investment_dividend" -> "+"
+        "expense", "investment_buy" -> "−"
         else -> ""
     }
+    val semantic = LocalSpendySemanticColors.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -336,8 +335,8 @@ private fun MovementRow(transaction: TransactionData) {
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = when (transaction.kind) {
-                "expense" -> LocalSpendySemanticColors.current.down
-                "income" -> LocalSpendySemanticColors.current.up
+                "expense", "investment_buy" -> semantic.down
+                "income", "investment_sell", "investment_dividend" -> semantic.up
                 else -> MaterialTheme.colorScheme.onSurface
             },
         )

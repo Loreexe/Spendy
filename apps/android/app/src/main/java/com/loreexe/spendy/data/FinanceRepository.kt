@@ -1477,6 +1477,9 @@ class LocalFinanceRepository(
         runCatching {
             val accounts = dao.observeAllAccounts().first()
             val transactions = dao.observeTransactions().first()
+            val savings = dao.observeSavings().first()
+            val positions = dao.observeInvestmentPositions().first()
+            val operations = dao.observeInvestmentOperations().first()
             val initialTotal = accounts.sumOf { it.initialBalanceCents }
             val today = LocalDate.now()
             // Senza intervallo si mantengono gli ultimi 30 giorni; con un periodo
@@ -1497,17 +1500,69 @@ class LocalFinanceRepository(
                 cursor = cursor.plusDays(step)
             }
             if (buckets.lastOrNull() != lastDay) buckets += lastDay
+
+            // Variazioni giornaliere di conti, salvadanai e costo investito,
+            // allineate al backend: saldo = conti, patrimonio = conti +
+            // salvadanai + costo investito.
+            val accountDaily = mutableMapOf<String, Long>()
+            val savingsDaily = mutableMapOf<String, Long>()
+            transactions.forEach { transaction ->
+                val accountDelta = when (transaction.kind) {
+                    "income" -> if (transaction.accountUuid != null) transaction.amountCents else 0L
+                    "expense" -> if (transaction.accountUuid != null) -transaction.amountCents else 0L
+                    "transfer" -> {
+                        var delta = 0L
+                        if (transaction.fromAccountUuid != null) delta -= transaction.amountCents
+                        if (transaction.toAccountUuid != null) delta += transaction.amountCents
+                        delta
+                    }
+                    else -> 0L
+                }
+                if (accountDelta != 0L) {
+                    accountDaily[transaction.date] =
+                        (accountDaily[transaction.date] ?: 0L) + accountDelta
+                }
+                val savingsDelta = when (transaction.kind) {
+                    "transfer" -> {
+                        var delta = 0L
+                        if (transaction.toSavingsUuid != null) delta += transaction.amountCents
+                        if (transaction.fromSavingsUuid != null) delta -= transaction.amountCents
+                        delta
+                    }
+                    "expense" -> if (transaction.savingsUuid != null) -transaction.amountCents else 0L
+                    "income" -> if (transaction.savingsUuid != null) transaction.amountCents else 0L
+                    else -> 0L
+                }
+                if (savingsDelta != 0L) {
+                    savingsDaily[transaction.date] =
+                        (savingsDaily[transaction.date] ?: 0L) + savingsDelta
+                }
+            }
+            val accountDays = accountDaily.toSortedMap().toList()
+            val savingsDays = savingsDaily.toSortedMap().toList()
+            val operationsSorted = operations.sortedWith(compareBy({ it.date }, { it.uuid }))
+            var saldo = initialTotal
+            var saldoPointer = 0
+            var savingsTotal = 0L
+            var savingsPointer = 0
             val points = buckets.take(95).map { day ->
                 val dayKey = day.toString()
-                val dayTotal = transactions
-                    .filter { it.date <= dayKey }
-                    .fold(initialTotal) { acc, transaction ->
-                        acc + signedAmount(transaction)
-                    }
+                while (saldoPointer < accountDays.size && accountDays[saldoPointer].first <= dayKey) {
+                    saldo += accountDays[saldoPointer].second
+                    saldoPointer += 1
+                }
+                while (savingsPointer < savingsDays.size && savingsDays[savingsPointer].first <= dayKey) {
+                    savingsTotal += savingsDays[savingsPointer].second
+                    savingsPointer += 1
+                }
+                val invested = localSummary(
+                    positions,
+                    operationsSorted.filter { it.date <= dayKey },
+                ).totalCostCents
                 SeriesPoint(
                     date = dayKey,
-                    saldoCents = dayTotal,
-                    patrimonioCents = dayTotal,
+                    saldoCents = saldo,
+                    patrimonioCents = saldo + savingsTotal + invested,
                 )
             }
             val categories = dao.observeCategories().first()
@@ -1586,6 +1641,18 @@ class LocalFinanceRepository(
     override suspend fun deleteAccount(account: AccountData): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val usedAsBacking = dao.observeSavings().first().any {
+                    it.backingAccountUuid == account.uuid
+                }
+                check(!usedAsBacking) {
+                    "Il conto è usato come appoggio di un salvadanaio."
+                }
+                val usedByAutomation = dao.observeAutomations().first().any {
+                    it.sourceAccountUuid == account.uuid
+                }
+                check(!usedByAutomation) {
+                    "Il conto è usato da un'automazione periodica."
+                }
                 val used = dao.observeTransactions().first().any {
                     it.accountUuid == account.uuid ||
                         it.fromAccountUuid == account.uuid ||
@@ -2702,12 +2769,6 @@ class LocalFinanceRepository(
 
     private fun LocalTransactionEntity.isInPeriod(start: String?, end: String?): Boolean =
         (start == null || date >= start) && (end == null || date <= end)
-
-    private fun signedAmount(transaction: LocalTransactionEntity): Long = when (transaction.kind) {
-        "income" -> transaction.amountCents
-        "expense" -> -transaction.amountCents
-        else -> 0L
-    }
 
     override suspend fun trash(): Result<List<TrashItemData>> = withContext(Dispatchers.IO) {
         runCatching {

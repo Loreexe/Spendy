@@ -67,6 +67,7 @@ fun NewExpenseDialog(
     state: GroupDetailUiState,
     ownMember: GroupMemberDto?,
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onCreate: (Long, String, String, Int?, List<Int>) -> Unit,
 ) {
@@ -187,6 +188,9 @@ fun NewExpenseDialog(
                         Text(formatCents(payerCents), fontWeight = FontWeight.SemiBold)
                     }
                 }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -215,6 +219,7 @@ fun NewSettlementDialog(
     ownMember: GroupMemberDto?,
     admin: Boolean,
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onCreate: (Int, Int, Long, String) -> Unit,
 ) {
@@ -284,6 +289,9 @@ fun NewSettlementDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -300,6 +308,7 @@ fun NewSettlementDialog(
 @Composable
 fun NewGroupAccountDialog(
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onCreate: (String, String, String) -> Unit,
 ) {
@@ -351,6 +360,9 @@ fun NewGroupAccountDialog(
                         )
                     }
                 }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -367,6 +379,7 @@ fun NewGroupAccountDialog(
 fun TopupDialog(
     state: GroupDetailUiState,
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (Int, Int?, Long, String) -> Unit,
 ) {
@@ -421,6 +434,9 @@ fun TopupDialog(
                     label = { Text("Descrizione (opzionale)") },
                     singleLine = true,
                 )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -441,13 +457,14 @@ fun NewCashRequestDialog(
     state: GroupDetailUiState,
     ownMember: GroupMemberDto?,
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onCreate: (String, Int, Long, String, Int?) -> Unit,
 ) {
     val group = state.group ?: return
     val activeAccounts = group.accounts.filterNot { it.archived }
-    val refundable = state.expenses.filter {
-        it.source == "personal" && it.payerMemberId == ownMember?.id
+    val refundable = remember(state.expenses, state.cashRequests, ownMember?.id) {
+        refundableGroupExpenses(state.expenses, state.cashRequests, ownMember?.id)
     }
     var kind by remember { mutableStateOf("withdrawal") }
     var accountId by remember { mutableStateOf(activeAccounts.firstOrNull()?.id) }
@@ -455,6 +472,10 @@ fun NewCashRequestDialog(
     var amount by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     val amountCents = parseMoneyToCents(amount)
+    val selectedRefundable = refundable.firstOrNull { it.expense.id == expenseId }
+    val exceedsRemaining = kind == "reimbursement" &&
+        selectedRefundable != null &&
+        amountCents > selectedRefundable.remainingCents
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Prelievo o rimborso") },
@@ -493,13 +514,22 @@ fun NewCashRequestDialog(
                     } else {
                         Selector(
                             label = "Spesa da rimborsare",
-                            selected = refundable.firstOrNull { it.id == expenseId }?.description
-                                ?: "Scegli",
+                            selected = selectedRefundable?.let {
+                                "${it.expense.description.ifBlank { "Spesa" }} · ${formatCents(it.remainingCents)} rimanenti"
+                            } ?: "Scegli",
                             options = refundable.map {
-                                it.id.toString() to "${it.description.ifBlank { "Spesa" }} · ${formatCents(parseMoneyToCents(it.amount))}"
+                                it.expense.id.toString() to
+                                    "${it.expense.description.ifBlank { "Spesa" }} · ${formatCents(it.remainingCents)} rimanenti"
                             },
                             onSelect = { expenseId = it.toIntOrNull() },
                         )
+                        selectedRefundable?.let {
+                            Text(
+                                "Residuo rimborsabile: ${formatCents(it.remainingCents)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -507,6 +537,15 @@ fun NewCashRequestDialog(
                     onValueChange = { amount = it },
                     label = { Text("Importo") },
                     singleLine = true,
+                    isError = exceedsRemaining,
+                    supportingText = selectedRefundable?.takeIf { exceedsRemaining }?.let { item ->
+                        {
+                            Text(
+                                "L’importo supera il residuo rimborsabile " +
+                                    "(${formatCents(item.remainingCents)}).",
+                            )
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 )
                 OutlinedTextField(
@@ -524,6 +563,9 @@ fun NewCashRequestDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -539,7 +581,9 @@ fun NewCashRequestDialog(
                 },
                 enabled = amountCents > 0 &&
                     accountId != null &&
-                    (kind != "reimbursement" || expenseId != null) &&
+                    (kind != "reimbursement" ||
+                        (selectedRefundable != null &&
+                            amountCents <= selectedRefundable.remainingCents)) &&
                     !saving,
             ) { Text(if (saving) "Invio…" else "Invia") }
         },
@@ -550,6 +594,7 @@ fun NewCashRequestDialog(
 @Composable
 fun InviteDialog(
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onInvite: (String) -> Unit,
 ) {
@@ -570,6 +615,9 @@ fun InviteDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -587,6 +635,7 @@ fun GroupSettingsDialog(
     state: GroupDetailUiState,
     saving: Boolean,
     permanentAdmin: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onSave: (String, Int?) -> Unit,
     onDelete: () -> Unit,
@@ -623,6 +672,9 @@ fun GroupSettingsDialog(
                     TextButton(onClick = onDelete) {
                         Text("Elimina gruppo", color = MaterialTheme.colorScheme.error)
                     }
+                }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
                 }
             }
         },

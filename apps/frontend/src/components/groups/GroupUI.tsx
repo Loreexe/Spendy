@@ -1,15 +1,23 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { NavLink } from "react-router-dom";
 import {
   Banknote,
   CreditCard,
   Wallet,
 } from "lucide-react";
-import type {
-  AccountColor,
-  AccountType,
-  GroupCashRequestStatus,
-  GroupExpenseStatus,
-  GroupShareStatus,
+import {
+  errorText,
+  type AccountColor,
+  type AccountType,
+  type GroupCashRequest,
+  type GroupCashRequestStatus,
+  type GroupExpenseStatus,
+  type GroupShareStatus,
 } from "../../api";
 
 /** Iniziali di un nome, al massimo due lettere. */
@@ -75,40 +83,211 @@ export function AccountAvatar({
   );
 }
 
-export function GroupTabs({
-  groupId,
-  active,
-}: {
-  groupId: number;
-  active: "overview" | "settlements" | "cash" | "members";
-}) {
+export function isAdminRole(role: string | null): boolean {
+  return role === "admin" || role === "permanent_admin";
+}
+
+export function roleLabel(role: string | null): string {
+  if (role === "permanent_admin") return "Admin permanente";
+  if (role === "admin") return "Admin";
+  return "Utente";
+}
+
+export function cashRequestAmounts(request: GroupCashRequest) {
+  const amountCents = Math.round(Number(request.amount) * 100);
+  const paidCents = Math.max(
+    0,
+    Math.round(Number(request.paid_amount ?? "0") * 100),
+  );
+  return {
+    paidCents,
+    paid: paidCents / 100,
+    remaining: Math.max(0, amountCents - paidCents) / 100,
+  };
+}
+
+export function GroupTabs({ groupId }: { groupId: number }) {
   const base = `/groups/${groupId}`;
-  const entries: { key: typeof active; to: string; label: string; end?: boolean }[] =
-    [
-      { key: "overview", to: base, label: "Bacheca", end: true },
-      {
-        key: "settlements",
-        to: `${base}/settlements`,
-        label: "Pareggiamenti",
-      },
-      { key: "cash", to: `${base}/cash`, label: "Cassa" },
-      { key: "members", to: `${base}/members`, label: "Membri" },
-    ];
+  const entries: { to: string; label: string; end?: boolean }[] = [
+    { to: base, label: "Bacheca", end: true },
+    { to: `${base}/settlements`, label: "Pareggiamenti" },
+    { to: `${base}/cash`, label: "Cassa" },
+    { to: `${base}/members`, label: "Membri" },
+  ];
   return (
     <nav className="group-tabs" aria-label="Sezioni del gruppo">
       {entries.map((entry) => (
         <NavLink
-          key={entry.key}
+          key={entry.to}
           to={entry.to}
           end={entry.end}
-          className={() =>
-            `button secondary${active === entry.key ? " active" : ""}`
+          className={({ isActive }) =>
+            `button secondary${isActive ? " active" : ""}`
           }
         >
           {entry.label}
         </NavLink>
       ))}
     </nav>
+  );
+}
+
+/**
+ * Caricamento comune delle pagine gruppo, con errore iniziale e errore di
+ * aggiornamento silenzioso separati (i dati già visibili restano mostrati).
+ */
+export function useGroupLoad<T>({
+  groupId,
+  read,
+  apply,
+  fallbackError,
+  onInvalid,
+}: {
+  groupId: number;
+  read: (groupId: number) => Promise<T>;
+  apply: (data: T) => void;
+  fallbackError: string;
+  onInvalid?: () => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const readRef = useRef(read);
+  const applyRef = useRef(apply);
+  const fallbackRef = useRef(fallbackError);
+  const invalidRef = useRef(onInvalid);
+
+  useEffect(() => {
+    readRef.current = read;
+    applyRef.current = apply;
+    fallbackRef.current = fallbackError;
+    invalidRef.current = onInvalid;
+  });
+
+  const load = useCallback(
+    async (silent = false) => {
+      if (!Number.isFinite(groupId)) {
+        setError("Gruppo non valido.");
+        setLoading(false);
+        invalidRef.current?.();
+        return;
+      }
+      if (!silent) setLoading(true);
+      try {
+        const data = await readRef.current(groupId);
+        applyRef.current(data);
+        setError(null);
+        setRefreshError(null);
+      } catch (err) {
+        const message = errorText(err, fallbackRef.current);
+        if (silent) {
+          setRefreshError(message);
+        } else {
+          setError(message);
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [groupId],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return { loading, error, refreshError, load, setError, setLoading };
+}
+
+export type GroupRunOptions = {
+  fallbackError?: string;
+  onSuccess?: () => void;
+  reload?: () => Promise<unknown>;
+  notify?: (message: string) => void;
+  mapError?: (err: unknown, fallbackMessage: string) => string;
+};
+
+/** Azione di pagina gruppo con stato busy, errore e messaggio condivisi. */
+export function useGroupRunner() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const clearActionState = useCallback(() => {
+    setActionError(null);
+    setMessage(null);
+  }, []);
+
+  const run = useCallback(
+    async (
+      key: string,
+      action: () => Promise<unknown>,
+      success: string,
+      options: GroupRunOptions = {},
+    ): Promise<boolean> => {
+      setBusy(key);
+      setActionError(null);
+      setMessage(null);
+      try {
+        await action();
+        options.onSuccess?.();
+        if (success) {
+          if (options.notify) {
+            options.notify(success);
+          } else {
+            setMessage(success);
+          }
+        }
+        if (options.reload) await options.reload();
+        return true;
+      } catch (err) {
+        const fallback = options.fallbackError ?? "Operazione non riuscita.";
+        setActionError(
+          options.mapError
+            ? options.mapError(err, fallback)
+            : errorText(err, fallback),
+        );
+        return false;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [],
+  );
+
+  return {
+    busy,
+    actionError,
+    message,
+    setActionError,
+    setMessage,
+    clearActionState,
+    run,
+  };
+}
+
+export function GroupRefreshError({
+  message,
+  onRetry,
+}: {
+  message: string | null;
+  onRetry: () => void;
+}) {
+  if (!message) return null;
+  return (
+    <div className="error error-stack" role="alert">
+      <span>{message}</span>
+      <span className="muted small">
+        I dati mostrati sono quelli dell’ultimo caricamento riuscito.
+      </span>
+      <button
+        type="button"
+        className="secondary small-button"
+        onClick={onRetry}
+      >
+        Riprova
+      </button>
+    </div>
   );
 }
 

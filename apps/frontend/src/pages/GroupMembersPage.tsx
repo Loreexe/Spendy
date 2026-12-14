@@ -1,6 +1,4 @@
 import {
-  useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -9,7 +7,6 @@ import {
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api,
-  errorText,
   type Account,
   type GroupDetail,
   type GroupInvitation,
@@ -19,17 +16,17 @@ import { useAuth } from "../auth";
 import { ConfirmModal } from "../components/ConfirmModal";
 import {
   GroupPageSkeleton,
+  GroupRefreshError,
   GroupTabs,
   MemberAvatar,
   avatarTone,
+  isAdminRole,
+  useGroupLoad,
+  useGroupRunner,
 } from "../components/groups/GroupUI";
 import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
 import { formatDateTime } from "../format";
-
-function isAdminRole(role: string | null): boolean {
-  return role === "admin" || role === "permanent_admin";
-}
 
 type ConfirmState =
   | { kind: "remove"; member: GroupMember }
@@ -47,11 +44,6 @@ export function GroupMembersPage() {
   const [group, setGroup] = useState<GroupDetail | null>(null);
   const [invitations, setInvitations] = useState<GroupInvitation[]>([]);
   const [personalAccounts, setPersonalAccounts] = useState<Account[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [inviteInput, setInviteInput] = useState("");
   const [confirmState, setConfirmState] = useState<ConfirmState>(null);
   const [groupName, setGroupName] = useState("");
@@ -64,13 +56,26 @@ export function GroupMembersPage() {
   });
   const loadedGroupIdRef = useRef<number | null>(null);
 
-  const load = useCallback(
-    async (silent = false) => {
-      if (!Number.isFinite(groupId)) {
-        setError("Gruppo non valido.");
-        setLoading(false);
-        return;
+  const { loading, error, refreshError, load } = useGroupLoad({
+    groupId,
+    read: async (id) => {
+      const [groupData, accountData] = await Promise.all([
+        api.group(id),
+        api.accounts(),
+      ]);
+      let invitationData: { invitations: GroupInvitation[] } = {
+        invitations: [],
+      };
+      if (isAdminRole(groupData.role)) {
+        try {
+          invitationData = await api.groupInvitationsForGroup(id);
+        } catch {
+          invitationData = { invitations: [] };
+        }
       }
+      return { groupData, accountData, invitationData };
+    },
+    apply: ({ groupData, accountData, invitationData }) => {
       if (loadedGroupIdRef.current !== groupId) {
         loadedGroupIdRef.current = groupId;
         dirtyRef.current = {
@@ -79,67 +84,49 @@ export function GroupMembersPage() {
           personalAccount: false,
         };
       }
-      if (!silent) setLoading(true);
-      try {
-        const [groupData, accountData] = await Promise.all([
-          api.group(groupId),
-          api.accounts(),
-        ]);
-        setGroup(groupData);
-        const activePersonal = accountData.accounts.filter(
-          (account) => !account.archived,
-        );
-        setPersonalAccounts(activePersonal);
-        if (!dirtyRef.current.groupName) {
-          setGroupName(groupData.name);
-        }
-        const activeGroupAccounts = groupData.accounts.filter(
-          (account) => !account.archived,
-        );
-        if (!dirtyRef.current.defaultAccount) {
-          setDefaultAccountId(
-            activeGroupAccounts.some(
-              (account) => account.id === groupData.default_account?.id,
-            )
-              ? String(groupData.default_account?.id)
-              : "",
-          );
-        }
-        const own = groupData.members.find(
-          (member) => member.user === user?.id && member.is_active,
-        );
-        if (!dirtyRef.current.personalAccount) {
-          setPersonalAccountId(
-            activePersonal.some(
-              (account) => account.id === own?.personal_account,
-            )
-              ? String(own?.personal_account)
-              : "",
-          );
-        }
-        if (isAdminRole(groupData.role)) {
-          try {
-            const invitationData = await api.groupInvitationsForGroup(groupId);
-            setInvitations(invitationData.invitations);
-          } catch {
-            setInvitations([]);
-          }
-        } else {
-          setInvitations([]);
-        }
-        setError(null);
-      } catch (err) {
-        setError(errorText(err, "Caricamento dei membri non riuscito."));
-      } finally {
-        if (!silent) setLoading(false);
+      setGroup(groupData);
+      const activePersonal = accountData.accounts.filter(
+        (account) => !account.archived,
+      );
+      setPersonalAccounts(activePersonal);
+      if (!dirtyRef.current.groupName) {
+        setGroupName(groupData.name);
       }
+      const activeGroupAccounts = groupData.accounts.filter(
+        (account) => !account.archived,
+      );
+      if (!dirtyRef.current.defaultAccount) {
+        setDefaultAccountId(
+          activeGroupAccounts.some(
+            (account) => account.id === groupData.default_account?.id,
+          )
+            ? String(groupData.default_account?.id)
+            : "",
+        );
+      }
+      const own = groupData.members.find(
+        (member) => member.user === user?.id && member.is_active,
+      );
+      if (!dirtyRef.current.personalAccount) {
+        setPersonalAccountId(
+          activePersonal.some(
+            (account) => account.id === own?.personal_account,
+          )
+            ? String(own?.personal_account)
+            : "",
+        );
+      }
+      setInvitations(invitationData.invitations);
     },
-    [groupId, user?.id],
-  );
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+    fallbackError: "Caricamento dei membri non riuscito.",
+  });
+  const {
+    busy,
+    actionError,
+    message,
+    setActionError,
+    run,
+  } = useGroupRunner();
 
   const ownMember = useMemo(
     () =>
@@ -160,73 +147,49 @@ export function GroupMembersPage() {
     setConfirmState(state);
   }
 
-  async function run(
-    key: string,
-    action: () => Promise<unknown>,
-    success: string,
-    onSuccess?: () => void,
-  ): Promise<boolean> {
-    setBusy(key);
-    setActionError(null);
-    setMessage(null);
-    try {
-      await action();
-      onSuccess?.();
-      setMessage(success);
-      setConfirmState(null);
-      await load(true);
-      return true;
-    } catch (err) {
-      setActionError(errorText(err, "Operazione non riuscita."));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function invite(event: FormEvent) {
     event.preventDefault();
     const value = inviteInput.trim();
     if (!value) return;
-    setBusy("invite");
-    setActionError(null);
-    setMessage(null);
-    try {
-      await api.inviteGroupMember(
-        groupId,
-        value.includes("@") ? { email: value } : { username: value },
-      );
-      notify("Invito inviato.");
-      setInviteInput("");
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Invito non riuscito."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "invite",
+      () =>
+        api.inviteGroupMember(
+          groupId,
+          value.includes("@") ? { email: value } : { username: value },
+        ),
+      "Invito inviato.",
+      {
+        notify,
+        fallbackError: "Invito non riuscito.",
+        onSuccess: () => setInviteInput(""),
+        reload: () => load(true),
+      },
+    );
   }
 
   async function saveGroup(event: FormEvent) {
     event.preventDefault();
-    setBusy("group");
-    setActionError(null);
-    setMessage(null);
-    try {
-      await api.updateGroup(groupId, {
-        name: groupName.trim(),
-        default_account_id: defaultAccountId
-          ? Number(defaultAccountId)
-          : null,
-      });
-      dirtyRef.current.groupName = false;
-      dirtyRef.current.defaultAccount = false;
-      notify("Gruppo aggiornato.");
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Salvataggio non riuscito."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "group",
+      () =>
+        api.updateGroup(groupId, {
+          name: groupName.trim(),
+          default_account_id: defaultAccountId
+            ? Number(defaultAccountId)
+            : null,
+        }),
+      "Gruppo aggiornato.",
+      {
+        notify,
+        fallbackError: "Salvataggio non riuscito.",
+        onSuccess: () => {
+          dirtyRef.current.groupName = false;
+          dirtyRef.current.defaultAccount = false;
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   async function savePersonalAccount(event: FormEvent) {
@@ -241,8 +204,11 @@ export function GroupMembersPage() {
             : null,
         }),
       "Conto personale aggiornato.",
-      () => {
-        dirtyRef.current.personalAccount = false;
+      {
+        onSuccess: () => {
+          dirtyRef.current.personalAccount = false;
+        },
+        reload: () => load(true),
       },
     );
   }
@@ -254,12 +220,20 @@ export function GroupMembersPage() {
         `remove-${confirmState.member.id}`,
         () => api.removeGroupMember(groupId, confirmState.member.id),
         "Membro rimosso.",
+        {
+          onSuccess: () => setConfirmState(null),
+          reload: () => load(true),
+        },
       );
     } else if (confirmState.kind === "transfer") {
       void run(
         `transfer-${confirmState.member.id}`,
         () => api.transferGroupAdmin(groupId, confirmState.member.id),
         "Ruolo di admin permanente trasferito.",
+        {
+          onSuccess: () => setConfirmState(null),
+          reload: () => load(true),
+        },
       );
     } else if (confirmState.kind === "leave") {
       void (async () => {
@@ -267,6 +241,7 @@ export function GroupMembersPage() {
           "leave",
           () => api.leaveGroup(groupId),
           "Hai lasciato il gruppo.",
+          { onSuccess: () => setConfirmState(null) },
         );
         if (ok) navigate("/groups");
       })();
@@ -276,6 +251,7 @@ export function GroupMembersPage() {
           "delete",
           () => api.deleteGroup(groupId),
           "Gruppo eliminato.",
+          { onSuccess: () => setConfirmState(null) },
         );
         if (ok) navigate("/groups");
       })();
@@ -352,7 +328,12 @@ export function GroupMembersPage() {
         </Link>
       </section>
 
-      <GroupTabs groupId={group.id} active="members" />
+      <GroupTabs groupId={group.id} />
+
+      <GroupRefreshError
+        message={refreshError}
+        onRetry={() => void load(true)}
+      />
 
       {message && <InlineMessage>{message}</InlineMessage>}
       {actionError && <InlineMessage tone="error">{actionError}</InlineMessage>}
@@ -397,6 +378,7 @@ export function GroupMembersPage() {
                         <div className="group-share-actions">
                           {canChangeRole && (
                             <select
+                              aria-label={`Ruolo di ${member.display_name}`}
                               value={member.role}
                               onChange={(event) =>
                                 void run(
@@ -412,6 +394,7 @@ export function GroupMembersPage() {
                                       },
                                     ),
                                   "Ruolo aggiornato.",
+                                  { reload: () => load(true) },
                                 )
                               }
                               disabled={busy === `role-${member.id}`}
@@ -511,6 +494,7 @@ export function GroupMembersPage() {
                                   invitation.id,
                                 ),
                               "Invito revocato.",
+                              { reload: () => load(true) },
                             )
                           }
                         >

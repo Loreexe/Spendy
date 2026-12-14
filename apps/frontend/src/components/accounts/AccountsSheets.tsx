@@ -1,9 +1,12 @@
+import { useMemo } from "react";
 import { Archive, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import type { Account } from "../../api";
 import { money } from "../../format";
 import {
   accountMaterial,
+  accountMaterials,
   accountTypeLabel,
+  lastUsedContext,
   lastUsedLabel,
 } from "./materials";
 import { ModalFrame } from "./ModalFrame";
@@ -26,6 +29,9 @@ export function AccountListSheet({
   onOpenArchived: () => void;
   onClose: () => void;
 }) {
+  const materials = useMemo(() => accountMaterials(accounts), [accounts]);
+  const dayContext = lastUsedContext();
+
   return (
     <ModalFrame
       label="Tutti i conti"
@@ -55,14 +61,17 @@ export function AccountListSheet({
                 aria-current={account.id === selectedId ? "true" : undefined}
               >
                 <i
-                  className={`accounts-dot acc-mat-${accountMaterial(account, accounts)}`}
+                  className={`accounts-dot acc-mat-${
+                    materials.get(account.id) ??
+                    accountMaterial(account, accounts)
+                  }`}
                   aria-hidden="true"
                 />
                 <span className="accounts-sheet-text">
                   <strong>{account.name}</strong>
                   <small>
                     {accountTypeLabel(account)} ·{" "}
-                    {lastUsedLabel(account.last_used_at)}
+                    {lastUsedLabel(account.last_used_at, dayContext)}
                   </small>
                 </span>
                 <span className="accounts-sheet-balance tnum">

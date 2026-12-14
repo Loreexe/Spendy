@@ -1,7 +1,10 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Ref,
@@ -12,7 +15,11 @@ import { money } from "../../format";
 import { AccountArt } from "./AccountArt";
 import {
   accountMaterial,
+  accountMaterials,
   accountTypeLabel,
+  distributionLabel,
+  distributionSlices,
+  lastUsedContext,
   lastUsedLabel,
 } from "./materials";
 
@@ -173,14 +180,58 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
 ) {
   const reducedMotion = useReducedMotion();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const selectedIdRef = useRef<number | null>(selectedId);
-  const activeRef = useRef(-1);
+  const initialIndex = Math.max(
+    0,
+    accounts.findIndex((account) => account.id === selectedId),
+  );
+  const activeRef = useRef(initialIndex);
+  const lastProgressRef = useRef(initialIndex);
   const frameRef = useRef<number | null>(null);
   const recenteringRef = useRef(false);
-  const [progress, setProgress] = useState(0);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(initialIndex);
   selectedIdRef.current = selectedId;
   const circular = accounts.length > 1;
+
+  const materials = useMemo(() => accountMaterials(accounts), [accounts]);
+  const slices = useMemo(
+    () => distributionSlices(accounts, materials, total),
+    [accounts, materials, total],
+  );
+  const distribution = useMemo(
+    () => distributionLabel(accounts),
+    [accounts],
+  );
+
+  // Aggiorna le carte con stili imperativi: durante lo scroll non serve
+  // alcun setState per frame, solo quando cambia il conto attivo.
+  const applyProgress = useCallback(
+    (value: number) => {
+      lastProgressRef.current = value;
+      const count = accounts.length;
+      if (count === 0) return;
+      const floor = Math.floor(value);
+      const current = ((floor % count) + count) % count;
+      const fraction = value - floor;
+      const active = ((activeRef.current % count) + count) % count;
+      for (let index = 0; index < count; index += 1) {
+        const node = cardRefs.current[index];
+        if (!node) continue;
+        const visual = reducedMotion
+          ? reducedCardVisual(index, active, count)
+          : cardVisual(index, current, fraction, count);
+        node.style.transform = visual.transform;
+        node.style.zIndex = String(visual.zIndex);
+        node.style.filter = visual.filter;
+      }
+    },
+    [accounts.length, reducedMotion],
+  );
+
+  useLayoutEffect(() => {
+    applyProgress(lastProgressRef.current);
+  }, [accounts, activeIndex, applyProgress]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -195,7 +246,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
     );
     activeRef.current = preferred;
     scroller.scrollTo({ top: positionFor(preferred) * STEP, behavior: "auto" });
-    setProgress(preferred);
+    applyProgress(preferred);
     setActiveIndex(preferred);
     if (accounts[preferred].id !== selectedIdRef.current) {
       onSelect(accounts[preferred].id);
@@ -232,12 +283,12 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       });
     };
     const publish = (index: number) => {
-      setProgress(index);
       if (index !== activeRef.current) {
         activeRef.current = index;
         setActiveIndex(index);
         onSelect(accounts[index].id);
       }
+      applyProgress(index);
     };
     const settle = () => {
       clearSettleTimer();
@@ -272,7 +323,8 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       const next = wrap
         ? (base + (under ? 1 : 0)) % count
         : Math.min(count - 1, Math.max(0, base + (under ? 1 : 0)));
-      setProgress(wrap ? offset : Math.min(count - 1, Math.max(0, offset)));
+      const value = wrap ? offset : Math.min(count - 1, Math.max(0, offset));
+      applyProgress(value);
       if (next !== activeRef.current) {
         activeRef.current = next;
         setActiveIndex(next);
@@ -325,7 +377,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       scroller.style.scrollSnapType = "";
       recenteringRef.current = false;
     };
-  }, [accounts, onSelect, reducedMotion]);
+  }, [accounts, applyProgress, onSelect, reducedMotion]);
 
   const goTo = (index: number) => {
     const scroller = scrollRef.current;
@@ -340,27 +392,21 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
       behavior: reduce ? "auto" : "smooth",
     });
     if (reduce) {
-      setProgress(target);
       if (target !== activeRef.current) {
         activeRef.current = target;
         setActiveIndex(target);
         onSelect(accounts[target].id);
       }
+      applyProgress(target);
     }
   };
 
   useImperativeHandle(ref, () => ({ goTo }));
 
   const active = accounts[Math.min(activeIndex, accounts.length - 1)];
-  const material = accountMaterial(active, accounts);
-  const progressFloor = Math.floor(progress);
-  const current = ((progressFloor % accounts.length) + accounts.length) % accounts.length;
-  const fraction = progress - progressFloor;
-  const distribution = accounts
-    .map((account) => `${account.name} ${money(account.balance)}`)
-    .join(". ");
-  const share = (account: Account) =>
-    total > 0 ? (Number(account.balance || 0) / total) * 100 : 0;
+  const activeMaterial =
+    materials.get(active.id) ?? accountMaterial(active, accounts);
+  const dayContext = lastUsedContext();
 
   return (
     <div className="accounts-deck">
@@ -383,7 +429,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
         <div className="accounts-deck-tail" aria-hidden="true" />
       </div>
 
-      <div className={`accounts-deck-stage acc-mat-${material}`}>
+      <div className={`accounts-deck-stage acc-mat-${activeMaterial}`}>
         <h1 className="visually-hidden">Conti</h1>
         <div className="accounts-deck-summary">
           <div className="accounts-deck-summary-row">
@@ -407,11 +453,11 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
             role="img"
             aria-label={`Distribuzione dei saldi attivi: ${distribution}`}
           >
-            {accounts.map((account) => (
+            {slices.map((slice) => (
               <span
-                key={account.id}
-                className={`accounts-seg acc-mat-${accountMaterial(account, accounts)}`}
-                style={{ width: `${share(account)}%` }}
+                key={slice.account.id}
+                className={`accounts-seg acc-mat-${slice.material}`}
+                style={{ width: `${slice.width}%` }}
               />
             ))}
           </div>
@@ -420,29 +466,25 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
         <div className="accounts-deck-aura" aria-hidden="true" />
 
         <div className="accounts-deck-cards">
-          {accounts.map((account, index) => {
-            const visual = reducedMotion
-              ? reducedCardVisual(index, activeIndex, accounts.length)
-              : cardVisual(index, current, fraction, accounts.length);
-            return (
-              <div
-                className="accounts-deck-card"
-                key={account.id}
-                aria-hidden="true"
-                style={{
-                  transform: visual.transform,
-                  zIndex: visual.zIndex,
-                  filter: visual.filter,
-                }}
-              >
-                <AccountArt
-                  account={account}
-                  material={accountMaterial(account, accounts)}
-                  bare
-                />
-              </div>
-            );
-          })}
+          {accounts.map((account, index) => (
+            <div
+              className="accounts-deck-card"
+              key={account.id}
+              ref={(node) => {
+                cardRefs.current[index] = node;
+              }}
+              aria-hidden="true"
+            >
+              <AccountArt
+                account={account}
+                material={
+                  materials.get(account.id) ??
+                  accountMaterial(account, accounts)
+                }
+                bare
+              />
+            </div>
+          ))}
         </div>
 
         <div className="accounts-deck-info-wrap">
@@ -450,7 +492,7 @@ export const AccountsDeck = forwardRef(function AccountsDeck(
             <p className="accounts-deck-name">{active.name}</p>
             <p className="accounts-deck-amount tnum">{money(active.balance)}</p>
             <p className="accounts-deck-last">
-              Ultimo utilizzo · {lastUsedLabel(active.last_used_at)}
+              Ultimo utilizzo · {lastUsedLabel(active.last_used_at, dayContext)}
             </p>
             <div className="accounts-deck-actions">
               <button

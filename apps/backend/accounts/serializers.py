@@ -38,7 +38,7 @@ class UserSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_has_avatar(self, obj: User) -> bool:
-        return obj.avatar is not None
+        return bool(obj.has_avatar)
 
     def get_display_name(self, obj: User) -> str:
         return obj.get_full_name()

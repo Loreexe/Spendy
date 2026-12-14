@@ -66,6 +66,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -140,10 +142,14 @@ class GroupsViewModel @Inject constructor(
                 _state.update { it.copy(error = null) }
             }
             val previous = _state.value
-            val meResult = repository.me()
+            // Profilo e elenco gruppi partono insieme, così si risparmia un
+            // giro di rete rispetto alla sequenza precedente.
+            val meAsync = async { repository.me() }
+            val groupsAsync = async { repository.groups() }
+            val meResult = meAsync.await()
             meResult.onSuccess { user -> lastMeId = user?.id ?: lastMeId }
             val meId = meResult.getOrNull()?.id ?: lastMeId
-            val groupsResult = repository.groups()
+            val groupsResult = groupsAsync.await()
             if (!gate.isCurrent(request)) return@launch
             if (groupsResult.isFailure) {
                 val message = groupsResult.exceptionOrNull()?.message
@@ -176,14 +182,28 @@ class GroupsViewModel @Inject constructor(
                 newErrors["Profilo"] = it.message ?: "Profilo non aggiornato."
             }
             coroutineScope {
-                val invitationsAsync = async { repository.invitations() }
-                val notificationsAsync = async { repository.notifications() }
+                // Concorrenza limitata: al massimo 4 richieste gruppi in volo
+                // invece di 2N+2 tutte insieme; dettaglio e spese di ogni
+                // gruppo viaggiano in parallelo tra loro.
+                val limit = Semaphore(4)
+                val invitationsAsync = async {
+                    limit.withPermit { repository.invitations() }
+                }
+                val notificationsAsync = async {
+                    limit.withPermit { repository.notifications() }
+                }
                 val cardsAsync = summaries.map { group ->
                     async {
                         val localErrors = mutableMapOf<String, String>()
                         val prev = previousById[group.id]
-                        val detailResult = repository.group(group.id)
-                        val expensesResult = repository.expenses(group.id)
+                        val detailAsync = async {
+                            limit.withPermit { repository.group(group.id) }
+                        }
+                        val expensesAsync = async {
+                            limit.withPermit { repository.expenses(group.id) }
+                        }
+                        val detailResult = detailAsync.await()
+                        val expensesResult = expensesAsync.await()
                         val detail = GroupLoadPolicy.merge(
                             previous = prev?.detail,
                             result = detailResult,
@@ -271,7 +291,7 @@ class GroupsViewModel @Inject constructor(
     }
     fun closeCreate() {
         if (_state.value.saving) return
-        _state.update { it.copy(createOpen = false) }
+        _state.update { it.copy(createOpen = false, actionError = null) }
     }
 
     fun createGroup(name: String) {
@@ -289,7 +309,6 @@ class GroupsViewModel @Inject constructor(
                     _state.update {
                         it.copy(
                             saving = false,
-                            createOpen = false,
                             actionError = error.message ?: "Creazione non riuscita.",
                         )
                     }
@@ -303,7 +322,11 @@ class GroupsViewModel @Inject constructor(
             repository.acceptInvitation(invitation.id)
                 .onSuccess {
                     _state.update {
-                        it.copy(saving = false, message = "Invito accettato.")
+                        it.copy(
+                            saving = false,
+                            message = "Invito accettato.",
+                            invitations = it.invitations.filterNot { inv -> inv.id == invitation.id },
+                        )
                     }
                     loadInternal(showLoading = false)
                 }
@@ -324,9 +347,12 @@ class GroupsViewModel @Inject constructor(
             repository.declineInvitation(invitation.id)
                 .onSuccess {
                     _state.update {
-                        it.copy(saving = false, message = "Invito rifiutato.")
+                        it.copy(
+                            saving = false,
+                            message = "Invito rifiutato.",
+                            invitations = it.invitations.filterNot { inv -> inv.id == invitation.id },
+                        )
                     }
-                    loadInternal(showLoading = false)
                 }
                 .onFailure { error ->
                     _state.update {
@@ -342,7 +368,20 @@ class GroupsViewModel @Inject constructor(
     fun markNotificationsRead() {
         viewModelScope.launch {
             repository.markNotificationsRead()
-                .onSuccess { loadInternal(showLoading = false) }
+                .onSuccess {
+                    // Aggiornamento locale: niente reload completo della lista.
+                    _state.update { current ->
+                        current.copy(
+                            notifications = current.notifications.map { notification ->
+                                if (notification.isRead) {
+                                    notification
+                                } else {
+                                    notification.copy(isRead = true)
+                                }
+                            },
+                        )
+                    }
+                }
                 .onFailure { error ->
                     _state.update {
                         it.copy(actionError = error.message ?: "Operazione non riuscita.")
@@ -615,6 +654,7 @@ fun GroupsScreen(
     if (state.createOpen) {
         CreateGroupDialog(
             saving = state.saving,
+            error = state.actionError,
             onDismiss = viewModel::closeCreate,
             onCreate = { name -> viewModel.createGroup(name) },
         )
@@ -715,6 +755,8 @@ fun BetaNotice() {
     }
 }
 
+private val AvatarSeparators = Regex("[\\s._@-]+")
+
 @Composable
 fun GroupAvatar(name: String, size: Int = 42) {
     val index = Math.floorMod(name.hashCode(), 3)
@@ -736,7 +778,7 @@ fun GroupAvatar(name: String, size: Int = 42) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            initials(name),
+            remember(name) { initials(name) },
             color = content,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
@@ -745,7 +787,7 @@ fun GroupAvatar(name: String, size: Int = 42) {
 }
 
 private fun initials(name: String): String {
-    val parts = name.trim().split(Regex("[\\s._@-]+")).filter { it.isNotBlank() }
+    val parts = name.trim().split(AvatarSeparators).filter { it.isNotBlank() }
     return parts.take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }
         .joinToString("")
         .ifBlank { "?" }
@@ -796,12 +838,13 @@ fun GroupCard(
 @Composable
 private fun CreateGroupDialog(
     saving: Boolean,
+    error: String? = null,
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Nuovo gruppo") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -816,6 +859,9 @@ private fun CreateGroupDialog(
                     label = { Text("Nome del gruppo") },
                     singleLine = true,
                 )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {

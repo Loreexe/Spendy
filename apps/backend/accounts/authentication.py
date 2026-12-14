@@ -32,6 +32,7 @@ class DeviceTokenAuthentication(BaseAuthentication):
 
         token = (
             DeviceToken.objects.select_related("user")
+            .defer("user__avatar")
             .filter(key_hash=DeviceToken.hash_key(raw_key), revoked_at__isnull=True)
             .first()
         )

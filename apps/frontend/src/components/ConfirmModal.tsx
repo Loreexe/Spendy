@@ -1,7 +1,5 @@
-import { useEffect, useId, useRef } from "react";
-
-const FOCUSABLE =
-  'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { useId, useRef } from "react";
+import { useModalBehavior } from "./useModalBehavior";
 
 export function ConfirmModal({
   title,
@@ -29,55 +27,12 @@ export function ConfirmModal({
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const backdropPointerDownRef = useRef(false);
 
-  // Focus iniziale su "Annulla" e ripristino sull'elemento precedente.
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    const cancel = cancelRef.current;
-    if (cancel && !cancel.disabled) {
-      cancel.focus();
-    } else {
-      dialogRef.current?.focus();
-    }
-    return () => {
-      previous?.focus?.();
-    };
-  }, []);
-
-  // Esc chiude (tranne durante un'operazione in corso); Tab e Shift+Tab ciclano dentro la finestra.
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (!busy) onCancel();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const dialog = dialogRef.current;
-      if (!dialog) return;
-      const focusables = Array.from(
-        dialog.querySelectorAll<HTMLElement>(FOCUSABLE),
-      ).filter((element) => element.offsetParent !== null);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !dialog.contains(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onCancel, busy]);
+  useModalBehavior({
+    dialogRef,
+    onClose: onCancel,
+    dismissible: !busy,
+    initialFocusRef: cancelRef,
+  });
 
   return (
     <div

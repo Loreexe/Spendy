@@ -24,7 +24,7 @@ function SavingsCard({
 }: {
   savings: SavingsAccount;
   accounts: Account[];
-  onChanged: () => Promise<void>;
+  onChanged: () => Promise<boolean>;
   report: (message: string | null, error: string | null) => void;
 }) {
   const [direction, setDirection] = useState<"in" | "out">("in");
@@ -69,11 +69,13 @@ function SavingsCard({
             },
       );
       setAmount("");
-      await onChanged();
-      report(
-        direction === "in" ? "Versamento registrato." : "Prelievo registrato.",
-        null,
-      );
+      const refreshed = await onChanged();
+      if (refreshed) {
+        report(
+          direction === "in" ? "Versamento registrato." : "Prelievo registrato.",
+          null,
+        );
+      }
     } catch (err) {
       report(null, err instanceof Error ? err.message : "Operazione non riuscita.");
     } finally {
@@ -101,8 +103,10 @@ function SavingsCard({
             );
         },
       });
-      await onChanged();
-      report("Salvadanaio eliminato; il saldo residuo è stato trasferito.", null);
+      const refreshed = await onChanged();
+      if (refreshed) {
+        report("Salvadanaio eliminato; il saldo residuo è stato trasferito.", null);
+      }
     } catch (err) {
       report(null, err instanceof Error ? err.message : "Eliminazione non riuscita.");
     } finally {
@@ -188,35 +192,45 @@ export function SavingsPage() {
   const [name, setName] = useState("");
   const [backingAccount, setBackingAccount] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [savingsData, accountsData] = await Promise.all([
-        api.savings(),
-        api.accounts(),
-      ]);
-      setSavings(savingsData.savings);
-      const active = accountsData.accounts.filter((account) => !account.archived);
-      setAccounts(active);
-      if (!backingAccount && active[0]) {
-        setBackingAccount(String(active[0].id));
+  const load = useCallback(
+    async ({ silent = false }: { silent?: boolean } = {}): Promise<boolean> => {
+      if (silent) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const [savingsData, accountsData] = await Promise.all([
+          api.savings(),
+          api.accounts(),
+        ]);
+        setSavings(savingsData.savings);
+        const active = accountsData.accounts.filter((account) => !account.archived);
+        setAccounts(active);
+        setBackingAccount((current) =>
+          active.some((account) => String(account.id) === current)
+            ? current
+            : String(active[0]?.id ?? ""),
+        );
+        setError(null);
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Caricamento non riuscito.");
+        return false;
+      } finally {
+        if (silent) setRefreshing(false);
+        else setLoading(false);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Caricamento non riuscito.");
-    } finally {
-      setLoading(false);
-    }
-  }, [backingAccount]);
+    },
+    [],
+  );
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
@@ -229,8 +243,8 @@ export function SavingsPage() {
         backing_account: Number(backingAccount),
       });
       setName("");
-      setMessage("Salvadanaio creato.");
-      await load();
+      const refreshed = await load({ silent: true });
+      if (refreshed) setMessage("Salvadanaio creato.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Creazione non riuscita.");
     } finally {
@@ -249,8 +263,23 @@ export function SavingsPage() {
         </div>
       </section>
 
+      <span className="visually-hidden" role="status">
+        {refreshing ? "Aggiornamento dei salvadanai in corso…" : ""}
+      </span>
       {message && <p className="notice success">{message}</p>}
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <div className="error error-stack" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="secondary small-button"
+            onClick={() => void load({ silent: true })}
+            disabled={refreshing}
+          >
+            Riprova
+          </button>
+        </div>
+      )}
 
       <div className="two-columns matched">
         <section className="card">
@@ -292,7 +321,10 @@ export function SavingsPage() {
           )}
         </section>
 
-        <section className="card scroll-list">
+        <section
+          className="card scroll-list"
+          aria-busy={refreshing || undefined}
+        >
           <h2>I tuoi salvadanai ({savings.length})</h2>
           {savings.length === 0 ? (
             <EmptyState
@@ -317,7 +349,7 @@ export function SavingsPage() {
                   key={item.id}
                   savings={item}
                   accounts={accounts}
-                  onChanged={load}
+                  onChanged={() => load({ silent: true })}
                   report={(nextMessage, nextError) => {
                     setMessage(nextMessage);
                     setError(nextError);

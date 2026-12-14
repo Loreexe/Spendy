@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -6,7 +6,6 @@ import {
 } from "lucide-react";
 import {
   api,
-  errorText,
   type GroupCashRequest,
   type GroupDetail,
   type GroupExpense,
@@ -17,38 +16,21 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import {
   AccountAvatar,
   GroupPageSkeleton,
+  GroupRefreshError,
   GroupTabs,
   MemberAvatar,
   avatarTone,
   cashBadgeClass,
+  cashRequestAmounts,
   expenseBadgeClass,
+  isAdminRole,
+  roleLabel,
+  useGroupLoad,
+  useGroupRunner,
 } from "../components/groups/GroupUI";
 import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
 import { formatDate, formatDateTime, money, signedMoney } from "../format";
-
-function roleLabel(role: string | null): string {
-  if (role === "permanent_admin") return "Admin permanente";
-  if (role === "admin") return "Admin";
-  return "Utente";
-}
-
-function isAdminRole(role: string | null): boolean {
-  return role === "admin" || role === "permanent_admin";
-}
-
-function cashRequestAmounts(request: GroupCashRequest) {
-  const amountCents = Math.round(Number(request.amount) * 100);
-  const paidCents = Math.max(
-    0,
-    Math.round(Number(request.paid_amount ?? "0") * 100),
-  );
-  return {
-    paidCents,
-    paid: paidCents / 100,
-    remaining: Math.max(0, amountCents - paidCents) / 100,
-  };
-}
 
 type FeedEntry =
   | { kind: "expense"; at: string; expense: GroupExpense }
@@ -64,57 +46,40 @@ export function GroupDetailPage() {
   const [expenses, setExpenses] = useState<GroupExpense[]>([]);
   const [settlements, setSettlements] = useState<GroupSettlement[]>([]);
   const [cashRequests, setCashRequests] = useState<GroupCashRequest[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GroupExpense | null>(null);
   const [reduceAmounts, setReduceAmounts] = useState<Record<number, string>>({});
-
-  const load = useCallback(
-    async (silent = false) => {
-      if (!Number.isFinite(groupId)) {
-        setError("Gruppo non valido.");
-        setLoading(false);
-        return;
-      }
-      if (!silent) setLoading(true);
-      try {
-        const [groupData, expensesData, settlementsData, cashData] =
-          await Promise.all([
-            api.group(groupId),
-            api.groupExpenses(groupId),
-            api.groupSettlements(groupId),
-            api.groupCashRequests(groupId),
-          ]);
-        setGroup(groupData);
-        setExpenses(expensesData.expenses);
-        setSettlements(settlementsData.settlements);
-        setCashRequests(cashData.requests);
-        setError(null);
-        setRefreshError(null);
-      } catch (err) {
-        const message = errorText(
-          err,
-          "Caricamento del gruppo non riuscito.",
-        );
-        if (silent) {
-          setRefreshError(message);
-        } else {
-          setError(message);
-        }
-      } finally {
-        if (!silent) setLoading(false);
-      }
+  const { loading, error, refreshError, load } = useGroupLoad({
+    groupId,
+    read: async (id) => {
+      const [groupData, expensesData, settlementsData, cashData] =
+        await Promise.all([
+          api.group(id),
+          api.groupExpenses(id),
+          api.groupSettlements(id),
+          api.groupCashRequests(id),
+        ]);
+      return {
+        groupData,
+        expenses: expensesData.expenses,
+        settlements: settlementsData.settlements,
+        cashRequests: cashData.requests,
+      };
     },
-    [groupId],
-  );
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+    apply: (data) => {
+      setGroup(data.groupData);
+      setExpenses(data.expenses);
+      setSettlements(data.settlements);
+      setCashRequests(data.cashRequests);
+    },
+    fallbackError: "Caricamento del gruppo non riuscito.",
+  });
+  const {
+    busy,
+    actionError,
+    message,
+    setActionError,
+    run,
+  } = useGroupRunner();
 
   const ownMember = useMemo(
     () =>
@@ -207,30 +172,19 @@ export function GroupDetailPage() {
       });
   }, [group, ownMember]);
 
-  async function run(
+  function runReload(
     key: string,
     action: () => Promise<unknown>,
     success: string,
   ) {
-    setBusy(key);
-    setActionError(null);
-    setMessage(null);
-    try {
-      await action();
-      setMessage(success);
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Operazione non riuscita."));
-    } finally {
-      setBusy(null);
-    }
+    return run(key, action, success, { reload: () => load(true) });
   }
 
   async function respondShare(
     shareId: number,
     status: "accepted" | "rejected",
   ) {
-    await run(
+    await runReload(
       `share-${shareId}`,
       () => api.respondGroupShare(groupId, shareId, status),
       status === "accepted" ? "Quota accettata." : "Quota rifiutata.",
@@ -242,7 +196,7 @@ export function GroupDetailPage() {
     resolution: "accept" | "reduce" | "cancel",
   ) {
     const amount = reduceAmounts[shareId]?.trim();
-    await run(
+    await runReload(
       `resolve-${shareId}`,
       () => api.resolveGroupShare(groupId, shareId, resolution, amount || null),
       resolution === "cancel"
@@ -255,18 +209,17 @@ export function GroupDetailPage() {
 
   async function removeExpense() {
     if (!deleteTarget) return;
-    setBusy("delete-expense");
-    setActionError(null);
-    try {
-      await api.deleteGroupExpense(groupId, deleteTarget.id);
-      setDeleteTarget(null);
-      notify("Spesa eliminata.");
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Eliminazione non riuscita."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "delete-expense",
+      () => api.deleteGroupExpense(groupId, deleteTarget.id),
+      "Spesa eliminata.",
+      {
+        notify,
+        fallbackError: "Eliminazione non riuscita.",
+        onSuccess: () => setDeleteTarget(null),
+        reload: () => load(true),
+      },
+    );
   }
 
   if (loading) return <GroupPageSkeleton />;
@@ -312,23 +265,12 @@ export function GroupDetailPage() {
         </div>
       </section>
 
-      <GroupTabs groupId={group.id} active="overview" />
+      <GroupTabs groupId={group.id} />
 
-      {refreshError && (
-        <div className="error error-stack" role="alert">
-          <span>{refreshError}</span>
-          <span className="muted small">
-            I dati mostrati sono quelli dell’ultimo caricamento riuscito.
-          </span>
-          <button
-            type="button"
-            className="secondary small-button"
-            onClick={() => void load(true)}
-          >
-            Riprova
-          </button>
-        </div>
-      )}
+      <GroupRefreshError
+        message={refreshError}
+        onRetry={() => void load(true)}
+      />
 
       {message && <InlineMessage>{message}</InlineMessage>}
       {actionError && <InlineMessage tone="error">{actionError}</InlineMessage>}
@@ -467,7 +409,7 @@ export function GroupDetailPage() {
                               type="button"
                               disabled={busy === `approve-${expense.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `approve-${expense.id}`,
                                   () =>
                                     api.approveGroupExpense(
@@ -586,7 +528,7 @@ export function GroupDetailPage() {
                               className="secondary"
                               disabled={busy === `reject-${request.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `reject-${request.id}`,
                                   () =>
                                     api.rejectGroupCashRequest(
@@ -603,7 +545,7 @@ export function GroupDetailPage() {
                               type="button"
                               disabled={busy === `approve-${request.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `approve-${request.id}`,
                                   () =>
                                     api.approveGroupCashRequest(
@@ -626,7 +568,7 @@ export function GroupDetailPage() {
                               className="secondary"
                               disabled={busy === `cancel-${request.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `cancel-${request.id}`,
                                   () =>
                                     api.cancelGroupCashRequest(
@@ -856,7 +798,7 @@ export function GroupDetailPage() {
                             type="button"
                             disabled={busy === `approve-${expense.id}`}
                             onClick={() =>
-                              void run(
+                              void runReload(
                                 `approve-${expense.id}`,
                                 () =>
                                   api.approveGroupExpense(group.id, expense.id),
@@ -904,7 +846,7 @@ export function GroupDetailPage() {
                               className="secondary"
                               disabled={busy === `reject-${request.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `reject-${request.id}`,
                                   () =>
                                     api.rejectGroupCashRequest(
@@ -921,7 +863,7 @@ export function GroupDetailPage() {
                               type="button"
                               disabled={busy === `approve-${request.id}`}
                               onClick={() =>
-                                void run(
+                                void runReload(
                                   `approve-${request.id}`,
                                   () =>
                                     api.approveGroupCashRequest(
@@ -960,6 +902,7 @@ export function GroupDetailPage() {
                               step="0.01"
                               min="0.01"
                               placeholder="Importo ridotto"
+                              aria-label={`Importo ridotto per la quota di ${share.debtor_name}`}
                               value={reduceAmounts[share.id] ?? ""}
                               onChange={(event) =>
                                 setReduceAmounts((current) => ({

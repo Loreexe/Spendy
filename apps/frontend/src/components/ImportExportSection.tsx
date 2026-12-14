@@ -220,7 +220,7 @@ export function ImportExportSection({ query = "" }: { query?: string }) {
             onClick={() => void downloadInvestments()}
             disabled={exportingInvestments}
           >
-            {exportingInvestments ? "Preparazione…" : "Esporta investimenti CSV"}
+            {exportingInvestments ? "Preparazione…" : "Esporta investimenti (ZIP)"}
           </button>
         </div>
       </article>

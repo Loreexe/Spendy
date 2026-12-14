@@ -28,14 +28,26 @@ import com.loreexe.spendy.data.model.TransactionDto
 import com.loreexe.spendy.data.model.UserDto
 import com.loreexe.spendy.data.remote.ApiFactory
 import com.loreexe.spendy.data.remote.SpendyApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Client dei gruppi (beta). I gruppi esistono solo sul server: la schermata
  * viene mostrata solo in modalità server, mai con l'archivio locale.
+ *
+ * Le GET concorrenti identiche vengono condivise (dedup in-flight) e le
+ * mutazioni incrementano una generazione, così un refresh dopo un'azione non
+ * si aggancia mai a una lettura precedente in corso (AND-SYS-09).
  */
 @Singleton
 class GroupRepository @Inject constructor(
@@ -53,41 +65,90 @@ class GroupRepository @Inject constructor(
             runCatching { block(api()) }
         }
 
-    suspend fun me(): Result<UserDto?> = call { api -> api.me().user }
+    private val generation = AtomicLong(0)
+    private val coalesceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val coalesceMutex = Mutex()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<Result<Any?>>>()
+
+    /** Scrittura: invalida le letture condivise avviate prima della mutazione. */
+    private suspend fun <T> write(block: suspend (SpendyApi) -> T): Result<T> {
+        generation.incrementAndGet()
+        return call(block)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> read(
+        key: String,
+        block: suspend (SpendyApi) -> T,
+    ): Result<T> {
+        val scopedKey = "${generation.get()}:$key"
+        var owner: CompletableDeferred<Result<Any?>>? = null
+        val pending: CompletableDeferred<Result<Any?>> = coalesceMutex.withLock {
+            val existing = inFlight[scopedKey]
+            if (existing != null) {
+                existing
+            } else {
+                CompletableDeferred<Result<Any?>>().also {
+                    inFlight[scopedKey] = it
+                    owner = it
+                }
+            }
+        }
+        owner?.let { created ->
+            coalesceScope.launch {
+                val result: Result<T> = try {
+                    call(block)
+                } catch (error: CancellationException) {
+                    Result.failure(error)
+                } catch (error: Throwable) {
+                    Result.failure(error)
+                }
+                coalesceMutex.withLock {
+                    if (inFlight[scopedKey] === created) inFlight.remove(scopedKey)
+                }
+                created.complete(result)
+            }
+        }
+        return pending.await() as Result<T>
+    }
+
+    suspend fun me(): Result<UserDto?> =
+        read("me") { api -> api.me().user }
 
     suspend fun groups(): Result<List<GroupSummaryDto>> =
-        call { api -> api.groups().groups }
+        read("groups") { api -> api.groups().groups }
 
     suspend fun createGroup(name: String): Result<GroupSummaryDto> =
-        call { api -> api.createGroup(GroupCreateRequest(name)) }
+        write { api -> api.createGroup(GroupCreateRequest(name)) }
 
-    suspend fun group(id: Int): Result<GroupDetailDto> = call { api -> api.group(id) }
+    suspend fun group(id: Int): Result<GroupDetailDto> =
+        read("group:$id") { api -> api.group(id) }
 
     suspend fun updateGroup(
         id: Int,
         name: String? = null,
         defaultAccountId: Int? = null,
-    ): Result<GroupSummaryDto> = call { api ->
+    ): Result<GroupSummaryDto> = write { api ->
         api.updateGroup(id, GroupUpdateRequest(name, defaultAccountId))
     }
 
-    suspend fun deleteGroup(id: Int): Result<Unit> = call { api ->
+    suspend fun deleteGroup(id: Int): Result<Unit> = write { api ->
         val response = api.deleteGroup(id)
         if (!response.isSuccessful) error("Eliminazione non riuscita.")
     }
 
-    suspend fun invitations(): Result<List<GroupInvitationDto>> = call { api ->
+    suspend fun invitations(): Result<List<GroupInvitationDto>> = read("invitations") { api ->
         api.groupInvitations().invitations
     }
 
     suspend fun acceptInvitation(id: Int): Result<GroupMemberDto> =
-        call { api -> api.acceptGroupInvitation(id) }
+        write { api -> api.acceptGroupInvitation(id) }
 
     suspend fun declineInvitation(id: Int): Result<GroupInvitationDto> =
-        call { api -> api.declineGroupInvitation(id) }
+        write { api -> api.declineGroupInvitation(id) }
 
     suspend fun members(id: Int): Result<List<GroupMemberDto>> =
-        call { api -> api.groupMembers(id).members }
+        read("members:$id") { api -> api.groupMembers(id).members }
 
     suspend fun inviteMember(id: Int, value: String): Result<GroupInvitationDto> {
         val request = if (value.contains("@")) {
@@ -95,14 +156,14 @@ class GroupRepository @Inject constructor(
         } else {
             GroupInviteRequest(username = value)
         }
-        return call { api -> api.inviteGroupMember(id, request) }
+        return write { api -> api.inviteGroupMember(id, request) }
     }
 
     suspend fun updateMemberRole(
         id: Int,
         memberId: Int,
         role: String,
-    ): Result<GroupMemberDto> = call { api ->
+    ): Result<GroupMemberDto> = write { api ->
         api.updateGroupMember(id, memberId, GroupMemberUpdateRequest(role = role))
     }
 
@@ -110,7 +171,7 @@ class GroupRepository @Inject constructor(
         id: Int,
         memberId: Int,
         accountId: Int?,
-    ): Result<GroupMemberDto> = call { api ->
+    ): Result<GroupMemberDto> = write { api ->
         api.updateGroupMember(
             id,
             memberId,
@@ -118,39 +179,40 @@ class GroupRepository @Inject constructor(
         )
     }
 
-    suspend fun removeMember(id: Int, memberId: Int): Result<Unit> = call { api ->
+    suspend fun removeMember(id: Int, memberId: Int): Result<Unit> = write { api ->
         val response = api.removeGroupMember(id, memberId)
         if (!response.isSuccessful) error("Rimozione non riuscita.")
     }
 
-    suspend fun leaveGroup(id: Int): Result<Unit> = call { api ->
+    suspend fun leaveGroup(id: Int): Result<Unit> = write { api ->
         val response = api.leaveGroup(id)
         if (!response.isSuccessful) error("Uscita non riuscita.")
     }
 
-    suspend fun transferPermanentAdmin(id: Int, memberId: Int): Result<Unit> = call { api ->
+    suspend fun transferPermanentAdmin(id: Int, memberId: Int): Result<Unit> = write { api ->
         api.transferGroupAdmin(id, mapOf("member_id" to memberId))
         Unit
     }
 
-    suspend fun invitationsForGroup(id: Int): Result<List<GroupInvitationDto>> = call { api ->
-        api.groupInvitationsForGroup(id).invitations
-    }
+    suspend fun invitationsForGroup(id: Int): Result<List<GroupInvitationDto>> =
+        read("invitations:$id") { api ->
+            api.groupInvitationsForGroup(id).invitations
+        }
 
-    suspend fun revokeInvitation(id: Int, invitationId: Int): Result<Unit> = call { api ->
+    suspend fun revokeInvitation(id: Int, invitationId: Int): Result<Unit> = write { api ->
         val response = api.revokeGroupInvitation(id, invitationId)
         if (!response.isSuccessful) error("Revoca non riuscita.")
     }
 
     suspend fun accounts(id: Int): Result<List<GroupAccountDto>> =
-        call { api -> api.groupAccounts(id).accounts }
+        read("accounts:$id") { api -> api.groupAccounts(id).accounts }
 
     suspend fun createAccount(
         id: Int,
         name: String,
         type: String,
         color: String,
-    ): Result<GroupAccountDto> = call { api ->
+    ): Result<GroupAccountDto> = write { api ->
         api.createGroupAccount(id, GroupAccountCreateRequest(name, type, color))
     }
 
@@ -161,7 +223,7 @@ class GroupRepository @Inject constructor(
         type: String? = null,
         color: String? = null,
         archived: Boolean? = null,
-    ): Result<GroupAccountDto> = call { api ->
+    ): Result<GroupAccountDto> = write { api ->
         api.updateGroupAccount(
             id,
             accountId,
@@ -169,7 +231,7 @@ class GroupRepository @Inject constructor(
         )
     }
 
-    suspend fun deleteAccount(id: Int, accountId: Int): Result<Unit> = call { api ->
+    suspend fun deleteAccount(id: Int, accountId: Int): Result<Unit> = write { api ->
         val response = api.deleteGroupAccount(id, accountId)
         if (!response.isSuccessful) error("Eliminazione non riuscita.")
     }
@@ -181,7 +243,7 @@ class GroupRepository @Inject constructor(
         date: String,
         description: String,
         personalAccountId: Int?,
-    ): Result<Unit> = call { api ->
+    ): Result<Unit> = write { api ->
         api.topupGroupAccount(
             id,
             accountId,
@@ -197,7 +259,7 @@ class GroupRepository @Inject constructor(
         amount: String,
         date: String,
         description: String,
-    ): Result<Unit> = call { api ->
+    ): Result<Unit> = write { api ->
         api.transferGroupAccounts(
             id,
             GroupTransferRequest(
@@ -212,26 +274,26 @@ class GroupRepository @Inject constructor(
     }
 
     suspend fun expenses(id: Int): Result<List<GroupExpenseDto>> =
-        call { api -> api.groupExpenses(id).expenses }
+        read("expenses:$id") { api -> api.groupExpenses(id).expenses }
 
     suspend fun createExpense(
         id: Int,
         request: GroupExpenseCreateRequest,
-    ): Result<GroupExpenseDto> = call { api -> api.createGroupExpense(id, request) }
+    ): Result<GroupExpenseDto> = write { api -> api.createGroupExpense(id, request) }
 
-    suspend fun deleteExpense(id: Int, expenseId: Int): Result<Unit> = call { api ->
+    suspend fun deleteExpense(id: Int, expenseId: Int): Result<Unit> = write { api ->
         val response = api.deleteGroupExpense(id, expenseId)
         if (!response.isSuccessful) error("Eliminazione non riuscita.")
     }
 
     suspend fun approveExpense(id: Int, expenseId: Int): Result<GroupExpenseDto> =
-        call { api -> api.approveGroupExpense(id, expenseId) }
+        write { api -> api.approveGroupExpense(id, expenseId) }
 
     suspend fun respondShare(
         id: Int,
         shareId: Int,
         status: String,
-    ): Result<GroupShareDto> = call { api ->
+    ): Result<GroupShareDto> = write { api ->
         api.respondGroupShare(id, shareId, GroupShareResponseRequest(status))
     }
 
@@ -240,46 +302,46 @@ class GroupRepository @Inject constructor(
         shareId: Int,
         resolution: String,
         amount: String? = null,
-    ): Result<GroupShareDto> = call { api ->
+    ): Result<GroupShareDto> = write { api ->
         api.resolveGroupShare(id, shareId, GroupShareResolveRequest(resolution, amount))
     }
 
     suspend fun balances(id: Int): Result<GroupBalancesDto> =
-        call { api -> api.groupBalances(id) }
+        read("balances:$id") { api -> api.groupBalances(id) }
 
     suspend fun settlements(id: Int): Result<List<GroupSettlementDto>> =
-        call { api -> api.groupSettlements(id).settlements }
+        read("settlements:$id") { api -> api.groupSettlements(id).settlements }
 
     suspend fun createSettlement(
         id: Int,
         request: GroupSettlementCreateRequest,
-    ): Result<GroupSettlementDto> = call { api -> api.createGroupSettlement(id, request) }
+    ): Result<GroupSettlementDto> = write { api -> api.createGroupSettlement(id, request) }
 
     suspend fun cashRequests(id: Int): Result<List<GroupCashRequestDto>> =
-        call { api -> api.groupCashRequests(id).requests }
+        read("cash:$id") { api -> api.groupCashRequests(id).requests }
 
     suspend fun createCashRequest(
         id: Int,
         request: GroupCashRequestCreateRequest,
-    ): Result<GroupCashRequestDto> = call { api -> api.createGroupCashRequest(id, request) }
+    ): Result<GroupCashRequestDto> = write { api -> api.createGroupCashRequest(id, request) }
 
     suspend fun approveCashRequest(id: Int, requestId: Int): Result<GroupCashRequestDto> =
-        call { api -> api.approveGroupCashRequest(id, requestId) }
+        write { api -> api.approveGroupCashRequest(id, requestId) }
 
     suspend fun rejectCashRequest(id: Int, requestId: Int): Result<GroupCashRequestDto> =
-        call { api -> api.rejectGroupCashRequest(id, requestId) }
+        write { api -> api.rejectGroupCashRequest(id, requestId) }
 
     suspend fun cancelCashRequest(id: Int, requestId: Int): Result<GroupCashRequestDto> =
-        call { api -> api.cancelGroupCashRequest(id, requestId) }
+        write { api -> api.cancelGroupCashRequest(id, requestId) }
 
     suspend fun movements(id: Int): Result<List<TransactionDto>> =
-        call { api -> api.groupMovements(id).movements }
+        read("movements:$id") { api -> api.groupMovements(id).movements }
 
-    suspend fun notifications(): Result<List<GroupNotificationDto>> = call { api ->
+    suspend fun notifications(): Result<List<GroupNotificationDto>> = read("notifications") { api ->
         api.groupNotifications().notifications
     }
 
-    suspend fun markNotificationsRead(): Result<Unit> = call { api ->
+    suspend fun markNotificationsRead(): Result<Unit> = write { api ->
         api.markGroupNotificationsRead()
         Unit
     }

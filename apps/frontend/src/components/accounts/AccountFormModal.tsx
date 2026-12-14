@@ -1,4 +1,9 @@
-import { useRef, useState, type FormEvent } from "react";
+import {
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Archive } from "lucide-react";
 import type { Account, AccountColor, AccountType } from "../../api";
 import { InlineMessage } from "../InlineMessage";
@@ -41,14 +46,49 @@ export function AccountFormModal({
   );
   const [initialBalance, setInitialBalance] = useState("0.00");
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const colorRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const title = mode === "create" ? "Nuovo conto" : "Modifica conto";
   const colorOptions = accountColorOptions(type);
+  const selectedColorIndex = Math.max(
+    0,
+    colorOptions.findIndex((option) => option.value === color),
+  );
 
   function handleTypeChange(next: AccountType) {
     setType(next);
     if (!accountColorOptions(next).some((option) => option.value === color)) {
       setColor(defaultAccountColor(next));
     }
+  }
+
+  function handleColorKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        nextIndex = (index + 1) % colorOptions.length;
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        nextIndex = (index - 1 + colorOptions.length) % colorOptions.length;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = colorOptions.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const nextOption = colorOptions[nextIndex];
+    if (!nextOption) return;
+    setColor(nextOption.value);
+    colorRefs.current[nextIndex]?.focus();
   }
 
   function handleSubmit(event: FormEvent) {
@@ -104,14 +144,19 @@ export function AccountFormModal({
             role="radiogroup"
             aria-label="Colore del conto"
           >
-            {colorOptions.map((option) => (
+            {colorOptions.map((option, index) => (
               <button
                 key={option.value}
+                ref={(node) => {
+                  colorRefs.current[index] = node;
+                }}
                 type="button"
                 role="radio"
                 aria-checked={color === option.value}
+                tabIndex={index === selectedColorIndex ? 0 : -1}
                 className={`accounts-color-option acc-mat-${option.value}`}
                 onClick={() => setColor(option.value)}
+                onKeyDown={(event) => handleColorKeyDown(event, index)}
                 disabled={busy}
               >
                 <span className="accounts-color-swatch" aria-hidden="true" />

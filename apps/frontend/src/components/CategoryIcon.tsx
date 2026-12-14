@@ -38,89 +38,75 @@ export interface CategoryIconOption {
   label: string;
 }
 
+interface CategoryIconEntry extends CategoryIconOption {
+  Icon: LucideIcon;
+}
+
 /**
  * Catalogo delle icone delle categorie (DC-117). I nomi coincidono con la
  * whitelist del backend; l'ordine parte dalle predefinite e prosegue con il
- * catalogo extra, come nel brief 0.8.4.
+ * catalogo extra, come nel brief 0.8.4. Unica tabella di etichette e
+ * componenti: il lookup a runtime usa una Map per nome.
  */
-export const CATEGORY_ICONS: CategoryIconOption[] = [
-  { name: "tag", label: "Etichetta" },
-  { name: "shopping-cart", label: "Carrello" },
-  { name: "house", label: "Casa" },
-  { name: "car", label: "Auto" },
-  { name: "heart-pulse", label: "Salute" },
-  { name: "gamepad-2", label: "Gioco" },
-  { name: "shopping-bag", label: "Borsa" },
-  { name: "briefcase", label: "Lavoro" },
-  { name: "piggy-bank", label: "Risparmio" },
-  { name: "utensils", label: "Posate" },
-  { name: "coffee", label: "Caffè" },
-  { name: "plane", label: "Aereo" },
-  { name: "train-front", label: "Treno" },
-  { name: "fuel", label: "Carburante" },
-  { name: "gift", label: "Regalo" },
-  { name: "music", label: "Musica" },
-  { name: "film", label: "Cinema" },
-  { name: "dumbbell", label: "Palestra" },
-  { name: "paw-print", label: "Animali" },
-  { name: "graduation-cap", label: "Studio" },
-  { name: "stethoscope", label: "Medicina" },
-  { name: "wrench", label: "Riparazioni" },
-  { name: "smartphone", label: "Telefono" },
-  { name: "shirt", label: "Abbigliamento" },
-  { name: "sparkles", label: "Extra" },
-  { name: "receipt", label: "Scontrino" },
-  { name: "credit-card", label: "Carta" },
-  { name: "book-open", label: "Libri" },
-  { name: "leaf", label: "Natura" },
+const CATEGORY_ICON_ENTRIES: CategoryIconEntry[] = [
+  { name: "tag", label: "Etichetta", Icon: Tag },
+  { name: "shopping-cart", label: "Carrello", Icon: ShoppingCart },
+  { name: "house", label: "Casa", Icon: House },
+  { name: "car", label: "Auto", Icon: Car },
+  { name: "heart-pulse", label: "Salute", Icon: HeartPulse },
+  { name: "gamepad-2", label: "Gioco", Icon: Gamepad2 },
+  { name: "shopping-bag", label: "Borsa", Icon: ShoppingBag },
+  { name: "briefcase", label: "Lavoro", Icon: Briefcase },
+  { name: "piggy-bank", label: "Risparmio", Icon: PiggyBank },
+  { name: "utensils", label: "Posate", Icon: Utensils },
+  { name: "coffee", label: "Caffè", Icon: Coffee },
+  { name: "plane", label: "Aereo", Icon: Plane },
+  { name: "train-front", label: "Treno", Icon: TrainFront },
+  { name: "fuel", label: "Carburante", Icon: Fuel },
+  { name: "gift", label: "Regalo", Icon: Gift },
+  { name: "music", label: "Musica", Icon: Music },
+  { name: "film", label: "Cinema", Icon: Film },
+  { name: "dumbbell", label: "Palestra", Icon: Dumbbell },
+  { name: "paw-print", label: "Animali", Icon: PawPrint },
+  { name: "graduation-cap", label: "Studio", Icon: GraduationCap },
+  { name: "stethoscope", label: "Medicina", Icon: Stethoscope },
+  { name: "wrench", label: "Riparazioni", Icon: Wrench },
+  { name: "smartphone", label: "Telefono", Icon: Smartphone },
+  { name: "shirt", label: "Abbigliamento", Icon: Shirt },
+  { name: "sparkles", label: "Extra", Icon: Sparkles },
+  { name: "receipt", label: "Scontrino", Icon: Receipt },
+  { name: "credit-card", label: "Carta", Icon: CreditCard },
+  { name: "book-open", label: "Libri", Icon: BookOpen },
+  { name: "leaf", label: "Natura", Icon: Leaf },
 ];
 
-const ICON_COMPONENTS: Record<string, LucideIcon> = {
-  tag: Tag,
-  "shopping-cart": ShoppingCart,
-  house: House,
-  car: Car,
-  "heart-pulse": HeartPulse,
-  "gamepad-2": Gamepad2,
-  "shopping-bag": ShoppingBag,
-  briefcase: Briefcase,
-  "piggy-bank": PiggyBank,
-  utensils: Utensils,
-  coffee: Coffee,
-  plane: Plane,
-  "train-front": TrainFront,
-  fuel: Fuel,
-  gift: Gift,
-  music: Music,
-  film: Film,
-  dumbbell: Dumbbell,
-  "paw-print": PawPrint,
-  "graduation-cap": GraduationCap,
-  stethoscope: Stethoscope,
-  wrench: Wrench,
-  smartphone: Smartphone,
-  shirt: Shirt,
-  sparkles: Sparkles,
-  receipt: Receipt,
-  "credit-card": CreditCard,
-  "book-open": BookOpen,
-  leaf: Leaf,
-};
+const CATEGORY_ICON_LOOKUP = new Map(
+  CATEGORY_ICON_ENTRIES.map((entry) => [entry.name, entry]),
+);
+
+const FALLBACK_CATEGORY_ICON = CATEGORY_ICON_LOOKUP.get("tag")!;
+
+export const CATEGORY_ICONS: CategoryIconOption[] = CATEGORY_ICON_ENTRIES.map(
+  ({ name, label }) => ({ name, label }),
+);
 
 /** Nome dell'icona anche per valori sconosciuti: il fallback è sempre `tag`. */
 export function categoryIconName(value?: string | null): string {
-  if (value && ICON_COMPONENTS[value]) return value;
+  if (value && CATEGORY_ICON_LOOKUP.has(value)) return value;
   return "tag";
 }
 
 /** Etichetta italiana di un nome icona (per testi e tooltip). */
 export function categoryIconLabel(value?: string | null): string {
-  const name = categoryIconName(value);
-  return CATEGORY_ICONS.find((option) => option.name === name)?.label ?? "Etichetta";
+  return (
+    CATEGORY_ICON_LOOKUP.get(categoryIconName(value)) ?? FALLBACK_CATEGORY_ICON
+  ).label;
 }
 
 export function categoryIconComponent(value?: string | null): LucideIcon {
-  return ICON_COMPONENTS[categoryIconName(value)];
+  return (
+    CATEGORY_ICON_LOOKUP.get(categoryIconName(value)) ?? FALLBACK_CATEGORY_ICON
+  ).Icon;
 }
 
 /** Icona Lucide di una categoria; decorativa salvo `title` esplicito. */

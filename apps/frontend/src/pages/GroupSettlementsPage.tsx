@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   api,
-  errorText,
   type GroupDetail,
   type GroupExpense,
   type GroupSettlement,
@@ -10,10 +9,14 @@ import {
 import { useAuth } from "../auth";
 import {
   GroupPageSkeleton,
+  GroupRefreshError,
   GroupTabs,
   MemberAvatar,
   avatarTone,
+  isAdminRole,
   shareBadgeClass,
+  useGroupLoad,
+  useGroupRunner,
 } from "../components/groups/GroupUI";
 import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
@@ -27,47 +30,40 @@ export function GroupSettlementsPage() {
   const [group, setGroup] = useState<GroupDetail | null>(null);
   const [expenses, setExpenses] = useState<GroupExpense[]>([]);
   const [settlements, setSettlements] = useState<GroupSettlement[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [fromMemberId, setFromMemberId] = useState("");
   const [toMemberId, setToMemberId] = useState("");
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(todayISO());
   const [note, setNote] = useState("");
-
-  const load = useCallback(
-    async (silent = false) => {
-      if (!Number.isFinite(groupId)) {
-        setError("Gruppo non valido.");
-        setLoading(false);
-        return;
-      }
-      if (!silent) setLoading(true);
-      try {
-        const [groupData, expensesData, settlementData] = await Promise.all([
-          api.group(groupId),
-          api.groupExpenses(groupId),
-          api.groupSettlements(groupId),
-        ]);
-        setGroup(groupData);
-        setExpenses(expensesData.expenses);
-        setSettlements(settlementData.settlements);
-        setError(null);
-      } catch (err) {
-        setError(errorText(err, "Caricamento non riuscito."));
-      } finally {
-        if (!silent) setLoading(false);
-      }
+  const { loading, error, refreshError, load } = useGroupLoad({
+    groupId,
+    read: async (id) => {
+      const [groupData, expensesData, settlementData] = await Promise.all([
+        api.group(id),
+        api.groupExpenses(id),
+        api.groupSettlements(id),
+      ]);
+      return {
+        groupData,
+        expenses: expensesData.expenses,
+        settlements: settlementData.settlements,
+      };
     },
-    [groupId],
-  );
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+    apply: ({ groupData, expenses: expenseList, settlements: settlementList }) => {
+      setGroup(groupData);
+      setExpenses(expenseList);
+      setSettlements(settlementList);
+    },
+    fallbackError: "Caricamento non riuscito.",
+  });
+  const {
+    busy,
+    actionError,
+    message,
+    setActionError,
+    clearActionState,
+    run,
+  } = useGroupRunner();
 
   const ownMember = useMemo(
     () =>
@@ -80,8 +76,7 @@ export function GroupSettlementsPage() {
     () => (group?.members ?? []).filter((member) => member.is_active),
     [group?.members],
   );
-  const canSettleForOthers =
-    group?.role === "admin" || group?.role === "permanent_admin";
+  const canSettleForOthers = isAdminRole(group?.role ?? null);
   const ownBalance = group?.balances.members.find(
     (entry) => entry.user_id === user?.id,
   );
@@ -114,21 +109,6 @@ export function GroupSettlementsPage() {
     });
   }, [activeMembers, group, ownMember?.id]);
 
-  async function run(key: string, action: () => Promise<unknown>, success: string) {
-    setBusy(key);
-    setActionError(null);
-    setMessage(null);
-    try {
-      await action();
-      setMessage(success);
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Operazione non riuscita."));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function respondShare(
     shareId: number,
     status: "accepted" | "rejected",
@@ -137,13 +117,13 @@ export function GroupSettlementsPage() {
       `share-${shareId}`,
       () => api.respondGroupShare(groupId, shareId, status),
       status === "accepted" ? "Quota accettata." : "Quota rifiutata.",
+      { reload: () => load(true) },
     );
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setActionError(null);
-    setMessage(null);
+    clearActionState();
     if (!fromMemberId || !toMemberId) {
       setActionError("Scegli i due membri del pareggiamento.");
       return;
@@ -152,25 +132,28 @@ export function GroupSettlementsPage() {
       setActionError("I membri devono essere diversi.");
       return;
     }
-    setBusy("create");
-    try {
-      await api.createGroupSettlement(groupId, {
-        from_member_id: Number(fromMemberId),
-        to_member_id: Number(toMemberId),
-        amount,
-        date,
-        note: note.trim(),
-      });
-      notify("Pareggiamento registrato.");
-      setAmount("");
-      setNote("");
-      setDate(todayISO());
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Pareggiamento non riuscito."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "create",
+      () =>
+        api.createGroupSettlement(groupId, {
+          from_member_id: Number(fromMemberId),
+          to_member_id: Number(toMemberId),
+          amount,
+          date,
+          note: note.trim(),
+        }),
+      "Pareggiamento registrato.",
+      {
+        notify,
+        fallbackError: "Pareggiamento non riuscito.",
+        onSuccess: () => {
+          setAmount("");
+          setNote("");
+          setDate(todayISO());
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   function prefill(entry: {
@@ -224,7 +207,12 @@ export function GroupSettlementsPage() {
         </Link>
       </section>
 
-      <GroupTabs groupId={group.id} active="settlements" />
+      <GroupTabs groupId={group.id} />
+
+      <GroupRefreshError
+        message={refreshError}
+        onRetry={() => void load(true)}
+      />
 
       {message && <InlineMessage>{message}</InlineMessage>}
       {actionError && <InlineMessage tone="error">{actionError}</InlineMessage>}

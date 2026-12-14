@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction as db_transaction
-from django.db.models import F, Q, Sum
+from django.db.models import Count, Exists, F, OuterRef, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -80,6 +80,28 @@ def _first_personal_account(user) -> Account | None:
 
 def _group_accounts(group: Group):
     return Account.all_objects.filter(group=group, is_deleted=False)
+
+
+def group_accounts_with_balances(group: Group):
+    """Conti di gruppo con saldo e presenza movimenti annotati (BE-GRP-11)."""
+    return _group_accounts(group).annotate(
+        balance_total=Sum(
+            "lines__amount",
+            filter=Q(lines__transaction__is_deleted=False),
+        ),
+        has_movements_flag=Exists(
+            Transaction.all_objects.filter(lines__account_id=OuterRef("pk"))
+        ),
+    )
+
+
+def _annotate_group_member_count(queryset):
+    return queryset.annotate(
+        member_count=Count(
+            "members",
+            filter=Q(members__left_at__isnull=True),
+        )
+    )
 
 
 def _get_group_account(group: Group, account_id) -> Account:
@@ -163,7 +185,9 @@ def _member_for_user(group: Group, user, *, active: bool = True) -> GroupMember:
 
 def get_group_for_user(user, group_id) -> tuple[Group, GroupMember]:
     try:
-        group = Group.objects.get(pk=group_id)
+        group = _annotate_group_member_count(
+            Group.objects.select_related("default_account", "created_by")
+        ).get(pk=group_id)
     except (TypeError, ValueError, Group.DoesNotExist) as exc:
         raise _error("group", "Gruppo non trovato.", "not_found") from exc
     return group, _member_for_user(group, user)
@@ -1606,7 +1630,7 @@ def is_group_linked(transaction: Transaction) -> bool:
     ).exists()
 
 
-def group_balances(group: Group) -> dict:
+def group_balances(group: Group, accounts=None) -> dict:
     members = list(
         GroupMember.objects.filter(group=group, left_at__isnull=True).select_related(
             "user"
@@ -1666,23 +1690,36 @@ def group_balances(group: Group) -> dict:
         for (debtor, payer), amount in pairwise.items()
         if amount > ZERO
     ]
-    group_accounts = list(_group_accounts(group))
-    accounts = [
-        {
-            "id": account.id,
-            "name": account.name,
-            "archived": account.archived,
-            "balance": _fmt(account.balance),
-        }
-        for account in group_accounts
-    ]
+    if accounts is None:
+        group_accounts = list(group_accounts_with_balances(group))
+        annotated_balances = True
+    else:
+        group_accounts = list(accounts)
+        annotated_balances = all(
+            hasattr(account, "balance_total") for account in group_accounts
+        )
+    account_rows = []
+    total = ZERO
+    for account in group_accounts:
+        if annotated_balances:
+            value = account.balance_total
+            balance = ZERO if value is None else value
+        else:
+            balance = account.balance
+        total += balance
+        account_rows.append(
+            {
+                "id": account.id,
+                "name": account.name,
+                "archived": account.archived,
+                "balance": _fmt(balance),
+            }
+        )
     return {
         "members": rows,
         "pairwise": pairwise_rows,
-        "accounts": accounts,
-        "total": _fmt(
-            sum((account.balance for account in group_accounts), ZERO)
-        ),
+        "accounts": account_rows,
+        "total": _fmt(total),
     }
 
 

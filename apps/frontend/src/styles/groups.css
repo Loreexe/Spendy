@@ -244,16 +244,6 @@
   flex-wrap: wrap;
 }
 
-.group-inline-form label {
-  flex: 1 1 12rem;
-}
-
-.group-summary-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
 @media (max-width: 760px) {
   .group-row {
     align-items: flex-start;

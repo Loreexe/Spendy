@@ -435,8 +435,10 @@ class LoginView(APIView):
             return _too_many_attempts_response()
 
         user = (
-            User.objects.filter(email__iexact=identifier).first()
-            or User.objects.filter(username__iexact=identifier).first()
+            User.objects.defer("avatar").filter(email__iexact=identifier).first()
+            or User.objects.defer("avatar")
+            .filter(username__iexact=identifier)
+            .first()
         )
         if user is None:
             User().set_password(password)  # mitigate timing attacks
@@ -589,7 +591,7 @@ class TwoFactorVerifyView(APIView):
         attempts = cache.get(lockout_key, 0)
         if attempts >= settings.LOGIN_MAX_ATTEMPTS:
             return _too_many_attempts_response()
-        user = User.objects.filter(pk=payload["uid"]).first()
+        user = User.objects.defer("avatar").filter(pk=payload["uid"]).first()
         if user is None or not user.is_active or not user.has_2fa:
             return Response(
                 {
@@ -1203,6 +1205,7 @@ class AvatarView(APIView):
                 "avatar",
                 "avatar_content_type",
                 "avatar_updated_at",
+                "has_avatar",
                 "updated_at",
             ]
         )
@@ -1218,6 +1221,7 @@ class AvatarView(APIView):
                 "avatar",
                 "avatar_content_type",
                 "avatar_updated_at",
+                "has_avatar",
                 "updated_at",
             ]
         )
@@ -1363,7 +1367,7 @@ class AdminUserListView(APIView):
     permission_classes = [IsGlobalAdmin]
 
     def get(self, request):
-        queryset = User.objects.order_by("date_joined")
+        queryset = User.objects.defer("avatar").order_by("date_joined")
         status_filter = request.query_params.get("status")
         if status_filter:
             queryset = queryset.filter(status=status_filter)
@@ -1378,14 +1382,16 @@ class AdminUserDecisionView(APIView):
             return Response(
                 {"detail": "Decisione non valida."}, status=status.HTTP_400_BAD_REQUEST
             )
-        user = get_object_or_404(User, pk=user_id)
+        user = get_object_or_404(User.objects.defer("avatar"), pk=user_id)
         if user.is_global_admin:
             return Response(
                 {"detail": "Non puoi modificare l'amministratore globale."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         with transaction.atomic():
-            user = User.objects.select_for_update().get(pk=user.pk)
+            user = (
+                User.objects.select_for_update().defer("avatar").get(pk=user.pk)
+            )
             if decision == "approve":
                 user.status = User.Status.ACTIVE
             else:

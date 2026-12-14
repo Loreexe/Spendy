@@ -279,6 +279,7 @@ fun GroupDetailScreen(
             state = state,
             ownMember = ownMember,
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onCreate = { amount, description, source, accountId, participants ->
                 viewModel.createExpense(amount, description, source, accountId, participants)
@@ -289,6 +290,7 @@ fun GroupDetailScreen(
             ownMember = ownMember,
             admin = admin,
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onCreate = { from, to, amount, note ->
                 viewModel.createSettlement(from, to, amount, note)
@@ -296,12 +298,14 @@ fun GroupDetailScreen(
         )
         "account" -> NewGroupAccountDialog(
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onCreate = { name, type, color -> viewModel.createAccount(name, type, color) },
         )
         "topup" -> TopupDialog(
             state = state,
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onConfirm = { accountId, personalId, amount, description ->
                 viewModel.topup(accountId, personalId, amount, description)
@@ -311,6 +315,7 @@ fun GroupDetailScreen(
             state = state,
             ownMember = ownMember,
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onCreate = { kind, accountId, amount, description, expenseId ->
                 viewModel.createCashRequest(kind, accountId, amount, description, expenseId)
@@ -318,12 +323,15 @@ fun GroupDetailScreen(
         )
         "invite" -> InviteDialog(
             saving = state.saving,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onInvite = viewModel::inviteMember,
         )
         "settings" -> GroupSettingsDialog(
             state = state,
             saving = state.saving,
+            permanentAdmin = permanentAdmin,
+            error = state.error,
             onDismiss = viewModel::closeDialog,
             onSave = { name, defaultAccountId ->
                 viewModel.renameGroup(name, defaultAccountId)
@@ -332,7 +340,6 @@ fun GroupDetailScreen(
                 viewModel.closeDialog()
                 confirmDeleteGroup = true
             },
-            permanentAdmin = permanentAdmin,
         )
     }
 
@@ -1003,6 +1010,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.membriContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        TextButton(
+                            onClick = { viewModel.revokeInvitation(invitation.id) },
+                            enabled = !state.saving,
+                        ) { Text("Revoca") }
                     }
                 }
             }

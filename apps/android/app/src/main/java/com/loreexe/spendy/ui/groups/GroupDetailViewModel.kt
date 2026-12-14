@@ -185,7 +185,7 @@ class GroupDetailViewModel @Inject constructor(
 
     fun selectTab(index: Int) = _state.update { it.copy(tab = index) }
     fun openDialog(dialog: String) = _state.update { it.copy(dialog = dialog, error = null) }
-    fun closeDialog() = _state.update { it.copy(dialog = null) }
+    fun closeDialog() = _state.update { it.copy(dialog = null, error = null) }
     fun clearMessage() = _state.update { it.copy(message = null) }
 
     private fun runAction(success: String, action: suspend () -> Result<*>) {
@@ -199,10 +199,11 @@ class GroupDetailViewModel @Inject constructor(
                     load(silent = true)
                 }
                 .onFailure { error ->
+                    // Il dialogo resta aperto (se presente) così l'utente non
+                    // perde i campi compilati e vede l'errore al suo interno.
                     _state.update {
                         it.copy(
                             saving = false,
-                            dialog = null,
                             error = error.message ?: "Operazione non riuscita.",
                         )
                     }
@@ -367,6 +368,10 @@ class GroupDetailViewModel @Inject constructor(
 
     fun inviteMember(value: String) = runAction("Invito inviato.") {
         repository.inviteMember(groupId, value.trim())
+    }
+
+    fun revokeInvitation(invitationId: Int) = runAction("Invito revocato.") {
+        repository.revokeInvitation(groupId, invitationId)
     }
 
     fun changeRole(memberId: Int, role: String) = runAction("Ruolo aggiornato.") {

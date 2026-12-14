@@ -1,3 +1,5 @@
+import { todayISO } from "./format";
+
 export type UserStatus = "pending" | "active" | "rejected" | "disabled";
 
 export interface User {
@@ -1602,11 +1604,6 @@ export const api = {
       { method: "POST" },
     ),
 
-  groupMembers: (id: number) =>
-    request<{ members: GroupMember[] }>(
-      `/api/finance/groups/${id}/members/`,
-    ),
-
   inviteGroupMember: (
     id: number,
     data: { user_id?: number; username?: string; email?: string },
@@ -1649,11 +1646,6 @@ export const api = {
     request<void>(
       `/api/finance/groups/${id}/invitations/${invitationId}/revoke/`,
       { method: "POST" },
-    ),
-
-  groupAccounts: (id: number) =>
-    request<{ accounts: GroupAccount[] }>(
-      `/api/finance/groups/${id}/accounts/`,
     ),
 
   createGroupAccount: (
@@ -1774,9 +1766,6 @@ export const api = {
       `/api/finance/groups/${id}/shares/${shareId}/resolve/`,
       { method: "POST", body: JSON.stringify({ resolution, amount, note }) },
     ),
-
-  groupBalances: (id: number) =>
-    request<GroupBalances>(`/api/finance/groups/${id}/balances/`),
 
   groupSettlements: (id: number) =>
     request<{ settlements: GroupSettlement[] }>(
@@ -1922,7 +1911,7 @@ export const api = {
   exportInvestments: () =>
     download(
       "/api/finance/investments/export/",
-      `spendy-investimenti-${new Date().toISOString().slice(0, 10)}.zip`,
+      `spendy-investimenti-${todayISO()}.zip`,
     ),
 
   automations: () =>
@@ -1990,11 +1979,13 @@ export const api = {
     automation?: number;
     status?: AutomationExecutionStatus;
     limit?: number;
+    ordering?: "asc" | "desc";
   } = {}) => {
     const query = new URLSearchParams();
     if (params.automation) query.set("automation", String(params.automation));
     if (params.status) query.set("status", params.status);
     if (params.limit) query.set("limit", String(params.limit));
+    if (params.ordering) query.set("ordering", params.ordering);
     const suffix = query.toString();
     return request<{ executions: AutomationExecution[]; count: number }>(
       `/api/finance/automation-executions/${suffix ? `?${suffix}` : ""}`,
@@ -2155,7 +2146,7 @@ export const api = {
     if (params.category) query.set("category", String(params.category));
     if (params.tag) query.set("tag", params.tag);
     const suffix = query.toString();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayISO();
     return download(
       `/api/finance/export/${suffix ? `?${suffix}` : ""}`,
       `spendy-movimenti-${today}.csv`,
@@ -2163,7 +2154,7 @@ export const api = {
   },
 
   exportArchive: () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayISO();
     return download(
       "/api/finance/export/archive/",
       `spendy-archivio-${today}.zip`,

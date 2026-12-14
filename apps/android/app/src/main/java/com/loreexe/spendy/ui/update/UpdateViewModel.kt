@@ -34,9 +34,11 @@ class UpdateViewModel @Inject constructor(
      */
     fun check() {
         if (checked) return
-        checked = true
         val hasProfile = sessionStore.token != null || sessionStore.localProfileCreated
+        // Senza profilo non si marca il controllo: verrà ripetuto al primo
+        // accesso (la schermata principale richiama check()).
         if (!hasProfile) return
+        checked = true
         viewModelScope.launch {
             val latest = checker.latest().getOrNull() ?: return@launch
             if (

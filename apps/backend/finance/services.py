@@ -179,21 +179,21 @@ def last_expense_account(profile: Profile, limit: int = 50):
         )
         .annotate(has_savings=Exists(savings_lines))
         .filter(has_savings=False)
-        .order_by("-created_at", "-id")[:limit]
+        .order_by("-created_at", "-id")
+        .values("pk")[:limit]
     )
-    for movement in expenses:
-        line = (
-            movement.lines.filter(
-                account__isnull=False,
-                account__archived=False,
-                account__is_deleted=False,
-            )
-            .select_related("account")
-            .first()
+    line = (
+        Line.objects.filter(
+            transaction_id__in=expenses,
+            account__isnull=False,
+            account__archived=False,
+            account__is_deleted=False,
         )
-        if line is not None and line.account is not None:
-            return line.account
-    return None
+        .select_related("account")
+        .order_by("-transaction__created_at", "-transaction_id", "id")
+        .first()
+    )
+    return line.account if line is not None else None
 
 
 def running_minimum(points: dict[date, Decimal]) -> Decimal:

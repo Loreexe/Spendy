@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Check, Copy, KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -9,6 +9,7 @@ import {
 import { useAuth } from "../auth";
 import { formatDateTime, matchesQuery } from "../format";
 import { QR_INK, QR_SURFACE } from "../theme";
+import { writeClipboard } from "./clipboard";
 import { InlineMessage } from "./InlineMessage";
 import { SkeletonLines } from "./SkeletonLines";
 
@@ -81,7 +82,9 @@ export function TwoFactorSection({ query }: { query: string }) {
     }
   }
 
-  async function confirmSetup() {
+  async function confirmSetup(event: FormEvent) {
+    event.preventDefault();
+    if (busy || confirmCode.trim().length < 6) return;
     setBusy(true);
     setActionError(null);
     setMessage(null);
@@ -102,8 +105,9 @@ export function TwoFactorSection({ query }: { query: string }) {
     }
   }
 
-  async function runAction() {
-    if (!action) return;
+  async function runAction(event: FormEvent) {
+    event.preventDefault();
+    if (!action || busy || !password || !actionCode.trim()) return;
     const currentAction = action;
     setBusy(true);
     setActionError(null);
@@ -158,15 +162,14 @@ export function TwoFactorSection({ query }: { query: string }) {
 
   async function copyCodes() {
     if (!recoveryCodes) return;
-    try {
-      await navigator.clipboard.writeText(recoveryCodes.join("\n"));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    if (!(await writeClipboard(recoveryCodes.join("\n")))) {
       setActionError(
         "Copia non disponibile: seleziona i codici manualmente.",
       );
+      return;
     }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
   }
 
   if (!matchesQuery(query, "sicurezza 2fa due fattori autenticazione codice recupero")) {
@@ -266,7 +269,10 @@ export function TwoFactorSection({ query }: { query: string }) {
                   title="QR per la verifica a due fattori"
                 />
               </div>
-              <div className="pairing-details">
+              <form
+                className="pairing-details"
+                onSubmit={(event) => void confirmSetup(event)}
+              >
                 <span className="stat-label">Segreto</span>
                 <code className="pairing-code">{setup.secret}</code>
                 <p className="muted small">
@@ -286,8 +292,7 @@ export function TwoFactorSection({ query }: { query: string }) {
                 </label>
                 <div className="pairing-actions">
                   <button
-                    type="button"
-                    onClick={() => void confirmSetup()}
+                    type="submit"
                     disabled={busy || confirmCode.trim().length < 6}
                   >
                     <KeyRound size={16} aria-hidden="true" /> Conferma
@@ -301,7 +306,7 @@ export function TwoFactorSection({ query }: { query: string }) {
                     Annulla
                   </button>
                 </div>
-              </div>
+              </form>
             </div>
           )}
 
@@ -341,7 +346,10 @@ export function TwoFactorSection({ query }: { query: string }) {
               </div>
 
               {action && (
-                <div className="stack">
+                <form
+                  className="stack"
+                  onSubmit={(event) => void runAction(event)}
+                >
                   <p className="muted small">
                     {action === "disable"
                       ? "Per disattivare conferma la password e un codice di verifica o di recupero."
@@ -368,9 +376,8 @@ export function TwoFactorSection({ query }: { query: string }) {
                   </label>
                   <div className="pairing-actions">
                     <button
-                      type="button"
+                      type="submit"
                       className={action === "disable" ? "danger" : undefined}
-                      onClick={() => void runAction()}
                       disabled={busy || !password || !actionCode.trim()}
                     >
                       {busy
@@ -388,7 +395,7 @@ export function TwoFactorSection({ query }: { query: string }) {
                       Annulla
                     </button>
                   </div>
-                </div>
+                </form>
               )}
             </div>
           )}

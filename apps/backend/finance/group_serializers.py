@@ -19,6 +19,9 @@ from .models import (
 )
 
 
+_MISSING = object()
+
+
 def money(value) -> str | None:
     if value is None:
         return None
@@ -99,6 +102,9 @@ class GroupSerializer(serializers.ModelSerializer):
         return member.role if member else None
 
     def get_member_count(self, obj: Group) -> int:
+        annotated = getattr(obj, "member_count", _MISSING)
+        if annotated is not _MISSING:
+            return annotated
         return obj.members.filter(left_at__isnull=True).count()
 
     def get_default_account(self, obj: Group):
@@ -166,9 +172,14 @@ class GroupAccountSerializer(serializers.ModelSerializer):
         )
 
     def get_balance(self, obj: Account) -> str:
-        return money(obj.balance)
+        annotated = getattr(obj, "balance_total", _MISSING)
+        value = obj.balance if annotated is _MISSING else annotated
+        return money(Decimal("0.00") if value is None else value)
 
     def get_has_movements(self, obj: Account) -> bool:
+        annotated = getattr(obj, "has_movements_flag", _MISSING)
+        if annotated is not _MISSING:
+            return bool(annotated)
         return Transaction.all_objects.filter(lines__account=obj).exists()
 
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ApiError,
@@ -18,10 +18,15 @@ import { ConfirmModal } from "../components/ConfirmModal";
 import {
   AccountAvatar,
   GroupPageSkeleton,
+  GroupRefreshError,
   GroupTabs,
   MemberAvatar,
   avatarTone,
   cashBadgeClass,
+  cashRequestAmounts,
+  isAdminRole,
+  useGroupLoad,
+  useGroupRunner,
 } from "../components/groups/GroupUI";
 import { InlineMessage } from "../components/InlineMessage";
 import { useToast } from "../components/Toast";
@@ -32,29 +37,12 @@ import {
 } from "../components/accounts/materials";
 import { formatDate, money, todayISO } from "../format";
 
-function isAdminRole(role: string | null): boolean {
-  return role === "admin" || role === "permanent_admin";
-}
-
 type GroupAccountWithMovements = GroupAccount & {
   has_movements?: boolean;
 };
 
 function hasConfirmedNoMovements(account: GroupAccount): boolean {
   return (account as GroupAccountWithMovements).has_movements === false;
-}
-
-function cashRequestAmounts(request: GroupCashRequest) {
-  const amountCents = Math.round(Number(request.amount) * 100);
-  const paidCents = Math.max(
-    0,
-    Math.round(Number(request.paid_amount ?? "0") * 100),
-  );
-  return {
-    paidCents,
-    paid: paidCents / 100,
-    remaining: Math.max(0, amountCents - paidCents) / 100,
-  };
 }
 
 export function GroupCashPage() {
@@ -69,11 +57,6 @@ export function GroupCashPage() {
   const [personalAccounts, setPersonalAccounts] = useState<
     { id: number; name: string; balance: string }[]
   >([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GroupAccount | null>(null);
 
   const [accountName, setAccountName] = useState("");
@@ -109,89 +92,88 @@ export function GroupCashPage() {
   const [requestDescription, setRequestDescription] = useState("");
   const [requestExpenseId, setRequestExpenseId] = useState("");
 
-  const load = useCallback(
-    async (silent = false) => {
-      if (!Number.isFinite(groupId)) {
-        setError("Gruppo non valido.");
-        setLoading(false);
-        return;
-      }
-      if (!silent) setLoading(true);
-      try {
-        const [groupData, requestData, movementData, expenseData, accountData] =
-          await Promise.all([
-            api.group(groupId),
-            api.groupCashRequests(groupId),
-            api.groupMovements(groupId),
-            api.groupExpenses(groupId),
-            api.accounts(),
-          ]);
-        setGroup(groupData);
-        setRequests(requestData.requests);
-        setMovements(movementData.movements);
-        setExpenses(expenseData.expenses);
-        setPersonalAccounts(
-          accountData.accounts.filter((account) => !account.archived),
-        );
-        const active = groupData.accounts.filter((account) => !account.archived);
-        const activeIds = new Set(active.map((account) => String(account.id)));
-        const firstActive = String(active[0]?.id ?? "");
-        const secondActive = String(active[1]?.id ?? active[0]?.id ?? "");
-        // Se il conto selezionato è stato archiviato o eliminato, riparti da
-        // un conto ancora attivo invece di inviare un ID non più valido.
-        setTopupAccountId((current) =>
-          activeIds.has(current) ? current : firstActive,
-        );
-        setRequestAccountId((current) =>
-          activeIds.has(current) ? current : firstActive,
-        );
-        setTransferFrom((current) =>
-          activeIds.has(current) ? current : firstActive,
-        );
-        setTransferTo((current) =>
-          activeIds.has(current) ? current : secondActive,
-        );
-        setEditId((current) =>
-          groupData.accounts.some(
-            (account) => String(account.id) === current,
-          )
-            ? current
-            : "",
-        );
-        const own = groupData.members.find(
-          (member) => member.user === user?.id && member.is_active,
-        );
-        const activePersonal = accountData.accounts.filter(
-          (account) => !account.archived,
-        );
-        const activePersonalIds = new Set(
-          activePersonal.map((account) => String(account.id)),
-        );
-        const defaultPersonal = String(
-          activePersonal.find(
-            (account) => account.id === own?.personal_account,
-          )?.id ??
-            activePersonal[0]?.id ??
-            "",
-        );
-        setTopupPersonalId((current) =>
-          activePersonalIds.has(current) ? current : defaultPersonal,
-        );
-        setError(null);
-      } catch (err) {
-        setError(errorText(err, "Caricamento della cassa non riuscito."));
-      } finally {
-        if (!silent) setLoading(false);
-      }
+  const { loading, error, refreshError, load } = useGroupLoad({
+    groupId,
+    read: async (id) => {
+      const [groupData, requestData, movementData, expenseData, accountData] =
+        await Promise.all([
+          api.group(id),
+          api.groupCashRequests(id),
+          api.groupMovements(id),
+          api.groupExpenses(id),
+          api.accounts(),
+        ]);
+      return {
+        groupData,
+        requests: requestData.requests,
+        movements: movementData.movements,
+        expenses: expenseData.expenses,
+        accounts: accountData.accounts,
+      };
     },
-    [groupId, user?.id],
-  );
-
-  useEffect(() => {
-    void load();
-    // Il caricamento iniziale non deve dipendere dall'array appena creato.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    apply: ({ groupData, requests: requestList, movements: movementList, expenses: expenseList, accounts: accountList }) => {
+      setGroup(groupData);
+      setRequests(requestList);
+      setMovements(movementList);
+      setExpenses(expenseList);
+      setPersonalAccounts(
+        accountList.filter((account) => !account.archived),
+      );
+      const active = groupData.accounts.filter((account) => !account.archived);
+      const activeIds = new Set(active.map((account) => String(account.id)));
+      const firstActive = String(active[0]?.id ?? "");
+      const secondActive = String(active[1]?.id ?? active[0]?.id ?? "");
+      // Se il conto selezionato è stato archiviato o eliminato, riparti da
+      // un conto ancora attivo invece di inviare un ID non più valido.
+      setTopupAccountId((current) =>
+        activeIds.has(current) ? current : firstActive,
+      );
+      setRequestAccountId((current) =>
+        activeIds.has(current) ? current : firstActive,
+      );
+      setTransferFrom((current) =>
+        activeIds.has(current) ? current : firstActive,
+      );
+      setTransferTo((current) =>
+        activeIds.has(current) ? current : secondActive,
+      );
+      setEditId((current) =>
+        groupData.accounts.some(
+          (account) => String(account.id) === current,
+        )
+          ? current
+          : "",
+      );
+      const own = groupData.members.find(
+        (member) => member.user === user?.id && member.is_active,
+      );
+      const activePersonal = accountList.filter(
+        (account) => !account.archived,
+      );
+      const activePersonalIds = new Set(
+        activePersonal.map((account) => String(account.id)),
+      );
+      const defaultPersonal = String(
+        activePersonal.find(
+          (account) => account.id === own?.personal_account,
+        )?.id ??
+          activePersonal[0]?.id ??
+          "",
+      );
+      setTopupPersonalId((current) =>
+        activePersonalIds.has(current) ? current : defaultPersonal,
+      );
+    },
+    fallbackError: "Caricamento della cassa non riuscito.",
+  });
+  const {
+    busy,
+    actionError,
+    message,
+    setActionError,
+    clearActionState,
+    run,
+  } = useGroupRunner();
 
   const ownMember = useMemo(
     () =>
@@ -233,182 +215,168 @@ export function GroupCashPage() {
     setEditColor(account.color || defaultAccountColor(account.type));
   }
 
-  async function run(key: string, action: () => Promise<unknown>, success: string) {
-    setBusy(key);
-    setActionError(null);
-    setMessage(null);
-    try {
-      await action();
-      setMessage(success);
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Operazione non riuscita."));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function createAccount(event: FormEvent) {
     event.preventDefault();
-    setBusy("create-account");
-    setActionError(null);
-    setMessage(null);
-    try {
-      await api.createGroupAccount(groupId, {
-        name: accountName.trim(),
-        type: accountType,
-        color: accountColor,
-      });
-      notify("Conto di gruppo creato.");
-      setAccountName("");
-      setAccountType("cash");
-      setAccountColor(defaultAccountColor("cash"));
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Creazione del conto non riuscita."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "create-account",
+      () =>
+        api.createGroupAccount(groupId, {
+          name: accountName.trim(),
+          type: accountType,
+          color: accountColor,
+        }),
+      "Conto di gruppo creato.",
+      {
+        notify,
+        fallbackError: "Creazione del conto non riuscita.",
+        onSuccess: () => {
+          setAccountName("");
+          setAccountType("cash");
+          setAccountColor(defaultAccountColor("cash"));
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   async function saveAccount(event: FormEvent) {
     event.preventDefault();
     if (!editId) return;
-    setBusy("edit-account");
-    setActionError(null);
-    setMessage(null);
-    try {
-      await api.updateGroupAccount(groupId, Number(editId), {
-        name: editName.trim(),
-        type: editType,
-        color: editColor,
-      });
-      notify("Conto aggiornato.");
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Salvataggio non riuscito."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "edit-account",
+      () =>
+        api.updateGroupAccount(groupId, Number(editId), {
+          name: editName.trim(),
+          type: editType,
+          color: editColor,
+        }),
+      "Conto aggiornato.",
+      {
+        notify,
+        fallbackError: "Salvataggio non riuscito.",
+        reload: () => load(true),
+      },
+    );
   }
 
   async function removeAccount() {
     if (!deleteTarget) return;
-    setBusy("delete-account");
-    setActionError(null);
-    try {
-      await api.deleteGroupAccount(groupId, deleteTarget.id);
-      setDeleteTarget(null);
-      notify("Conto eliminato.");
-      await load(true);
-    } catch (err) {
-      const message = errorText(err, "Eliminazione non riuscita.");
-      const hasMovements =
-        err instanceof ApiError &&
-        err.status === 400 &&
-        (err.code === "has_movements" ||
-          message.toLowerCase().includes("moviment"));
-      if (hasMovements) {
-        setActionError(
-          "Il conto ha movimenti e non può essere eliminato: puoi solo archiviarlo.",
-        );
-      } else {
-        setActionError(message);
-      }
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "delete-account",
+      () => api.deleteGroupAccount(groupId, deleteTarget.id),
+      "Conto eliminato.",
+      {
+        notify,
+        fallbackError: "Eliminazione non riuscita.",
+        onSuccess: () => setDeleteTarget(null),
+        reload: () => load(true),
+        mapError: (err, fallback) => {
+          const errorMessage = errorText(err, fallback);
+          const hasMovements =
+            err instanceof ApiError &&
+            err.status === 400 &&
+            (err.code === "has_movements" ||
+              errorMessage.toLowerCase().includes("moviment"));
+          return hasMovements
+            ? "Il conto ha movimenti e non può essere eliminato: puoi solo archiviarlo."
+            : errorMessage;
+        },
+      },
+    );
   }
 
   async function topup(event: FormEvent) {
     event.preventDefault();
-    setBusy("topup");
-    setActionError(null);
-    setMessage(null);
-    try {
-      await api.topupGroupAccount(groupId, Number(topupAccountId), {
-        amount: topupAmount,
-        date: topupDate,
-        description: topupDescription.trim(),
-        personal_account_id: topupPersonalId
-          ? Number(topupPersonalId)
-          : null,
-      });
-      notify("Ricarica registrata.");
-      setTopupAmount("");
-      setTopupDescription("");
-      setTopupDate(todayISO());
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Ricarica non riuscita."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "topup",
+      () =>
+        api.topupGroupAccount(groupId, Number(topupAccountId), {
+          amount: topupAmount,
+          date: topupDate,
+          description: topupDescription.trim(),
+          personal_account_id: topupPersonalId
+            ? Number(topupPersonalId)
+            : null,
+        }),
+      "Ricarica registrata.",
+      {
+        notify,
+        fallbackError: "Ricarica non riuscita.",
+        onSuccess: () => {
+          setTopupAmount("");
+          setTopupDescription("");
+          setTopupDate(todayISO());
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   async function transfer(event: FormEvent) {
     event.preventDefault();
-    setBusy("transfer");
-    setActionError(null);
-    setMessage(null);
+    clearActionState();
     if (transferFrom === transferTo) {
       setActionError("Origine e destinazione devono essere diverse.");
-      setBusy(null);
       return;
     }
-    try {
-      await api.transferGroupAccounts(groupId, {
-        from_account_id: Number(transferFrom),
-        to_account_id: Number(transferTo),
-        amount: transferAmount,
-        date: transferDate,
-        description: transferDescription.trim(),
-      });
-      notify("Trasferimento registrato.");
-      setTransferAmount("");
-      setTransferDescription("");
-      setTransferDate(todayISO());
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Trasferimento non riuscito."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "transfer",
+      () =>
+        api.transferGroupAccounts(groupId, {
+          from_account_id: Number(transferFrom),
+          to_account_id: Number(transferTo),
+          amount: transferAmount,
+          date: transferDate,
+          description: transferDescription.trim(),
+        }),
+      "Trasferimento registrato.",
+      {
+        notify,
+        fallbackError: "Trasferimento non riuscito.",
+        onSuccess: () => {
+          setTransferAmount("");
+          setTransferDescription("");
+          setTransferDate(todayISO());
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   async function createRequest(event: FormEvent) {
     event.preventDefault();
-    setBusy("request");
-    setActionError(null);
-    setMessage(null);
+    clearActionState();
     if (requestKind === "reimbursement" && !requestExpenseId) {
       setActionError("Scegli la spesa da rimborsare.");
-      setBusy(null);
       return;
     }
-    try {
-      await api.createGroupCashRequest(groupId, {
-        kind: requestKind,
-        account_id: Number(requestAccountId),
-        amount: requestAmount,
-        date: requestDate,
-        description: requestDescription.trim(),
-        expense_id:
-          requestKind === "reimbursement" && requestExpenseId
-            ? Number(requestExpenseId)
-            : null,
-      });
-      notify("Richiesta inviata.");
-      setRequestAmount("");
-      setRequestDescription("");
-      setRequestDate(todayISO());
-      setRequestExpenseId("");
-      await load(true);
-    } catch (err) {
-      setActionError(errorText(err, "Richiesta non riuscita."));
-    } finally {
-      setBusy(null);
-    }
+    await run(
+      "request",
+      () =>
+        api.createGroupCashRequest(groupId, {
+          kind: requestKind,
+          account_id: Number(requestAccountId),
+          amount: requestAmount,
+          date: requestDate,
+          description: requestDescription.trim(),
+          expense_id:
+            requestKind === "reimbursement" && requestExpenseId
+              ? Number(requestExpenseId)
+              : null,
+        }),
+      "Richiesta inviata.",
+      {
+        notify,
+        fallbackError: "Richiesta non riuscita.",
+        onSuccess: () => {
+          setRequestAmount("");
+          setRequestDescription("");
+          setRequestDate(todayISO());
+          setRequestExpenseId("");
+        },
+        reload: () => load(true),
+      },
+    );
   }
 
   if (loading) return <GroupPageSkeleton />;
@@ -455,7 +423,12 @@ export function GroupCashPage() {
         </Link>
       </section>
 
-      <GroupTabs groupId={group.id} active="cash" />
+      <GroupTabs groupId={group.id} />
+
+      <GroupRefreshError
+        message={refreshError}
+        onRetry={() => void load(true)}
+      />
 
       {message && <InlineMessage>{message}</InlineMessage>}
       {actionError && <InlineMessage tone="error">{actionError}</InlineMessage>}
@@ -531,6 +504,7 @@ export function GroupCashPage() {
                                       { archived: true },
                                     ),
                                   "Conto archiviato.",
+                                  { reload: () => load(true) },
                                 )
                               }
                             >
@@ -552,6 +526,7 @@ export function GroupCashPage() {
                                       { archived: false },
                                     ),
                                   "Conto riattivato.",
+                                  { reload: () => load(true) },
                                 )
                               }
                             >
@@ -641,6 +616,7 @@ export function GroupCashPage() {
                                           request.id,
                                         ),
                                       "Richiesta rifiutata.",
+                                      { reload: () => load(true) },
                                     )
                                   }
                                 >
@@ -658,6 +634,7 @@ export function GroupCashPage() {
                                           request.id,
                                         ),
                                       "Richiesta approvata.",
+                                      { reload: () => load(true) },
                                     )
                                   }
                                 >
@@ -679,6 +656,7 @@ export function GroupCashPage() {
                                         request.id,
                                       ),
                                     "Richiesta annullata.",
+                                    { reload: () => load(true) },
                                   )
                                 }
                               >

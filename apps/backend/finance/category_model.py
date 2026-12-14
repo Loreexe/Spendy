@@ -66,6 +66,9 @@ class _Model:
 
 _CACHE: dict[int, tuple[tuple, _Model | None]] = {}
 _CACHE_LOCK = threading.Lock()
+# Un lock per profilo: profili diversi possono addestrare in parallelo senza
+# serializzarsi sul lock globale della cache (BE-CAT-01).
+_PROFILE_LOCKS: dict[int, threading.Lock] = {}
 
 
 def _normalize(text: str) -> str:
@@ -262,15 +265,25 @@ def _train(profile: Profile) -> _Model | None:
 
 
 def _model_for(profile: Profile) -> _Model | None:
-    fingerprint = _fingerprint(profile)
+    profile_id = profile.pk
     with _CACHE_LOCK:
-        cached = _CACHE.get(profile.pk)
-        if cached is not None and cached[0] == fingerprint:
-            return cached[1]
+        lock = _PROFILE_LOCKS.get(profile_id)
+        if lock is None:
+            lock = threading.Lock()
+            _PROFILE_LOCKS[profile_id] = lock
+    with lock:
+        fingerprint = _fingerprint(profile)
+        with _CACHE_LOCK:
+            cached = _CACHE.get(profile_id)
+            if cached is not None and cached[0] == fingerprint:
+                return cached[1]
+        # Addestramento fuori dal lock globale: gli altri profili non
+        # aspettano e il doppio controllo sotto lock evita cache stantie.
         model = _train(profile)
-        _CACHE[profile.pk] = (fingerprint, model)
-        if len(_CACHE) > CACHE_LIMIT:
-            _CACHE.pop(next(iter(_CACHE)))
+        with _CACHE_LOCK:
+            _CACHE[profile_id] = (fingerprint, model)
+            if len(_CACHE) > CACHE_LIMIT:
+                _CACHE.pop(next(iter(_CACHE)))
         return model
 
 

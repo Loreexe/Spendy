@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Bell,
   Check,
@@ -18,33 +18,11 @@ import {
 } from "lucide-react";
 import { api, type McpArea, type McpToken } from "../api";
 import { formatDateTime, matchesQuery } from "../format";
+import { writeClipboard } from "./clipboard";
 import { InlineMessage } from "./InlineMessage";
 import { SkeletonLines } from "./SkeletonLines";
 
 type Permissions = Record<string, "read" | "write">;
-
-async function writeClipboard(value: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch {
-    // Clipboard API richiede HTTPS/localhost: fallback per l'accesso LAN in HTTP.
-    try {
-      const area = document.createElement("textarea");
-      area.value = value;
-      area.setAttribute("readonly", "");
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
-}
 
 const AREA_ICONS: Record<string, typeof Wallet> = {
   Conti: Wallet,
@@ -148,16 +126,22 @@ export function McpSection({ query }: { query: string }) {
     }
   }
 
-  async function createToken() {
+  function closeCreate() {
+    setShowCreate(false);
+    setNewName("");
+    setPassword("");
+  }
+
+  async function createToken(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !newName.trim() || !password) return;
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
       const result = await api.createMcpToken(newName.trim(), password);
       setCreatedToken(result.token);
-      setShowCreate(false);
-      setNewName("");
-      setPassword("");
+      closeCreate();
       setMessage("Token creato: copialo ora, non verrà mostrato di nuovo.");
       await load();
     } catch (err) {
@@ -208,8 +192,9 @@ export function McpSection({ query }: { query: string }) {
     });
   }
 
-  async function savePermissions() {
-    if (!selected) return;
+  async function savePermissions(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy || !permissionPassword) return;
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -232,8 +217,9 @@ export function McpSection({ query }: { query: string }) {
     }
   }
 
-  async function revokeToken() {
-    if (!selected) return;
+  async function revokeToken(event: FormEvent) {
+    event.preventDefault();
+    if (!selected || busy || !revokePassword) return;
     setBusy(true);
     setError(null);
     try {
@@ -373,7 +359,11 @@ export function McpSection({ query }: { query: string }) {
             <button
               type="button"
               onClick={() => {
-                setShowCreate((value) => !value);
+                if (showCreate) {
+                  closeCreate();
+                } else {
+                  setShowCreate(true);
+                }
                 setError(null);
               }}
               disabled={busy}
@@ -383,7 +373,7 @@ export function McpSection({ query }: { query: string }) {
           </div>
 
           {showCreate && (
-            <div className="mcp-create">
+            <form className="mcp-create" onSubmit={(event) => void createToken(event)}>
               <label>
                 Nome del client
                 <input
@@ -404,8 +394,7 @@ export function McpSection({ query }: { query: string }) {
               </label>
               <div className="pairing-actions">
                 <button
-                  type="button"
-                  onClick={() => void createToken()}
+                  type="submit"
                   disabled={busy || !newName.trim() || !password}
                 >
                   Crea token
@@ -413,13 +402,13 @@ export function McpSection({ query }: { query: string }) {
                 <button
                   type="button"
                   className="ghost"
-                  onClick={() => setShowCreate(false)}
+                  onClick={closeCreate}
                   disabled={busy}
                 >
                   Annulla
                 </button>
               </div>
-            </div>
+            </form>
           )}
 
           {tokens.length === 0 ? (
@@ -558,7 +547,10 @@ export function McpSection({ query }: { query: string }) {
                 <p className="muted small">Nessuna operazione trovata.</p>
               )}
 
-              <div className="mcp-save-bar">
+              <form
+                className="mcp-save-bar"
+                onSubmit={(event) => void savePermissions(event)}
+              >
                 <label>
                   Password attuale per salvare
                   <input
@@ -570,8 +562,7 @@ export function McpSection({ query }: { query: string }) {
                 </label>
                 <div className="mcp-save-actions">
                   <button
-                    type="button"
-                    onClick={() => void savePermissions()}
+                    type="submit"
                     disabled={busy || !permissionPassword}
                   >
                     Salva permessi
@@ -585,7 +576,7 @@ export function McpSection({ query }: { query: string }) {
                     Chiudi
                   </button>
                 </div>
-              </div>
+              </form>
 
               {!revoking ? (
                 <button
@@ -597,7 +588,10 @@ export function McpSection({ query }: { query: string }) {
                   <Trash2 size={14} aria-hidden="true" /> Revoca token
                 </button>
               ) : (
-                <div className="mcp-revoke-panel">
+                <form
+                  className="mcp-revoke-panel"
+                  onSubmit={(event) => void revokeToken(event)}
+                >
                   <p className="muted small">
                     La revoca è immediata: il client non potrà più accedere.
                   </p>
@@ -612,9 +606,8 @@ export function McpSection({ query }: { query: string }) {
                   </label>
                   <div className="pairing-actions">
                     <button
-                      type="button"
+                      type="submit"
                       className="danger"
-                      onClick={() => void revokeToken()}
                       disabled={busy || !revokePassword}
                     >
                       {busy ? "Revoco…" : "Conferma revoca"}
@@ -628,7 +621,7 @@ export function McpSection({ query }: { query: string }) {
                       Annulla
                     </button>
                   </div>
-                </div>
+                </form>
               )}
             </div>
           )}

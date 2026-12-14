@@ -250,6 +250,7 @@ export function ImportPage() {
       dirty &&
       patch.delimiter !== format?.delimiter
     ) {
+      setError(null);
       setPendingDelimiter(patch.delimiter);
       return;
     }
@@ -839,6 +840,7 @@ export function ImportPage() {
           ]}
           confirmLabel="Cambia separatore"
           busyLabel="Rilettura…"
+          error={error}
           onConfirm={() => {
             const delimiter = pendingDelimiter;
             setPendingDelimiter(null);

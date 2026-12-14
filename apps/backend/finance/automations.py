@@ -38,6 +38,13 @@ from .services import (
 
 logger = logging.getLogger(__name__)
 
+# BE-AUT-03: non materializzare all'infinito dopo un'assenza lunga. Le
+# occorrenze vengono create a lotti (compatibili con la scelta DC-021) e
+# l'avanzamento di ``next_run_on`` riparte dal primo giorno non ancora
+# materializzato.
+DEFAULT_MAX_CATCHUP_OCCURRENCES = 100
+DEFAULT_NOTIFICATION_DATE_LIMIT = 5
+
 
 class MissingAutomationData(Exception):
     """The rule points at an account or savings container that is not usable."""
@@ -165,7 +172,15 @@ def execution_label(execution: AutomationExecution) -> str:
 def materialize_occurrences(
     automation: Automation, today: date | None = None
 ) -> list[AutomationExecution]:
-    """Create a pending execution for every scheduled date up to ``today``."""
+    """Create a bounded batch of pending executions up to ``today``.
+
+    Il numero di occorrenze in attesa è limitato da
+    ``AUTOMATION_MAX_CATCHUP_OCCURRENCES`` (default 100). Con una regola molto
+    vecchia ``next_run_on`` avanza solo fino al primo giorno non ancora
+    materializzato: i lotti successivi vengono creati dopo che l'utente ha
+    gestito le occorrenze in attesa (DC-021), senza perdere date né caricare
+    migliaia di righe in un colpo solo.
+    """
     today = today or timezone.localdate()
     created: list[AutomationExecution] = []
     scheduled = automation.next_run_on
@@ -174,8 +189,27 @@ def materialize_occurrences(
     )
     savings_name = automation.savings.name if automation.savings_id else ""
     label = automation_label(automation)
+    limit = max(
+        1,
+        int(
+            getattr(
+                settings,
+                "AUTOMATION_MAX_CATCHUP_OCCURRENCES",
+                DEFAULT_MAX_CATCHUP_OCCURRENCES,
+            )
+        ),
+    )
+    pending_existing = automation.executions.filter(
+        status=AutomationExecution.Status.PENDING
+    ).count()
+    available = max(0, limit - pending_existing)
+    processed = 0
 
-    while scheduled <= today:
+    while (
+        scheduled <= today
+        and processed < limit
+        and len(created) < available
+    ):
         execution, was_created = AutomationExecution.objects.get_or_create(
             automation_ref=automation.pk,
             scheduled_date=scheduled,
@@ -193,6 +227,7 @@ def materialize_occurrences(
                 "status": AutomationExecution.Status.PENDING,
             },
         )
+        processed += 1
         if was_created:
             created.append(execution)
         scheduled = next_occurrence(
@@ -248,7 +283,23 @@ def notify_pending_choice(
     ).exists()
     if already:
         return
-    dates = ", ".join(item.scheduled_date.strftime("%d-%m-%Y") for item in pending)
+    date_limit = max(
+        1,
+        int(
+            getattr(
+                settings,
+                "AUTOMATION_NOTIFICATION_DATE_LIMIT",
+                DEFAULT_NOTIFICATION_DATE_LIMIT,
+            )
+        ),
+    )
+    shown = pending[:date_limit]
+    dates = ", ".join(
+        item.scheduled_date.strftime("%d-%m-%Y") for item in shown
+    )
+    hidden = len(pending) - len(shown)
+    if hidden > 0:
+        dates += f" e altre {hidden}"
     notify(
         automation.profile,
         Notification.Kind.AUTOMATION_PENDING,
