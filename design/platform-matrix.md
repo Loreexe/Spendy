@@ -104,12 +104,18 @@ il mobile, non un nuovo breakpoint di layout (vedi `layout-rules.md` e `decision
   componente Android usa un colore nuovo.
 - **PWA**: senza service worker l'installazione è solo una scorciatoia, non un'app offline. Non
   dichiarare funzionamento offline.
-- **Archivi personali**: il backend è allo **schema 5** (ora e icone) dalla `0.8.4`,
-  mentre l'archivio locale Android ha un formato proprio (schema 2, con import dello schema 1): non
-  esiste parità formale tra i due archivi. Va dichiarato quando si parla di migrazione.
-- **Orario e Room**: sul web l'ora arriva dall'API; su Android la migrazione **Room 6→7** aggiunge
-  `time` (default 12:00) e `icon` (default `tag`) e il DTO usa il fallback 12:00 con server `0.8.3`.
-  La migrazione è compilata e coperta dai test unitari, ma **non è verificata a runtime su device**.
+- **Archivi personali**: dalla `0.13.0` il backend usa lo **schema 7** (salvadanai eliminati con
+  data e transazione di chiusura, oltre a UUID, ora, icone e colori; lettura compatibile con gli
+  schemi 1–6), mentre l'archivio locale Android ha un formato proprio (schema 2, con campo
+  opzionale `closingTransactionUuid` e import dello schema 1): non esiste parità formale tra i due
+  archivi. Va dichiarato quando si parla di migrazione.
+- **Orario e Room**: sul web l'ora arriva dall'API; su Android la catena Room 6→7→8→9 aggiunge
+  `time`/`icon`, il colore dei conti e `closingTransactionUuid` (migrazione 8→9); il fallback
+  distruttivo è stato rimosso nella `0.13.0`. Le migrazioni sono compilate e coperte dai test
+  unitari, ma **non sono verificate a runtime su device**.
+- **Traffico HTTP Android (`0.13.0`, DC-132)**: il web è servito dallo stesso origin; l'app
+  Android consente HTTP anche verso host pubblici con conferma esplicita e avviso rafforzato sul
+  rischio di intercettazione (rischio accettato dall'utente); HTTPS resta raccomandato.
 
 ## Verifiche per piattaforma
 

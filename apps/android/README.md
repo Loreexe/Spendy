@@ -1,6 +1,6 @@
 # Spendy Android
 
-Client Android nativo di Spendy (DC-102…106), **release 0.12.0**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR. I **gruppi** sono disponibili in **beta** solo in modalità server.
+Client Android nativo di Spendy (DC-102…106), **release 0.13.0**. Due modalità: server (`/api/v1/` con token per dispositivo) e archivio locale standalone con SQLCipher e biometria. Conti, movimenti, categorie/tag, grafici, ricerca, salvadanai, investimenti, automazioni, cestino/undo, import/export, migrazione in sostituzione, profilo, impostazioni, dispositivi e pairing QR. I **gruppi** sono disponibili in **beta** solo in modalità server.
 
 ## Requisiti
 
@@ -23,6 +23,14 @@ Verifiche:
 ```bash
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
+
+## Release 0.13.0
+
+- **Sicurezza e sessione:** logout con revoca del token sul server; blocco biometrico dopo almeno 60 secondi in background in modalità locale; token Bearer inviato solo all'origin del profilo attivo; gestione esplicita di sessione scaduta/token revocato e revoca del dispositivo corrente; cambio indirizzo server azzera il check precedente; profili identificati per `origin + user.id`. HTTP resta consentito ovunque con avviso più forte (decisione utente DC-132).
+- **Archivio locale e migrazioni:** import CSV e ripristino archivio in transazione unica con validazione manifest/SHA-256, saldi e riferimenti; migrazione server↔locale con download e validazione preliminare, mapping per UUID e conferma esplicita; operazioni di investimento e dividendi migrati con la regola due valori su tre; Room 9 con `closingTransactionUuid` e ripristino del salvataggio di chiusura; vincolo dei saldi mai negativi anche in locale; automazioni allineate (anchor day, avvisi, notifiche puntuali); paginazione completa dei movimenti e ricerca senza N+1.
+- **UI:** ricarica di Home e tab al ritorno/cambio pagina; conferme per cestino e purge; filtri Movimenti con debounce e richieste protette; errori separati tra caricamento e azioni, mostrati nei dialoghi; stato dei form conservato alla rotazione; picker dei conti solo attivi; grafici gestiti anche con errori o un solo punto; gruppi con errori parziali visibili, elenco completo, polling pairing e aggiornamento in background; aggiornamento di versione ignorabile solo per la sessione con il tasto Indietro; vari rilievi di accessibilità e pulizia (pulsante indietro, onboarding scrollabile, cambio password, dialoghi gruppo, revoca inviti).
+- **Prestazioni e pulizia:** ridotte le richieste per la lista gruppi, rimossi `AddMovementDialog` e il fallback distruttivo delle migrazioni Room, eliminate chiamate `/me` duplicate e ricalcoli in ricomposizione.
+- **Verifiche:** **141 test unitari** verdi, `lintDebug` senza errori, `assembleDebug`/`assembleRelease`; APK `Spendy-0.13.0.apk` (`versionCode 24`) firmata con la stessa chiave della `0.12.2`. Nessuna prova su device/emulatore in questa sessione.
 
 ## Release 0.12.0
 
@@ -94,7 +102,7 @@ Verifiche:
 - Dispositivi: elenco, rinomina, revoca e indicazione del dispositivo corrente.
 - Pairing: QR generato con ZXing, approvazione/rifiuto, inserimento manuale di server e codice, polling e completamento con token.
 - Mancano: blocco app biometrico in modalità server, audit di accessibilità formale, prova su device.
-- Nota: al cambio di schema Room l'archivio locale viene ricreato (`fallbackToDestructiveMigration`); le migrazioni Room vanno aggiunte prima della release 1.0.0.
+- Nota: il fallback distruttivo delle migrazioni Room è stato rimosso nella 0.13.0; le migrazioni 6→7→8→9 coprono le versioni rilasciate e un database con schema sconosciuto va in errore invece di cancellare i dati.
 
 ## Correzioni 2026-11-09
 
@@ -111,7 +119,7 @@ Verifiche:
 
 - Il server deve esporre `/api/v1/` (backend `0.8.0`); i server più vecchi non sono supportati.
 - In modalità locale la dashboard usa i dati dell'archivio Room; la serie è approssimata agli ultimi 30 giorni e non include ancora salvadanai/investimenti.
-- HTTP è ammesso solo su host privati/Tailscale, dopo conferma esplicita; HTTPS è sempre preferito.
+- HTTP è consentito anche verso host pubblici, con conferma esplicita e avviso rafforzato nella schermata server (rischio di intercettazione accettato esplicitamente, DC-132); HTTPS resta raccomandato.
 - `allowBackup=false`: l'archivio locale non entra nel backup Android.
 - QR pairing, salvadanai, investimenti, automazioni, import/export e impostazioni arrivano nelle fasi Q4–Q7.
 

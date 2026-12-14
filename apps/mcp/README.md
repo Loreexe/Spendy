@@ -56,4 +56,6 @@ MCP_URL="https://<dominio>/mcp" MCP_TOKEN="mcp_..." \
   python3 scripts/mcp_smoke_test.py --write
 ```
 
+`--write` crea un movimento reale sul conto indicato (o sul primo conto attivo) e lo elimina sempre nel cleanup: richiede i permessi `transactions_create`, `transactions_delete` e, se serve svuotare subito il cestino, `trash.purge`. Puoi scegliere il conto con `--account <id>` o `MCP_ACCOUNT_ID`. I tool di import archivio non sono esposti via MCP.
+
 Per lo staging segui [deploy/STAGING-MCP.md](../../deploy/STAGING-MCP.md).

@@ -43,12 +43,14 @@ python3 scripts/mcp_smoke_test.py \
   --expect-tools accounts_list,accounts_create,transactions_list,transactions_create,dashboard_get
 ```
 
-Con scrittura e tag AI:
+Con scrittura, tag AI e cleanup automatico (richiede i permessi `transactions_delete` e `trash.purge`; il movimento di prova viene eliminato nel `finally`, nessun conto viene creato automaticamente):
 
 ```bash
-python3 scripts/mcp_smoke_test.py --write \
+python3 scripts/mcp_smoke_test.py --write --account <id> \
   --expect-tools accounts_list,accounts_create,transactions_list,transactions_create,dashboard_get
 ```
+
+Se `--account` e `MCP_ACCOUNT_ID` non sono indicati viene usato il primo conto attivo con un avviso esplicito.
 
 Permesso negato (tool non abilitato):
 

@@ -29,7 +29,7 @@ class FakeMcp:
 
     def rpc(self, url, token, method, params, timeout):
         if method == "initialize":
-            return {"serverInfo": {"name": "Spendy", "version": "0.12.2"}}
+            return {"serverInfo": {"name": "Spendy", "version": "0.13.0"}}
         if method == "tools/list":
             return {"tools": [{"name": name} for name in self.tools]}
         if method != "tools/call":

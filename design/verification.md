@@ -440,3 +440,25 @@ Nota: `design/components.md` è in sola lettura; `McpSection` è registrata qui 
 | Prova su device | overlay, Markdown, apertura browser, Ignora/back | **non eseguita** (nessun device in sessione) |
 
 Limiti: l'overlay non è stato visto a runtime; la resa Markdown e il Dialog non sono verificati su schermo. Il codice non introduce dipendenze, permessi, migrazioni o modifiche al backend.
+
+## Revisione completa e release 0.13.0 (2026-12-14, DC-132)
+
+Revisione con 14 agenti e risoluzione di 168 finding più rilievi minori. Nessun nuovo token o
+componente visivo: le modifiche UI riusano componenti esistenti e migliorano stato, accessibilità
+funzionale (focus, aria-live, tastiera, conferme) e prestazioni (lazy route, code-splitting,
+memoizzazione). I font restano Inter TTF (nessun convertitore WOFF2 disponibile nell'ambiente,
+`font-display: swap` già presente).
+
+| Controllo | Prova eseguita | Esito |
+| --- | --- | --- |
+| Backend — check e migrazioni | `manage.py check`; `manage.py makemigrations --check --dry-run` | **puliti**: migrazioni `finance.0019` e `accounts.0008` presenti |
+| Backend — suite completa | `manage.py test --parallel 1` | **670 test verdi** |
+| Web — lint e build | `cd apps/frontend && npm run lint && npm run build` | **verdi**: bundle principale ~326 KB con pagine lazy; chunk separati; restano TTF |
+| Web — design e contrasti | `python3 design/checks/check_design.py`; `python3 docs/design/build/check_contrast.py` | **verdi** (solo le 2 divergenze note documentate) |
+| Android — test, lint, build | `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` | **verdi**: 141 test unitari, 0 errori lint, APK debug |
+| Android — release | `./gradlew --no-daemon :app:assembleRelease` + firma con chiave esistente | **verde** (APK `Spendy-0.13.0.apk`, `versionCode 24`, certificato verificato) |
+| Ops — script | `check_version.py`, `test_check_version.py`, `test_mcp_smoke_test.py`, `test_healthcheck.py`, `test_backup_global.py`, `test_update.sh`, `test_mcp_toggle.sh`, `bash -n` | **verdi**: 14 test versioni, 8 smoke test, 20 healthcheck, 17 backup, update/toggle |
+| MCP — test servizio | `cd apps/mcp && python3 -m unittest -v test_server.py` | **non eseguito**: dipendenza `mcp` non installata nell'ambiente (nessuna installazione ammessa); test estesi comunque nel codice |
+| Ispezione visiva browser | — | **non eseguita** in questa sessione: da verificare 1440/390 px nei due temi, focus e flussi modali/gruppi prima di considerare chiusa la QA visiva |
+| Prova su device Android | — | **non eseguita**: nessun device/emulatore collegato; in particolare migrazione Room 8→9 e dialoghi/gesture restano da provare a runtime |
+| Deploy LXC | `./scripts/update.sh v0.13.0` | **non eseguito da questo ambiente**: Docker e accesso SSH all'LXC non sono disponibili; dopo la pubblicazione eseguire il comando sull'host LXC |
