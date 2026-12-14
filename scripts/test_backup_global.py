@@ -1,6 +1,8 @@
+import copy
 import importlib.util
 import json
 import os
+import tarfile
 import tempfile
 import time
 import unittest
@@ -148,6 +150,181 @@ class ExtraPathsTests(unittest.TestCase):
                     root,
                     [Path(directory) / "assente"],
                 )
+
+
+class BundleVerificationTests(unittest.TestCase):
+    @staticmethod
+    def make_bundle(
+        directory: Path,
+        *,
+        db_content: bytes = b"dump-bytes",
+        config_content: bytes = b"config-bytes",
+        actual_db: bytes | None = None,
+        actual_config: bytes | None = None,
+        manifest_override=None,
+        manifest_text: str | None = None,
+        omit: tuple[str, ...] = (),
+    ) -> Path:
+        source = directory / "bundle-src"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "db.dump").write_bytes(db_content)
+        (source / "config.tar.gz").write_bytes(config_content)
+        manifest = backup_global.build_manifest(source, [])
+        if manifest_override is not None:
+            manifest = manifest_override(copy.deepcopy(manifest))
+        manifest_path = source / "manifest.json"
+        if manifest_text is None:
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        else:
+            manifest_path.write_text(manifest_text, encoding="utf-8")
+        (source / "db.dump").write_bytes(
+            db_content if actual_db is None else actual_db
+        )
+        (source / "config.tar.gz").write_bytes(
+            config_content if actual_config is None else actual_config
+        )
+        bundle = directory / "bundle.tar.gz"
+        with tarfile.open(bundle, "w:gz") as archive:
+            for name in ("db.dump", "config.tar.gz", "manifest.json"):
+                if name in omit:
+                    continue
+                archive.add(source / name, arcname=name)
+        return bundle
+
+    def test_valid_bundle_verifies_and_extracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root)
+            destination = root / "extracted"
+            manifest = backup_global.extract_and_verify_bundle(bundle, destination)
+            self.assertEqual(manifest["schema"], 1)
+            self.assertEqual(
+                manifest["sizes"]["db.dump"],
+                len(b"dump-bytes"),
+            )
+            self.assertEqual((destination / "db.dump").read_bytes(), b"dump-bytes")
+            self.assertEqual(
+                (destination / "config.tar.gz").read_bytes(), b"config-bytes"
+            )
+
+    def test_altered_db_dump_fails_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root, actual_db=b"dump-bytez")
+            with self.assertRaisesRegex(RuntimeError, r"Checksum SHA-256 di db\.dump"):
+                backup_global.extract_and_verify_bundle(bundle, root / "out")
+
+    def test_altered_db_dump_fails_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root, actual_db=b"short")
+            with self.assertRaisesRegex(RuntimeError, r"Dimensione di db\.dump"):
+                backup_global.extract_and_verify_bundle(bundle, root / "out")
+
+    def test_missing_config_archive_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root, omit=("config.tar.gz",))
+            with self.assertRaisesRegex(RuntimeError, r"non contiene config\.tar\.gz"):
+                backup_global.extract_and_verify_bundle(bundle, root / "out")
+
+    def test_altered_config_archive_fails_checksum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root, actual_config=b"config-bytez")
+            with self.assertRaisesRegex(
+                RuntimeError, r"Checksum SHA-256 di config\.tar\.gz"
+            ):
+                backup_global.extract_and_verify_bundle(bundle, root / "out")
+
+    def test_legacy_manifest_without_sizes_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def drop_sizes(manifest):
+                manifest.pop("sizes", None)
+                return manifest
+
+            bundle = self.make_bundle(
+                root, manifest_override=drop_sizes
+            )
+            manifest = backup_global.extract_and_verify_bundle(
+                bundle, root / "out"
+            )
+            self.assertEqual(manifest["schema"], 1)
+            self.assertNotIn("sizes", manifest)
+
+    def test_missing_manifest_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = self.make_bundle(root, omit=("manifest.json",))
+            with self.assertRaisesRegex(RuntimeError, r"non contiene manifest\.json"):
+                backup_global.extract_and_verify_bundle(bundle, root / "out")
+
+    def test_invalid_manifest_fails(self):
+        def set_schema(value):
+            def mutate(manifest):
+                manifest["schema"] = value
+                return manifest
+
+            return mutate
+
+        def drop_key(key):
+            def mutate(manifest):
+                manifest.pop(key, None)
+                return manifest
+
+            return mutate
+
+        def set_checksum(name, value):
+            def mutate(manifest):
+                manifest["files"][name] = value
+                return manifest
+
+            return mutate
+
+        def set_size(name, value):
+            def mutate(manifest):
+                manifest["sizes"][name] = value
+                return manifest
+
+            return mutate
+
+        def set_sizes_list(manifest):
+            manifest["sizes"] = []
+            return manifest
+
+        cases = [
+            ("json non valido", {"manifest_text": "{"}),
+            ("manifest non oggetto", {"manifest_text": "[]"}),
+            ("schema errato", {"manifest_override": set_schema(99)}),
+            ("data mancante", {"manifest_override": drop_key("created_at")}),
+            ("files mancante", {"manifest_override": drop_key("files")}),
+            ("sizes non oggetto", {"manifest_override": set_sizes_list}),
+            (
+                "checksum mancante",
+                {"manifest_override": set_checksum("db.dump", None)},
+            ),
+            (
+                "checksum non valido",
+                {"manifest_override": set_checksum("config.tar.gz", "abc")},
+            ),
+            (
+                "dimensione mancante",
+                {"manifest_override": set_size("config.tar.gz", None)},
+            ),
+            (
+                "dimensione negativa",
+                {"manifest_override": set_size("db.dump", -1)},
+            ),
+        ]
+        for label, kwargs in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    bundle = self.make_bundle(root, **kwargs)
+                    with self.assertRaises(RuntimeError):
+                        backup_global.extract_and_verify_bundle(bundle, root / "out")
 
 
 if __name__ == "__main__":

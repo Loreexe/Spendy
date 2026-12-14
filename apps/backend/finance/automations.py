@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import F, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -64,10 +64,13 @@ def next_occurrence(
 def occurrences_up_to(
     automation: Automation, start: date, end: date
 ) -> list[date]:
-    """Future scheduled dates of a rule inside the inclusive window."""
+    """Scheduled dates up to ``end``, including overdue occurrences (BE-AUT-01).
+
+    Una regola attiva con ``next_run_on < start`` ha occorrenze già scadute e
+    non ancora materializzate: vanno conteggiate anche nella proiezione degli
+    avvisi di saldo, altrimenti il saldo previsto risulta troppo alto.
+    """
     cursor = automation.next_run_on
-    if cursor < start:
-        return []
     dates: list[date] = []
     while cursor <= end:
         dates.append(cursor)
@@ -628,36 +631,75 @@ def resolve_pending(
 
     Calling this method is the explicit choice required by DC-021. The
     unselected occurrences are marked as skipped and are not executed later.
+    L'automazione e le esecuzioni in attesa sono bloccate con
+    ``select_for_update`` dentro un'unica transazione: lo stato viene
+    ricontrollato sotto lock e le notifiche «scelta da fare» restano non lette
+    se qualche occorrenza è ancora in attesa (BE-AUT-02).
     """
     now = now or timezone.now()
     outcome = {"recovered": 0, "skipped": 0}
-    pending = list(
-        automation.executions.filter(
-            status=AutomationExecution.Status.PENDING
-        ).order_by("scheduled_date", "id")
-    )
-    for execution in pending:
-        if execution.pk in recover_ids:
-            automation.refresh_from_db()
-            result = execute_occurrence(execution, now=now)
-            if result.status == AutomationExecution.Status.SUCCEEDED:
-                outcome["recovered"] += 1
+    automation_id = automation.pk
+    with transaction.atomic():
+        locked_automation = (
+            Automation.objects.select_for_update()
+            .filter(pk=automation_id)
+            .first()
+        )
+        if (
+            locked_automation is None
+            or locked_automation.status != Automation.Status.ACTIVE
+        ):
+            return outcome
+        pending = list(
+            AutomationExecution.objects.select_for_update()
+            .filter(
+                automation_ref=automation_id,
+                status=AutomationExecution.Status.PENDING,
+            )
+            .order_by("scheduled_date", "id")
+        )
+        for execution in pending:
+            # Lo stato può cambiare durante l'elaborazione (es. pausa da
+            # un'altra richiesta): fermarsi lasciando le occorrenze pendenti.
+            if not Automation.objects.filter(
+                pk=automation_id, status=Automation.Status.ACTIVE
+            ).exists():
+                break
+            if execution.pk in recover_ids:
+                result = execute_occurrence(execution, now=now)
+                if result.status == AutomationExecution.Status.SUCCEEDED:
+                    outcome["recovered"] += 1
+                elif result.status == AutomationExecution.Status.PENDING:
+                    # Rimasta in attesa (automazione non attiva): non è stata
+                    # saltata e la notifica non va segnata come letta.
+                    continue
+                else:
+                    outcome["skipped"] += 1
             else:
-                outcome["skipped"] += 1
-        else:
-            execution.attempts += 1
-            _skip(
-                execution,
-                AutomationExecution.FailureCode.NOT_SELECTED,
-                (
+                message = (
                     f"Occorrenza del {execution.scheduled_date:%d-%m-%Y} "
                     "non selezionata per il recupero."
-                ),
-                notify_user=False,
-            )
-            outcome["skipped"] += 1
+                )[:255]
+                updated = AutomationExecution.objects.filter(
+                    pk=execution.pk,
+                    status=AutomationExecution.Status.PENDING,
+                ).update(
+                    status=AutomationExecution.Status.SKIPPED,
+                    attempts=F("attempts") + 1,
+                    failure_code=AutomationExecution.FailureCode.NOT_SELECTED,
+                    failure_message=message,
+                    next_retry_at=None,
+                    updated_at=timezone.now(),
+                )
+                if updated:
+                    outcome["skipped"] += 1
 
-    mark_pending_notifications_read(automation, now=now)
+        still_pending = AutomationExecution.objects.filter(
+            automation_ref=automation_id,
+            status=AutomationExecution.Status.PENDING,
+        ).exists()
+        if not still_pending:
+            mark_pending_notifications_read(locked_automation, now=now)
     return outcome
 
 

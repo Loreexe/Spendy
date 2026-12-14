@@ -15,7 +15,7 @@ from .imports import (
     parse_date,
     parse_time,
 )
-from .models import Account, Transaction
+from .models import Account, Line, Profile, Transaction
 from .tests import FinanceTestBase
 
 
@@ -510,6 +510,93 @@ class AnalyzeTests(ImportTestBase):
             for error in item["errors"]
         ]
         self.assertEqual(codes.count("duplicate_in_file"), 2)
+
+
+class LegacyBalanceImportTests(ImportTestBase):
+    def make_legacy_negative_account(self, amount="100.00", days_ago=10):
+        account = self.create_account(name="Contanti", initial="0.00").data
+        profile = Profile.objects.get(user=self.user)
+        operation = Transaction.objects.create(
+            profile=profile,
+            kind=Transaction.Kind.EXPENSE,
+            date=self.today - timedelta(days=days_ago),
+            description="Saldo storico negativo",
+            amount=Decimal(amount),
+            time="12:00",
+        )
+        Line.objects.create(
+            transaction=operation,
+            account_id=account["id"],
+            amount=-Decimal(amount),
+            role=Line.Role.PRINCIPAL,
+        )
+        return account
+
+    def test_new_expense_after_legacy_negative_date_is_reported(self):
+        self.make_legacy_negative_account()
+        response = self.upload(
+            [[self.today.strftime("%d-%m-%Y"), "Nuova spesa", "spesa", "Contanti", "20,00"]]
+        )
+        row = response.data["rows"][0]
+        errors = [error for error in row["errors"] if error["code"] == "insufficient_balance"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("risultante è -120,00", errors[0]["message"])
+        self.assertFalse(response.data["summary"]["can_confirm"])
+
+    def test_new_expense_before_legacy_negative_date_is_reported(self):
+        self.make_legacy_negative_account(days_ago=0)
+        earlier = (self.today - timedelta(days=5)).strftime("%d-%m-%Y")
+        response = self.upload(
+            [[earlier, "Spesa retrodatata", "spesa", "Contanti", "10,00"]]
+        )
+        codes = [
+            error["code"]
+            for item in response.data["rows"]
+            for error in item["errors"]
+        ]
+        self.assertIn("insufficient_balance", codes)
+        self.assertFalse(response.data["summary"]["can_confirm"])
+
+    def test_error_goes_to_first_new_row_that_worsens_the_deficit(self):
+        self.make_legacy_negative_account()
+        today = self.today.strftime("%d-%m-%Y")
+        response = self.upload(
+            [
+                [today, "Entrata", "altro", "Contanti", "-40,00"],
+                [today, "Spesa eccessiva", "spesa", "Contanti", "50,00"],
+            ]
+        )
+        first, second = response.data["rows"]
+        self.assertEqual(
+            [
+                error["code"]
+                for error in first["errors"]
+                if error["code"] == "insufficient_balance"
+            ],
+            [],
+        )
+        self.assertIn(
+            "insufficient_balance",
+            [error["code"] for error in second["errors"]],
+        )
+        self.assertFalse(response.data["summary"]["can_confirm"])
+
+    def test_new_income_within_legacy_floor_is_allowed(self):
+        self.make_legacy_negative_account()
+        today = self.today.strftime("%d-%m-%Y")
+        response = self.upload(
+            [
+                [today, "Entrata", "altro", "Contanti", "-40,00"],
+                [today, "Spesa coperta", "spesa", "Contanti", "40,00"],
+            ]
+        )
+        codes = [
+            error["code"]
+            for item in response.data["rows"]
+            for error in item["errors"]
+        ]
+        self.assertNotIn("insufficient_balance", codes)
+        self.assertTrue(response.data["summary"]["can_confirm"])
 
 
 class ConfirmTests(ImportTestBase):

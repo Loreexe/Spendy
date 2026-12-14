@@ -38,6 +38,7 @@ from .csv_safety import restore_csv_text, sanitize_csv_text
 from .models import (
     ZERO,
     CATEGORY_ICONS,
+    DEFAULT_CATEGORIES,
     DEFAULT_CATEGORY_ICON,
     DEFAULT_CATEGORY_NAME,
     Account,
@@ -1461,10 +1462,13 @@ def _parse_automations(rows: list[list[str]]) -> list[dict]:
         amount = _parse_decimal(row[10], where)
         if amount <= ZERO:
             _fail(f"{where}: importo non valido.")
+        description = restore_csv_text(row[11])
+        if len(description) > 255:
+            _fail(f"{where}: descrizione troppo lunga.")
         # BUG-073: enforce the model constraints here (400) instead of
         # failing with IntegrityError (500) during bulk_create.
         interval_count = _parse_int(row[12], where)
-        if interval_count < 1:
+        if not 1 <= interval_count <= 32767:
             _fail(f"{where}: intervallo non valido.")
         anchor_day = _parse_int(row[15], where)
         if not 1 <= anchor_day <= 31:
@@ -1488,7 +1492,7 @@ def _parse_automations(rows: list[list[str]]) -> list[dict]:
                     _parse_uuid(row[8], where) if row[8].strip() else None
                 ),
                 "amount": amount,
-                "description": restore_csv_text(row[11]),
+                "description": description,
                 "interval_count": interval_count,
                 "interval_unit": unit,
                 "anchor_day": anchor_day,
@@ -1526,6 +1530,27 @@ def _parse_executions(rows: list[list[str]]) -> list[dict]:
         failure = row[18].strip()
         if failure and failure not in failures:
             _fail(f"{where}: codice di errore non valido.")
+        automation_ref = _parse_int(row[3], where)
+        if not 0 <= automation_ref <= 9223372036854775807:
+            _fail(f"{where}: riferimento dell'automazione non valido.")
+        automation_name = restore_csv_text(row[4])
+        if len(automation_name) > 255:
+            _fail(f"{where}: nome dell'automazione troppo lungo.")
+        description = restore_csv_text(row[7])
+        if len(description) > 255:
+            _fail(f"{where}: descrizione troppo lunga.")
+        source_account_name = restore_csv_text(row[11])
+        if len(source_account_name) > 100:
+            _fail(f"{where}: nome del conto troppo lungo.")
+        savings_name = restore_csv_text(row[13])
+        if len(savings_name) > 100:
+            _fail(f"{where}: nome del salvadanaio troppo lungo.")
+        attempts = _parse_int(row[16], where)
+        if not 0 <= attempts <= 32767:
+            _fail(f"{where}: numero di tentativi non valido.")
+        failure_message = restore_csv_text(row[19])
+        if len(failure_message) > 255:
+            _fail(f"{where}: messaggio di errore troppo lungo.")
         result.append(
             {
                 "id": execution_id,
@@ -1533,25 +1558,25 @@ def _parse_executions(rows: list[list[str]]) -> list[dict]:
                 "automation_uuid": (
                     _parse_uuid(row[2], where) if row[2].strip() else None
                 ),
-                "automation_ref": _parse_int(row[3], where),
-                "automation_name": restore_csv_text(row[4]),
+                "automation_ref": automation_ref,
+                "automation_name": automation_name,
                 "kind": kind,
-                "description": restore_csv_text(row[7]),
+                "description": description,
                 "scheduled_date": _parse_date(row[8], where),
                 "amount": _parse_decimal(row[9], where),
                 "source_account_uuid": (
                     _parse_uuid(row[10], where) if row[10].strip() else None
                 ),
-                "source_account_name": restore_csv_text(row[11]),
+                "source_account_name": source_account_name,
                 "savings_uuid": (
                     _parse_uuid(row[12], where) if row[12].strip() else None
                 ),
-                "savings_name": restore_csv_text(row[13]),
+                "savings_name": savings_name,
                 "status": status_value,
-                "attempts": _parse_int(row[16], where),
+                "attempts": attempts,
                 "next_retry_at": _parse_datetime(row[17], where),
                 "failure_code": failure,
-                "failure_message": restore_csv_text(row[19]),
+                "failure_message": failure_message,
                 "corrected": _parse_bool(row[20], where),
                 "transaction_uuid": (
                     _parse_uuid(row[21], where) if row[21].strip() else None
@@ -1772,6 +1797,18 @@ def _validate(
             if entry_uuid in seen_uuids:
                 _fail(f"{label}: UUID duplicato ({entry_uuid}).")
             seen_uuids.add(entry_uuid)
+    seen_operation_transactions: set[int] = set()
+    for entry in operations:
+        transaction_id = entry.get("transaction_id")
+        if transaction_id is None:
+            continue
+        if transaction_id in seen_operation_transactions:
+            _fail(
+                "operazioni_investimenti.csv: il movimento "
+                f"{transaction_id} è collegato a più operazioni."
+            )
+        seen_operation_transactions.add(transaction_id)
+
     if schema >= 3:
         category_ids = {entry["id"] for entry in (categories or [])}
         for entry in transactions:
@@ -1977,7 +2014,38 @@ def _validate(
                     f"automazioni.csv: la regola {entry['id']} indica un "
                     "conto solo tramite UUID."
                 )
+        execution_occurrences: set[tuple] = set()
+        linked_execution_occurrences: set[tuple] = set()
+        execution_transactions: set[uuid.UUID] = set()
         for entry in executions or []:
+            occurrence = (entry["automation_ref"], entry["scheduled_date"])
+            if occurrence in execution_occurrences:
+                _fail(
+                    "esecuzioni_automazioni.csv: l'occorrenza della regola "
+                    f"{entry['automation_ref']} del "
+                    f"{entry['scheduled_date'].isoformat()} è duplicata."
+                )
+            execution_occurrences.add(occurrence)
+            if entry["automation_uuid"] is not None:
+                linked_occurrence = (
+                    entry["automation_uuid"],
+                    entry["scheduled_date"],
+                )
+                if linked_occurrence in linked_execution_occurrences:
+                    _fail(
+                        "esecuzioni_automazioni.csv: la regola "
+                        f"{entry['automation_uuid']} ha più esecuzioni nella "
+                        f"data {entry['scheduled_date'].isoformat()}."
+                    )
+                linked_execution_occurrences.add(linked_occurrence)
+            if entry["transaction_uuid"] is not None:
+                if entry["transaction_uuid"] in execution_transactions:
+                    _fail(
+                        "esecuzioni_automazioni.csv: il movimento "
+                        f"{entry['transaction_uuid']} è collegato a più "
+                        "esecuzioni."
+                    )
+                execution_transactions.add(entry["transaction_uuid"])
             if entry["automation_uuid"] is not None and entry["automation_uuid"] not in automation_uuids:
                 _fail(
                     f"esecuzioni_automazioni.csv: l'esecuzione {entry['id']} "
@@ -2031,6 +2099,39 @@ def _validate(
         _fail("I conteggi del manifest non corrispondono ai file.")
 
 
+def _has_personal_categories(profile: Profile) -> bool:
+    """True when categories differ from the pristine default seed.
+
+    Fresh profiles receive the preset categories automatically, so their
+    presence alone does not make a profile non-empty. Any added, renamed,
+    customized or trashed category is user data that restore must not drop.
+    """
+    rows = list(
+        Category.all_objects.filter(profile=profile).values_list(
+            "name", "icon", "is_preset", "is_default", "is_deleted"
+        )
+    )
+    if not rows:
+        return False
+    expected = {
+        name: (default_category_icon(name), name == DEFAULT_CATEGORY_NAME)
+        for name in DEFAULT_CATEGORIES
+    }
+    if len(rows) != len(expected):
+        return True
+    seen: set[str] = set()
+    for name, icon, is_preset, is_default, is_deleted in rows:
+        if is_deleted or not is_preset or name in seen:
+            return True
+        expected_row = expected.get(name)
+        if expected_row is None:
+            return True
+        if icon != expected_row[0] or bool(is_default) != expected_row[1]:
+            return True
+        seen.add(name)
+    return seen != set(expected)
+
+
 def _profile_has_data(profile: Profile) -> bool:
     # BUG-075: trashed rows are still data. Counting only active rows let
     # a restore run on a profile whose trash referenced about-to-be
@@ -2042,6 +2143,8 @@ def _profile_has_data(profile: Profile) -> bool:
         or InvestmentPosition.all_objects.filter(profile=profile).exists()
         or Automation.all_objects.filter(profile=profile).exists()
         or AutomationExecution.objects.filter(profile=profile).exists()
+        or _has_personal_categories(profile)
+        or Tag.all_objects.filter(profile=profile).exists()
     )
 
 

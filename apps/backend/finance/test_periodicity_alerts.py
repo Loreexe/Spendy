@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 from django.urls import reverse
 
-from .automations import next_occurrence, process_automation
+from .automations import next_occurrence, occurrences_up_to, process_automation
 from .models import Automation, AutomationExecution, Notification, Transaction
 from .test_automations import AutomationTestBase
 
@@ -241,3 +241,55 @@ class LowBalanceAlertTests(AutomationTestBase):
         )
         execution = AutomationExecution.objects.get(automation_ref=rule["id"])
         self.assertEqual(execution.status, "skipped")
+
+
+class OverdueProjectionTests(AutomationTestBase):
+    """BE-AUT-01: le regole attive già scadute entrano nella proiezione."""
+
+    def test_projection_includes_overdue_active_automation(self):
+        account = self.client.post(
+            reverse("finance-accounts"),
+            {
+                "name": "Saldo previsto",
+                "type": "cash",
+                "initial_balance": "100.00",
+            },
+            format="json",
+        ).data
+        overdue = self.create_automation(
+            source_account=account["id"],
+            amount="60.00",
+            interval_unit="month",
+            next_run_on=(self.today - timedelta(days=1)).isoformat(),
+            advance_notice_days=3,
+        ).data
+        future = self.create_automation(
+            source_account=account["id"],
+            amount="60.00",
+            interval_unit="month",
+            next_run_on=(self.today + timedelta(days=3)).isoformat(),
+            advance_notice_days=3,
+        ).data
+
+        automation = Automation.objects.get(pk=future["id"])
+        process_automation(automation, today=self.today)
+
+        notification = Notification.objects.filter(
+            profile=self.profile,
+            kind=Notification.Kind.AUTOMATION_LOW_BALANCE,
+            automation_id=future["id"],
+        ).first()
+        self.assertIsNotNone(notification)
+        self.assertIn("saldo previsto", notification.message)
+        self.assertIn("-", notification.message)
+        self.assertFalse(
+            AutomationExecution.objects.filter(
+                automation_ref=overdue["id"]
+            ).exists()
+        )
+        dates = occurrences_up_to(
+            Automation.objects.get(pk=overdue["id"]),
+            self.today,
+            self.today + timedelta(days=3),
+        )
+        self.assertIn(self.today - timedelta(days=1), dates)

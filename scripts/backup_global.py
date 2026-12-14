@@ -58,6 +58,9 @@ DAILY_KEEP = int(os.environ.get("SPENDY_BACKUP_DAILY_KEEP", "7"))
 WEEKLY_KEEP = int(os.environ.get("SPENDY_BACKUP_WEEKLY_KEEP", "4"))
 MONTHLY_KEEP = int(os.environ.get("SPENDY_BACKUP_MONTHLY_KEEP", "12"))
 MAX_EXTRA_PATHS = 10
+MANIFEST_SCHEMA = 1
+BUNDLE_FILES = ("db.dump", "config.tar.gz")
+BUNDLE_REQUIRED_MEMBERS = ("manifest.json", *BUNDLE_FILES)
 
 
 def log(message: str) -> None:
@@ -199,6 +202,24 @@ def create_config_archive(
             archive.add(path, arcname=f"extra/{index:02d}-{path.name}")
 
 
+def build_manifest(
+    tmp_dir: Path, extra_paths: list[Path] | None = None
+) -> dict:
+    extra_paths = extra_paths or []
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "created_at": iso(),
+        "app_version": app_version(),
+        "extra_paths": [str(path) for path in extra_paths],
+        "files": {
+            name: sha256(tmp_dir / name) for name in BUNDLE_FILES
+        },
+        "sizes": {
+            name: (tmp_dir / name).stat().st_size for name in BUNDLE_FILES
+        },
+    }
+
+
 def create_bundle(tmp_dir: Path) -> Path:
     db_dump = tmp_dir / "db.dump"
     log("Dump PostgreSQL ...")
@@ -218,16 +239,7 @@ def create_bundle(tmp_dir: Path) -> Path:
     config_tar = tmp_dir / "config.tar.gz"
     create_config_archive(config_tar, ROOT, extra_paths)
 
-    manifest = {
-        "schema": 1,
-        "created_at": iso(),
-        "app_version": app_version(),
-        "extra_paths": [str(path) for path in extra_paths],
-        "files": {
-            "db.dump": sha256(db_dump),
-            "config.tar.gz": sha256(config_tar),
-        },
-    }
+    manifest = build_manifest(tmp_dir, extra_paths)
     manifest_path = tmp_dir / "manifest.json"
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -435,6 +447,120 @@ def latest_backup() -> Path:
     return max(candidates, key=lambda path: path.stat().st_mtime)
 
 
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdefABCDEF" for char in value)
+    )
+
+
+def verify_bundle_manifest(directory: Path) -> dict:
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError("Il backup non contiene manifest.json.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise RuntimeError("Manifest del backup non valido: JSON non leggibile.") from exc
+    if not isinstance(manifest, dict):
+        raise RuntimeError("Manifest del backup non valido: struttura non valida.")
+
+    schema = manifest.get("schema")
+    if schema != MANIFEST_SCHEMA:
+        raise RuntimeError(
+            "Manifest del backup non valido: versione non supportata "
+            f"(trovato {schema!r}, atteso {MANIFEST_SCHEMA})."
+        )
+    created_at = manifest.get("created_at")
+    if not isinstance(created_at, str) or not created_at.strip():
+        raise RuntimeError(
+            "Manifest del backup non valido: data di creazione mancante."
+        )
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise RuntimeError(
+            "Manifest del backup non valido: elenco file mancante."
+        )
+    # I backup creati prima dell'aggiunta delle dimensioni non hanno
+    # "sizes": restano ripristinabili verificando comunque lo SHA-256.
+    sizes = manifest.get("sizes")
+    if sizes is None:
+        sizes = {}
+    elif not isinstance(sizes, dict):
+        raise RuntimeError(
+            "Manifest del backup non valido: elenco dimensioni non valido."
+        )
+
+    for name in BUNDLE_FILES:
+        expected_sha = files.get(name)
+        if not _is_sha256_hex(expected_sha):
+            raise RuntimeError(
+                "Manifest del backup non valido: checksum SHA-256 mancante "
+                f"o non valido per {name}."
+            )
+        expected_size = sizes.get(name)
+        if name in sizes and (
+            not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+            or expected_size < 0
+        ):
+            raise RuntimeError(
+                "Manifest del backup non valido: dimensione mancante "
+                f"o non valida per {name}."
+            )
+
+        path = directory / name
+        if not path.is_file():
+            raise RuntimeError(f"File mancante nel backup: {name}.")
+        if expected_size is not None:
+            actual_size = path.stat().st_size
+            if actual_size != expected_size:
+                raise RuntimeError(
+                    f"Dimensione di {name} non corrispondente al manifest "
+                    f"(attesa {expected_size}, trovata {actual_size})."
+                )
+        actual_sha = sha256(path)
+        if actual_sha != expected_sha.lower():
+            raise RuntimeError(
+                f"Checksum SHA-256 di {name} non corrispondente al manifest."
+            )
+    return manifest
+
+
+def extract_and_verify_bundle(bundle: Path, destination: Path) -> dict:
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(bundle, "r:gz") as archive:
+            selected = {}
+            for member in archive.getmembers():
+                if member.name not in BUNDLE_REQUIRED_MEMBERS:
+                    continue
+                if member.name in selected:
+                    raise RuntimeError(
+                        f"Backup non valido: membro duplicato {member.name}."
+                    )
+                if not member.isfile():
+                    raise RuntimeError(
+                        f"Backup non valido: {member.name} non è un file regolare."
+                    )
+                selected[member.name] = member
+            for name in BUNDLE_REQUIRED_MEMBERS:
+                if name not in selected:
+                    if name == "manifest.json":
+                        raise RuntimeError("Il backup non contiene manifest.json.")
+                    raise RuntimeError(f"Il backup non contiene {name}.")
+            for name in BUNDLE_REQUIRED_MEMBERS:
+                try:
+                    archive.extract(selected[name], path=destination, filter="data")
+                except TypeError:
+                    # Python < 3.12 non ha il parametro filter.
+                    archive.extract(selected[name], path=destination)
+    except tarfile.TarError as exc:
+        raise RuntimeError(f"Bundle del backup non valido: {exc}") from exc
+    return verify_bundle_manifest(destination)
+
+
 def restore_test() -> None:
     moment = utc_now()
     temp_db = f"spendy_restore_test_{timestamp(moment)}".lower()
@@ -462,19 +588,8 @@ def restore_test() -> None:
                 ["age", "--decrypt", "--identity", str(identity), "-o", str(bundle), str(source)],
                 cwd=ROOT,
             )
-            with tarfile.open(bundle, "r:gz") as archive:
-                members = [
-                    member
-                    for member in archive.getmembers()
-                    if member.name == "db.dump" and member.isfile()
-                ]
-                if not members:
-                    raise RuntimeError("Il backup non contiene db.dump.")
-                try:
-                    archive.extract(members[0], path=tmp_dir, filter="data")
-                except TypeError:
-                    # Python < 3.12 non ha il parametro filter.
-                    archive.extract(members[0], path=tmp_dir)
+            log("Verifica manifest e checksum ...")
+            extract_and_verify_bundle(bundle, tmp_dir)
             db_dump = tmp_dir / "db.dump"
 
             log(f"Ripristino in database temporaneo {temp_db} ...")
@@ -485,14 +600,29 @@ def restore_test() -> None:
                 cwd=ROOT,
             )
             try:
-                with db_dump.open("rb") as handle:
-                    run_in_db_with_env(
-                        'pg_restore -U "$POSTGRES_USER" -d "$TMP_DB" --no-owner --no-privileges',
-                        "TMP_DB",
-                        temp_db,
-                        cwd=ROOT,
-                        stdin=handle,
-                        text=False,
+                try:
+                    with db_dump.open("rb") as handle:
+                        pg_result = run_in_db_with_env(
+                            'pg_restore -U "$POSTGRES_USER" -d "$TMP_DB" --no-owner --no-privileges',
+                            "TMP_DB",
+                            temp_db,
+                            cwd=ROOT,
+                            stdin=handle,
+                            text=False,
+                            capture_output=True,
+                        )
+                except subprocess.CalledProcessError as exc:
+                    output = exc.stderr or exc.stdout or b""
+                    if isinstance(output, bytes):
+                        output = output.decode("utf-8", errors="replace")
+                    detail = output.strip()[-500:]
+                    raise RuntimeError(
+                        "pg_restore fallito sul database temporaneo"
+                        f" (exit {exc.returncode}): {detail or 'nessun dettaglio'}."
+                    ) from exc
+                if pg_result.returncode != 0:
+                    raise RuntimeError(
+                        f"pg_restore fallito sul database temporaneo (exit {pg_result.returncode})."
                     )
                 result = run_in_db_with_env(
                     'psql -U "$POSTGRES_USER" -d "$TMP_DB" -Atc "SELECT count(*) FROM accounts_user"',

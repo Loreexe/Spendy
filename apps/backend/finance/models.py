@@ -257,20 +257,41 @@ def ensure_default_categories(profile: Profile) -> dict[str, Category]:
         category.name: category
         for category in Category.objects.filter(profile=profile)
     }
-    if DEFAULT_CATEGORY_NAME not in existing and (
-        not Category.all_objects.filter(
-            profile=profile,
-            name=DEFAULT_CATEGORY_NAME,
-            is_deleted=True,
-        ).exists()
-    ):
-        existing[DEFAULT_CATEGORY_NAME] = Category.objects.create(
-            profile=profile,
-            name=DEFAULT_CATEGORY_NAME,
-            icon=default_category_icon(DEFAULT_CATEGORY_NAME),
-            is_preset=True,
-            is_default=True,
+    if DEFAULT_CATEGORY_NAME not in existing:
+        deleted_default = (
+            Category.all_objects.filter(
+                profile=profile,
+                name=DEFAULT_CATEGORY_NAME,
+                is_deleted=True,
+            )
+            .order_by("-id")
+            .first()
         )
+        if deleted_default is not None:
+            # Un "Altro" soft-deleted non deve lasciare il profilo senza la
+            # categoria predefinita (altrimenti match_category va in KeyError).
+            deleted_default.is_deleted = False
+            deleted_default.deleted_at = None
+            deleted_default.deleted_by = None
+            deleted_default.is_default = True
+            deleted_default.save(
+                update_fields=(
+                    "is_deleted",
+                    "deleted_at",
+                    "deleted_by",
+                    "is_default",
+                    "updated_at",
+                )
+            )
+            existing[DEFAULT_CATEGORY_NAME] = deleted_default
+        else:
+            existing[DEFAULT_CATEGORY_NAME] = Category.objects.create(
+                profile=profile,
+                name=DEFAULT_CATEGORY_NAME,
+                icon=default_category_icon(DEFAULT_CATEGORY_NAME),
+                is_preset=True,
+                is_default=True,
+            )
     default = existing.get(DEFAULT_CATEGORY_NAME)
     if default is not None and not default.is_default:
         default.is_default = True
@@ -1504,7 +1525,7 @@ class InvestmentOperation(SoftDeleteModel):
         constraints = [
             models.UniqueConstraint(
                 fields=("position",),
-                condition=Q(kind="opening"),
+                condition=Q(kind="opening", is_deleted=False),
                 name="finance_investment_one_opening_per_position",
             ),
             models.CheckConstraint(

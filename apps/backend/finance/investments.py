@@ -29,6 +29,14 @@ from .services import (
 
 MONEY = Decimal("0.01")
 QUANTITY = Decimal("0.00000001")
+# Limiti dei campi del modello (BE-INV-02): i valori vengono controllati
+# prima del salvataggio per restituire 400 e non un DataError/500.
+QUANTITY_LIMIT = Decimal("10000000000000000")  # DecimalField(24, 8)
+GROSS_LIMIT = Decimal("1000000000000")  # DecimalField(14, 2)
+COMMISSION_LIMIT = Decimal("10000000000")  # DecimalField(12, 2)
+# Ogni operazione diversa dall'apertura crea un Transaction.amount (12, 2):
+# il limite effettivo del movimento è quindi 10^10, non 10^12.
+CASH_LIMIT = Decimal("10000000000")  # Transaction.amount DecimalField(12, 2)
 UNSET = object()
 
 KIND_TRANSACTION = {
@@ -60,17 +68,69 @@ def _error(field: str, message: str, code: str) -> ValidationError:
 def _validate_quantity(raw) -> Decimal:
     if raw is None:
         raise _error("quantity", "La quantità è obbligatoria.", "invalid_quantity")
-    value = quantity(raw)
+    try:
+        value = quantity(raw)
+    except (InvalidOperation, OverflowError):
+        raise _error("quantity", "La quantità non è valida.", "invalid_quantity")
     if value <= 0:
         raise _error("quantity", "La quantità deve essere maggiore di zero.", "invalid_quantity")
+    if value >= QUANTITY_LIMIT:
+        raise _error("quantity", "La quantità è troppo grande.", "invalid_quantity")
+    return value
+
+
+def _validate_unit_price(raw) -> Decimal:
+    try:
+        value = quantity(raw)
+    except (InvalidOperation, OverflowError):
+        raise _error(
+            "unit_price", "Il prezzo unitario non è valido.", "invalid_unit_price"
+        )
+    if value <= 0:
+        raise _error(
+            "unit_price",
+            "Il prezzo unitario deve essere maggiore di zero.",
+            "invalid_unit_price",
+        )
+    if value >= QUANTITY_LIMIT:
+        raise _error(
+            "unit_price",
+            "Il prezzo unitario è troppo grande.",
+            "invalid_unit_price",
+        )
+    return value
+
+
+def _validate_gross(raw, *, field="total_amount", code="invalid_total_amount") -> Decimal:
+    try:
+        value = money(raw)
+    except (InvalidOperation, OverflowError):
+        raise _error(field, "Il controvalore non è valido.", code)
+    if value <= 0:
+        raise _error(
+            field,
+            "Il controvalore deve essere maggiore di zero.",
+            code,
+        )
+    if value >= GROSS_LIMIT:
+        raise _error(field, "Il controvalore è troppo grande.", code)
     return value
 
 
 def _validate_commission(raw) -> Decimal:
-    value = money(raw or ZERO)
+    try:
+        value = money(raw or ZERO)
+    except (InvalidOperation, OverflowError):
+        raise _error(
+            "commission", "La commissione non è valida.", "invalid_commission"
+        )
     if value < ZERO:
         raise _error(
             "commission", "La commissione non può essere negativa.", "invalid_commission"
+        )
+    if value >= COMMISSION_LIMIT:
+        raise _error(
+            "commission", "La commissione è troppo grande.", "invalid_commission"
         )
     return value
 
@@ -101,13 +161,7 @@ def _resolve_price(raw_quantity, unit_price, total_amount):
 
     if raw_quantity is not None and unit_price is not None:
         qty = _validate_quantity(raw_quantity)
-        price = quantity(unit_price)
-        if price <= 0:
-            raise _error(
-                "unit_price",
-                "Il prezzo unitario deve essere maggiore di zero.",
-                "invalid_unit_price",
-            )
+        price = _validate_unit_price(unit_price)
         try:
             gross = money(qty * price)
         except (InvalidOperation, OverflowError):
@@ -116,15 +170,21 @@ def _resolve_price(raw_quantity, unit_price, total_amount):
                 "Il controvalore calcolato è troppo grande.",
                 "invalid_unit_price",
             )
-    elif raw_quantity is not None:
-        qty = _validate_quantity(raw_quantity)
-        gross = money(total_amount)
         if gross <= 0:
             raise _error(
                 "total_amount",
                 "Il controvalore deve essere maggiore di zero.",
                 "invalid_total_amount",
             )
+        if gross >= GROSS_LIMIT:
+            raise _error(
+                "total_amount",
+                "Il controvalore calcolato è troppo grande.",
+                "invalid_total_amount",
+            )
+    elif raw_quantity is not None:
+        qty = _validate_quantity(raw_quantity)
+        gross = _validate_gross(total_amount)
         try:
             price = (gross / qty).quantize(QUANTITY, rounding=ROUND_HALF_UP)
         except (InvalidOperation, OverflowError):
@@ -133,21 +193,15 @@ def _resolve_price(raw_quantity, unit_price, total_amount):
                 "Il prezzo calcolato è troppo grande.",
                 "invalid_total_amount",
             )
-    else:
-        price = quantity(unit_price)
-        if price <= 0:
-            raise _error(
-                "unit_price",
-                "Il prezzo unitario deve essere maggiore di zero.",
-                "invalid_unit_price",
-            )
-        gross = money(total_amount)
-        if gross <= 0:
+        if price >= QUANTITY_LIMIT:
             raise _error(
                 "total_amount",
-                "Il controvalore deve essere maggiore di zero.",
+                "Il prezzo calcolato è troppo grande.",
                 "invalid_total_amount",
             )
+    else:
+        price = _validate_unit_price(unit_price)
+        gross = _validate_gross(total_amount)
         try:
             qty = (gross / price).quantize(QUANTITY, rounding=ROUND_HALF_UP)
         except (InvalidOperation, OverflowError):
@@ -162,12 +216,12 @@ def _resolve_price(raw_quantity, unit_price, total_amount):
                 "La quantità calcolata deve essere maggiore di zero.",
                 "invalid_quantity",
             )
-    if gross <= 0:
-        raise _error(
-            "total_amount",
-            "Il controvalore deve essere maggiore di zero.",
-            "invalid_total_amount",
-        )
+        if qty >= QUANTITY_LIMIT:
+            raise _error(
+                "quantity",
+                "La quantità calcolata è troppo grande.",
+                "invalid_quantity",
+            )
     return qty, price, gross
 
 
@@ -182,10 +236,17 @@ def _operation_values(kind, *, quantity_value, unit_price, total_amount, commiss
             )
         if amount is None:
             raise _error("amount", "L'importo è obbligatorio.", "invalid_amount")
-        cash = money(amount)
+        try:
+            cash = money(amount)
+        except (InvalidOperation, OverflowError):
+            raise _error("amount", "L'importo non è valido.", "invalid_amount")
         if cash <= 0:
             raise _error(
                 "amount", "L'importo deve essere maggiore di zero.", "invalid_amount"
+            )
+        if cash >= CASH_LIMIT:
+            raise _error(
+                "amount", "L'importo è troppo grande.", "invalid_amount"
             )
         return {
             "quantity": None,
@@ -201,14 +262,29 @@ def _operation_values(kind, *, quantity_value, unit_price, total_amount, commiss
         cash = ZERO
     else:
         fee = _validate_commission(commission)
-        cash = money(gross + fee) if kind == InvestmentOperation.Kind.BUY else money(
-            gross - fee
-        )
+        try:
+            cash = (
+                money(gross + fee)
+                if kind == InvestmentOperation.Kind.BUY
+                else money(gross - fee)
+            )
+        except (InvalidOperation, OverflowError):
+            raise _error(
+                "total_amount",
+                "Il controvalore totale è troppo grande.",
+                "invalid_total_amount",
+            )
         if cash <= 0:
             raise _error(
                 "commission",
                 "La commissione non può raggiungere il controvalore.",
                 "invalid_commission",
+            )
+        if cash >= CASH_LIMIT:
+            raise _error(
+                "total_amount",
+                "Il controvalore totale è troppo grande.",
+                "invalid_total_amount",
             )
     return {
         "quantity": qty,
@@ -279,6 +355,35 @@ def _operation_account(operation: InvestmentOperation) -> Account:
         .first()
     )
     return line.account
+
+
+def _assert_operation_source_usable(
+    account: Account | None, savings: SavingsAccount | None
+) -> None:
+    """Rifiuta modifiche/eliminazioni se il contenitore sorgente è nel cestino.
+
+    Va chiamata sotto lock, dopo ``lock_container_rows`` (BE-INV-04): una
+    operazione storica non deve alterare il saldo di un salvadanaio o di un
+    conto eliminato, né ostacolarne il ripristino dal cestino.
+    """
+    if savings is not None:
+        locked_savings = SavingsAccount.all_objects.select_for_update().get(
+            pk=savings.pk
+        )
+        if locked_savings.is_deleted:
+            raise _error(
+                "savings",
+                "Il salvadanaio sorgente dell'operazione è nel cestino.",
+                "deleted_source_savings",
+            )
+    if account is not None:
+        locked_account = Account.all_objects.select_for_update().get(pk=account.pk)
+        if locked_account.is_deleted:
+            raise _error(
+                "account",
+                "Il conto sorgente dell'operazione è nel cestino.",
+                "deleted_source_account",
+            )
 
 
 def recalculate_position(position: InvestmentPosition) -> dict:
@@ -680,17 +785,19 @@ def update_operation(operation: InvestmentOperation, **changes) -> InvestmentOpe
             savings_line = (
                 movement.lines.filter(savings__isnull=False).first()
             )
+            source_savings = savings_line.savings if savings_line else None
             lock_container_rows(
                 accounts=[account],
-                savings=[savings_line.savings] if savings_line else [],
+                savings=[source_savings] if source_savings else [],
             )
+            _assert_operation_source_usable(account, source_savings)
             if savings_line is None:
                 assert_accounts_non_negative(
                     [(account, signed, day)], exclude_transaction=movement
                 )
             else:
                 available = savings_balance(
-                    savings_line.savings, exclude_transaction=movement
+                    source_savings, exclude_transaction=movement
                 )
                 if available + signed < ZERO:
                     raise _error(
@@ -729,16 +836,17 @@ def delete_operation(operation: InvestmentOperation, user=None) -> None:
         )
         movement = locked.transaction
         if movement is not None:
+            account = _operation_account(locked)
             savings_line = movement.lines.filter(savings__isnull=False).first()
+            source_savings = savings_line.savings if savings_line else None
             lock_container_rows(
-                accounts=[_operation_account(locked)]
-                if savings_line is None
-                else [],
-                savings=[savings_line.savings] if savings_line else [],
+                accounts=[account],
+                savings=[source_savings] if source_savings else [],
             )
+            _assert_operation_source_usable(account, source_savings)
             if savings_line is not None:
                 available = savings_balance(
-                    savings_line.savings, exclude_transaction=movement
+                    source_savings, exclude_transaction=movement
                 )
                 if available < ZERO:
                     raise _error(
@@ -749,7 +857,7 @@ def delete_operation(operation: InvestmentOperation, user=None) -> None:
                     )
             else:
                 assert_accounts_non_negative(
-                    accounts=[_operation_account(locked)],
+                    accounts=[account],
                     exclude_transaction=movement,
                 )
         locked.soft_delete(user)

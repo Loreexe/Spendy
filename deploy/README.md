@@ -5,7 +5,8 @@ minuti un pacchetto cifrato con:
 
 - dump PostgreSQL in formato custom (`db.dump`);
 - `.env`, `compose.yaml` e `VERSION` (`config.tar.gz`);
-- `manifest.json` con data, versione e checksum SHA-256.
+- `manifest.json` con data, versione, checksum SHA-256 e dimensione di
+  `db.dump` e `config.tar.gz`.
 
 Il pacchetto viene cifrato con **age** e caricato su Backblaze B2 con **rclone**.
 La copia locale resta in `/var/backups/spendy`; il pannello admin legge lo stato
@@ -230,8 +231,12 @@ sudo sh -c 'set -a; . /etc/spendy-backup.env; set +a; python3 scripts/backup_glo
 sudo sh -c 'set -a; . /etc/spendy-backup.env; set +a; python3 scripts/backup_global.py restore-test'
 ```
 
-Il test di ripristino crea un database temporaneo, ripristina l'ultimo backup,
-verifica `accounts_user` e lo elimina.
+Il test di ripristino valida prima `manifest.json` (schema, presenza dei file,
+checksum SHA-256 e dimensione di `db.dump` e `config.tar.gz`), poi crea un
+database temporaneo, ripristina l'ultimo backup, verifica `accounts_user` e lo
+elimina. Se il manifest manca o non è valido, oppure se un file del bundle è
+mancante o alterato, il test fallisce con un errore esplicito senza toccare il
+database di produzione.
 
 ## 6. Stato nel pannello admin
 
@@ -312,13 +317,54 @@ age --decrypt --identity age.key -o bundle.tar.gz spendy-....tar.age
 tar -xzf bundle.tar.gz
 ```
 
-4. Ricrea `.env` da `config.tar.gz` (contiene segreti: maneggia con cautela).
+4. Verifica `manifest.json` e l'integrità di `db.dump` e `config.tar.gz`
+   (schema, checksum SHA-256 e dimensione). Se il controllo fallisce, fermati e
+   recupera un altro backup: non ripristinare file mancanti o alterati.
+
+```bash
+python3 - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("manifest.json").read_text(encoding="utf-8"))
+if not isinstance(manifest, dict) or manifest.get("schema") != 1:
+    raise SystemExit("Manifest non valido: schema non supportato.")
+if not isinstance(manifest.get("files"), dict) or not isinstance(
+    manifest.get("sizes"), dict
+):
+    raise SystemExit("Manifest non valido: files o sizes mancanti.")
+for name in ("db.dump", "config.tar.gz"):
+    path = Path(name)
+    if not path.is_file():
+        raise SystemExit(f"File mancante nel bundle: {name}")
+    expected_sha = manifest["files"].get(name)
+    expected_size = manifest["sizes"].get(name)
+    actual_size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if not isinstance(expected_sha, str) or digest.hexdigest() != expected_sha.lower():
+        raise SystemExit(f"Checksum SHA-256 non corrispondente per {name}")
+    if (
+        not isinstance(expected_size, int)
+        or isinstance(expected_size, bool)
+        or actual_size != expected_size
+    ):
+        raise SystemExit(f"Dimensione non corrispondente per {name}")
+    print(f"{name}: OK")
+print("manifest.json: OK")
+PY
+```
+
+5. Ricrea `.env` da `config.tar.gz` (contiene segreti: maneggia con cautela).
    Il bundle può contenere anche `extra/NN-<nome>/…`: sono i percorsi indicati
    in `SPENDY_EXTRA_BACKUP_PATHS` (configurazione e certificati NPM, dati
    dell'host). Il manifest cifrato elenca i percorsi originali; ripristinali
    nella stessa posizione. Se ripristini NPM, ferma il suo servizio prima di
    sostituire database e certificati.
-5. Avvia PostgreSQL e ripristina il dump:
+6. Avvia PostgreSQL e ripristina il dump:
 
 ```bash
 docker compose up -d db
@@ -326,10 +372,10 @@ docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" spendy_restore'
 docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d spendy_restore --no-owner --no-privileges' < db.dump
 ```
 
-6. Verifica i dati, poi sostituisci il database di produzione solo dopo un
+7. Verifica i dati, poi sostituisci il database di produzione solo dopo un
    backup dello stato corrente.
-7. Avvia backend e frontend e verifica `/api/health/`.
-8. Misura e annota il tempo di ripristino: deve restare entro l'RTO di 24 ore.
+8. Avvia backend e frontend e verifica `/api/health/`.
+9. Misura e annota il tempo di ripristino: deve restare entro l'RTO di 24 ore.
 
 Il ripristino completo non è automatizzato: è una procedura documentata e va
 provata su un ambiente pulito prima di considerarla verificata.

@@ -20,6 +20,7 @@ from .group_views import (
     GroupExpenseApproveView,
     GroupExpenseDetailView,
     GroupExpenseListCreateView,
+    GroupExpenseRejectView,
     GroupInvitationAcceptView,
     GroupInvitationDeclineView,
     GroupInvitationInboxView,
@@ -341,6 +342,11 @@ urlpatterns = [
         "groups/<int:pk>/expenses/<int:expense_id>/approve/",
         GroupExpenseApproveView.as_view(),
         name="finance-group-expense-approve",
+    ),
+    path(
+        "groups/<int:pk>/expenses/<int:expense_id>/reject/",
+        GroupExpenseRejectView.as_view(),
+        name="finance-group-expense-reject",
     ),
     path(
         "groups/<int:pk>/shares/<int:share_id>/",

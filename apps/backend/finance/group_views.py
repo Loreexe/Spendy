@@ -32,6 +32,7 @@ from .groups import (
     invite_member,
     leave_group,
     reject_cash_request,
+    reject_group_expense,
     remove_member,
     respond_share,
     resolve_share,
@@ -54,6 +55,7 @@ from .group_serializers import (
     GroupExpenseCreateSerializer,
     GroupExpenseSerializer,
     GroupExpenseUpdateSerializer,
+    GroupInvitationAcceptSerializer,
     GroupInvitationSerializer,
     GroupInviteSerializer,
     GroupMemberSerializer,
@@ -183,7 +185,9 @@ class GroupInvitationInboxView(GroupAPIView):
 
 class GroupInvitationAcceptView(GroupAPIView):
     def post(self, request, pk):
-        personal_account_id = request.data.get("personal_account_id")
+        serializer = GroupInvitationAcceptSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        personal_account_id = serializer.validated_data.get("personal_account_id")
         member = accept_invitation(request.user, pk, personal_account_id)
         return Response(
             GroupMemberSerializer(
@@ -520,6 +524,16 @@ class GroupExpenseApproveView(GroupAPIView):
         return Response(GroupExpenseSerializer(expense).data)
 
 
+class GroupExpenseRejectView(GroupAPIView):
+    def post(self, request, pk, expense_id):
+        group, member = self.access(request, pk)
+        expense = self.get_expense(group, expense_id)
+        expense = reject_group_expense(
+            expense, member, request.data.get("note", "") or ""
+        )
+        return Response(GroupExpenseSerializer(expense).data)
+
+
 class GroupShareResponseView(GroupAPIView):
     def patch(self, request, pk, share_id):
         group, member = self.access(request, pk)
@@ -702,9 +716,24 @@ class GroupNotificationListView(GroupAPIView):
         )
 
     def post(self, request):
-        ids = request.data.get("ids")
         queryset = GroupNotification.objects.filter(user=request.user)
-        if ids:
-            queryset = queryset.filter(pk__in=ids)
+        if "ids" in request.data:
+            ids = request.data.get("ids")
+            if not isinstance(ids, list):
+                raise ValidationError(
+                    {"ids": "Il campo ids deve essere una lista di interi."}
+                )
+            cleaned = []
+            for value in ids:
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValidationError(
+                        {"ids": "Il campo ids deve essere una lista di interi."}
+                    )
+                cleaned.append(value)
+            # A present empty list marks no notification; only an omitted
+            # ``ids`` means mark-all.
+            if not cleaned:
+                return Response({"read": True})
+            queryset = queryset.filter(pk__in=cleaned)
         queryset.update(read_at=timezone.now())
         return Response({"read": True})

@@ -91,7 +91,22 @@ from .serializers import (
     TagSerializer,
     TransactionSerializer,
     TransactionWriteSerializer,
+    VersionConflict,
 )
+
+
+def _version_conflict_response(current_updated_at):
+    return Response(
+        {
+            "detail": (
+                "Il record è stato modificato da un'altra sessione: "
+                "ricarica i dati e riprova."
+            ),
+            "code": "version_conflict",
+            "current_updated_at": current_updated_at.isoformat(),
+        },
+        status=status.HTTP_409_CONFLICT,
+    )
 
 
 def _version_conflict(request, instance):
@@ -100,7 +115,8 @@ def _version_conflict(request, instance):
     Clients send ``expected_updated_at`` (the updated_at they read). When
     present and different from the current value, the update is refused
     with 409 instead of silently overwriting a newer change. Absent
-    means old clients keep working.
+    means old clients keep working. Callers that need atomicity run this
+    on a freshly re-read row under the container lock.
     """
     raw = request.data.get("expected_updated_at")
     if raw in (None, ""):
@@ -113,17 +129,7 @@ def _version_conflict(request, instance):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt_timezone.utc)
     if parsed != instance.updated_at:
-        return Response(
-            {
-                "detail": (
-                    "Il record è stato modificato da un'altra sessione: "
-                    "ricarica i dati e riprova."
-                ),
-                "code": "version_conflict",
-                "current_updated_at": instance.updated_at.isoformat(),
-            },
-            status=status.HTTP_409_CONFLICT,
-        )
+        return _version_conflict_response(instance.updated_at)
     return None
 
 
@@ -160,7 +166,62 @@ class FinanceView(APIView):
         self._idempotency_request_hash = request_hash
         record = IdempotencyRecord.objects.filter(user=request.user, key=key).first()
         if record is None:
-            return
+            # Prenotazione atomica della chiave: il vincolo unique
+            # (user, key) fa sì che una sola richiesta concorrente esegua
+            # l'operazione; le altre vedono la prenotazione in corso o il
+            # replay della risposta memorizzata.
+            try:
+                with transaction.atomic():
+                    IdempotencyRecord.objects.create(
+                        user=request.user,
+                        key=key,
+                        method=request.method,
+                        path=request.path,
+                        request_hash=request_hash,
+                        status_code=0,
+                        response_body={},
+                    )
+                self._idempotency_claimed = True
+                self._idempotency_user_id = request.user.pk
+                return
+            except IntegrityError:
+                record = IdempotencyRecord.objects.filter(
+                    user=request.user, key=key
+                ).first()
+                if record is None:
+                    raise
+        if record.status_code == 0:
+            # Una prenotazione rimasta in corso (es. crash del worker) non
+            # deve bloccare per sempre la chiave: dopo il timeout può essere
+            # rilevata solo con un delete condizionale atomico.
+            stale_before = timezone.now() - timedelta(minutes=15)
+            if record.created_at < stale_before:
+                deleted, _ = IdempotencyRecord.objects.filter(
+                    pk=record.pk,
+                    status_code=0,
+                    created_at__lt=stale_before,
+                ).delete()
+                if deleted:
+                    try:
+                        with transaction.atomic():
+                            IdempotencyRecord.objects.create(
+                                user=request.user,
+                                key=key,
+                                method=request.method,
+                                path=request.path,
+                                request_hash=request_hash,
+                                status_code=0,
+                                response_body={},
+                            )
+                        self._idempotency_claimed = True
+                        self._idempotency_user_id = request.user.pk
+                        return
+                    except IntegrityError:
+                        record = IdempotencyRecord.objects.filter(
+                            user=request.user, key=key
+                        ).first()
+                        if record is None:
+                            raise
         self._idempotency_replayed = True
         if record.request_hash != request_hash:
             raise IdempotentReplay(
@@ -172,6 +233,20 @@ class FinanceView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
             )
+        if record.status_code == 0:
+            raise IdempotentReplay(
+                Response(
+                    {
+                        "detail": (
+                            "Richiesta con questa chiave di idempotenza già "
+                            "in corso: riprova tra poco."
+                        ),
+                        "code": "idempotency_in_progress",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                    headers={"Retry-After": "1"},
+                )
+            )
         raise IdempotentReplay(
             Response(
                 record.response_body,
@@ -180,37 +255,55 @@ class FinanceView(APIView):
             )
         )
 
+    def _release_idempotency_reservation(self, key):
+        if not getattr(self, "_idempotency_claimed", False):
+            return
+        user_id = getattr(self, "_idempotency_user_id", None)
+        if key and user_id is not None:
+            IdempotencyRecord.objects.filter(
+                user_id=user_id, key=key, status_code=0
+            ).delete()
+        self._idempotency_claimed = False
+
     def dispatch(self, request, *args, **kwargs):
         key = self._idempotency_key(request)
         self._idempotency_request_hash = None
         self._idempotency_replayed = False
-        response = super().dispatch(request, *args, **kwargs)
+        self._idempotency_claimed = False
+        self._idempotency_user_id = None
+        try:
+            response = super().dispatch(request, *args, **kwargs)
+        except Exception:
+            self._release_idempotency_reservation(key)
+            raise
         if (
             request.method == "POST"
             and key
-            and not self._idempotency_replayed
-            and 200 <= response.status_code < 300
-            and hasattr(response, "data")
-            and getattr(request, "user", None)
-            and request.user.is_authenticated
+            and self._idempotency_claimed
+            and getattr(self, "_idempotency_user_id", None) is not None
         ):
-            try:
+            if (
+                200 <= response.status_code < 300
+                and hasattr(response, "data")
+            ):
                 with transaction.atomic():
-                    IdempotencyRecord.objects.create(
-                        user=request.user,
+                    IdempotencyRecord.objects.filter(
+                        user_id=self._idempotency_user_id,
                         key=key,
-                        method=request.method,
-                        path=request.path,
-                        request_hash=self._idempotency_request_hash
-                        or self._idempotency_hash(request),
+                        status_code=0,
+                    ).update(
                         status_code=response.status_code,
                         response_body=response.data
                         if response.data is not None
                         else {},
+                        request_hash=self._idempotency_request_hash
+                        or self._idempotency_hash(request),
+                        method=request.method,
+                        path=request.path,
                     )
-            except IntegrityError:
-                # Richiesta concorrente con la stessa chiave: la prima vince.
-                pass
+                self._idempotency_claimed = False
+            else:
+                self._release_idempotency_reservation(key)
         return response
 
     def handle_exception(self, exc):
@@ -713,23 +806,37 @@ class AccountDetailView(FinanceView):
 
     def patch(self, request, pk: int):
         account = self.get_object(request, pk)
-        conflict = _version_conflict(request, account)
-        if conflict is not None:
-            return conflict
-        serializer = AccountUpdateSerializer(account, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        if serializer.validated_data.get("archived") and account.investment_profiles.exists():
-            return Response(
-                {
-                    "detail": (
-                        "Il conto è il conto degli investimenti: cambia conto "
-                        "prima di archiviarlo."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
+        # DC-035: lock the account row, then re-read the version and write
+        # inside the same transaction so two concurrent PATCHes cannot both
+        # pass with the same expected_updated_at.
+        with transaction.atomic():
+            lock_container_rows(accounts=[account])
+            try:
+                account = Account.objects.get(pk=pk, profile=account.profile)
+            except Account.DoesNotExist as exc:
+                raise ValidationError({"detail": "Conto non trovato."}) from exc
+            conflict = _version_conflict(request, account)
+            if conflict is not None:
+                return conflict
+            serializer = AccountUpdateSerializer(
+                account, data=request.data, partial=True
             )
-        serializer.save()
-        return Response(AccountSerializer(account).data)
+            serializer.is_valid(raise_exception=True)
+            if serializer.validated_data.get(
+                "archived"
+            ) and account.investment_profiles.exists():
+                return Response(
+                    {
+                        "detail": (
+                            "Il conto è il conto degli investimenti: cambia conto "
+                            "prima di archiviarlo."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            serializer.save()
+            payload = AccountSerializer(account).data
+        return Response(payload)
 
     def delete(self, request, pk: int):
         account = self.get_object(request, pk)
@@ -823,21 +930,31 @@ class SavingsAccountDetailView(FinanceView):
 
     def delete(self, request, pk: int):
         savings = self.get_object(request, pk)
-        if savings.investment_profiles.exists():
-            return Response(
-                {
-                    "detail": (
-                        "Il salvadanaio è la fonte degli investimenti: cambia "
-                        "fonte prima di eliminarlo."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        balance = savings.balance
         with transaction.atomic():
-            Account.all_objects.select_for_update().get(
-                pk=savings.backing_account_id
+            # BUG-074: lock both containers, then compute the residual and
+            # re-validate under the locks.
+            lock_container_rows(
+                accounts=[savings.backing_account], savings=[savings]
             )
+            try:
+                savings = SavingsAccount.objects.select_related(
+                    "backing_account"
+                ).get(pk=savings.pk, profile=savings.profile)
+            except SavingsAccount.DoesNotExist as exc:
+                raise ValidationError(
+                    {"detail": "Salvadanaio non trovato."}
+                ) from exc
+            if savings.investment_profiles.exists():
+                return Response(
+                    {
+                        "detail": (
+                            "Il salvadanaio è la fonte degli investimenti: cambia "
+                            "fonte prima di eliminarlo."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            balance = savings.balance
             for automation in savings.automations.all():
                 cancel_open_executions(
                     automation, AutomationExecution.FailureCode.RULE_DELETED
@@ -1026,7 +1143,11 @@ class TransactionDetailView(FinanceView):
             context={"profile": operation.profile, "exclude_transaction": operation},
         )
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        try:
+            with transaction.atomic():
+                operation = serializer.save()
+        except VersionConflict as exc:
+            return _version_conflict_response(exc.current_updated_at)
         operation = (
             Transaction.objects.select_related("category")
             .prefetch_related("tags", "lines__account", "lines__savings")
@@ -1449,6 +1570,20 @@ def _reverse_savings_closing(savings: SavingsAccount) -> None:
     savings.save(update_fields=("closing_transaction",))
 
 
+def _lock_movement_containers(movement: Transaction) -> None:
+    lines = list(
+        movement.lines.select_related("account", "savings").all()
+    )
+    lock_container_rows(
+        accounts=[
+            line.account for line in lines if line.account_id is not None
+        ],
+        savings=[
+            line.savings for line in lines if line.savings_id is not None
+        ],
+    )
+
+
 class TrashRestoreView(FinanceView):
     def post(self, request):
         profile = self.get_profile(request)
@@ -1459,118 +1594,225 @@ class TrashRestoreView(FinanceView):
             raise ValidationError({"detail": "Elemento non valido."})
         if item_type not in TRASH_TYPES:
             raise ValidationError({"detail": "Tipo non valido."})
-        try:
-            entry = _trash_queryset(profile, item_type).get(pk=item_id)
-        except Exception as exc:
-            raise ValidationError(
-                {"detail": "Elemento non trovato nel cestino."}
-            ) from exc
-        if item_type in ("category", "tag"):
-            clash = (
-                Category.objects.filter(
-                    profile=profile, name__iexact=entry.name
-                ).exists()
-                if item_type == "category"
-                else Tag.objects.filter(profile=profile, name=entry.name).exists()
-            )
-            if clash:
-                raise ValidationError(
-                    {
-                        "detail": (
-                            f'Esiste già "{entry.name}": rinomina o elimina '
-                            "l'elemento attivo prima di ripristinare."
-                        )
-                    }
-                )
-        if item_type == "automation":
+        with transaction.atomic():
             try:
-                containers = [entry.savings, entry.source_account]
-            except (SavingsAccount.DoesNotExist, Account.DoesNotExist):
+                entry = _trash_queryset(profile, item_type).get(pk=item_id)
+            except Exception as exc:
                 raise ValidationError(
-                    {
-                        "detail": (
-                            "Il conto o salvadanaio collegato non esiste più."
-                        )
-                    }
-                )
-            if any(
-                container is not None and container.is_deleted
-                for container in containers
-            ):
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "Il conto o salvadanaio collegato è nel cestino: "
-                            "ripristinalo prima."
-                        )
-                    }
-                )
-        if item_type == "movement":
-            if entry.kind in INVESTMENT_TRANSACTION_KINDS:
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "Le operazioni di investimento si gestiscono dalla "
-                            "pagina Investimenti."
-                        )
-                    }
-                )
-            _assert_transaction_restore_allowed(entry)
-        if item_type == "operation":
-            if entry.position.is_deleted:
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "La posizione è nel cestino: ripristinala prima."
-                        )
-                    }
-                )
-            if entry.transaction_id is not None:
-                try:
-                    movement = Transaction.all_objects.get(
-                        pk=entry.transaction_id, profile=profile
+                    {"detail": "Elemento non trovato nel cestino."}
+                ) from exc
+            if item_type in ("category", "tag"):
+                entry = self._restore_named(profile, item_type, entry)
+            elif item_type == "automation":
+                entry = self._restore_automation(entry)
+            elif item_type == "movement":
+                entry = self._restore_movement(profile, entry)
+            elif item_type == "operation":
+                entry = self._restore_operation(profile, entry)
+            elif item_type == "savings":
+                entry = self._restore_savings(request, entry)
+            else:
+                entry = self._restore_account(entry)
+            payload = _trash_entry(item_type, entry)
+        return Response(payload)
+
+    def _restore_named(self, profile, item_type, entry):
+        model = Category if item_type == "category" else Tag
+        if item_type == "category":
+            active = Category.objects.filter(
+                profile=profile, name__iexact=entry.name
+            )
+        else:
+            active = Tag.objects.filter(profile=profile, name=entry.name)
+        message = {
+            "detail": (
+                f'Esiste già "{entry.name}": rinomina o elimina '
+                "l'elemento attivo prima di ripristinare."
+            )
+        }
+        if list(active.select_for_update()):
+            raise ValidationError(message)
+        entry = model.all_objects.select_for_update().get(pk=entry.pk)
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        try:
+            with transaction.atomic():
+                entry.restore()
+        except IntegrityError as exc:
+            raise ValidationError(message) from exc
+        return entry
+
+    def _restore_account(self, entry):
+        lock_container_rows(accounts=[entry])
+        entry = Account.all_objects.select_for_update().get(pk=entry.pk)
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        entry.restore()
+        return entry
+
+    def _restore_automation(self, entry):
+        savings_id = entry.savings_id
+        account_id = entry.source_account_id
+        try:
+            savings = (
+                SavingsAccount.all_objects.get(pk=savings_id)
+                if savings_id is not None
+                else None
+            )
+            account = (
+                Account.all_objects.get(pk=account_id)
+                if account_id is not None
+                else None
+            )
+        except (SavingsAccount.DoesNotExist, Account.DoesNotExist) as exc:
+            raise ValidationError(
+                {"detail": "Il conto o salvadanaio collegato non esiste più."}
+            ) from exc
+        lock_container_rows(
+            accounts=[account] if account is not None else [],
+            savings=[savings] if savings is not None else [],
+        )
+        if savings is not None:
+            savings.refresh_from_db()
+        if account is not None:
+            account.refresh_from_db()
+        if any(
+            container is not None and container.is_deleted
+            for container in (savings, account)
+        ):
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Il conto o salvadanaio collegato è nel cestino: "
+                        "ripristinalo prima."
                     )
-                except Transaction.DoesNotExist as exc:
-                    raise ValidationError(
-                        {"detail": "Il movimento collegato non esiste più."}
-                    ) from exc
-                if movement.is_deleted:
+                }
+            )
+        entry = Automation.all_objects.select_for_update().get(pk=entry.pk)
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        entry.restore()
+        return entry
+
+    def _restore_movement(self, profile, entry):
+        if entry.kind in INVESTMENT_TRANSACTION_KINDS:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Le operazioni di investimento si gestiscono dalla "
+                        "pagina Investimenti."
+                    )
+                }
+            )
+        _lock_movement_containers(entry)
+        entry = Transaction.all_objects.select_for_update().get(
+            pk=entry.pk, profile=profile
+        )
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        _assert_transaction_restore_allowed(entry)
+        entry.restore()
+        return entry
+
+    def _restore_operation(self, profile, entry):
+        try:
+            position = InvestmentPosition.all_objects.select_for_update().get(
+                pk=entry.position_id, profile=profile
+            )
+        except InvestmentPosition.DoesNotExist as exc:
+            raise ValidationError(
+                {"detail": "La posizione non esiste più."}
+            ) from exc
+        if position.is_deleted:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "La posizione è nel cestino: ripristinala prima."
+                    )
+                }
+            )
+        movement = None
+        if entry.transaction_id is not None:
+            try:
+                movement = Transaction.all_objects.get(
+                    pk=entry.transaction_id, profile=profile
+                )
+            except Transaction.DoesNotExist as exc:
+                raise ValidationError(
+                    {"detail": "Il movimento collegato non esiste più."}
+                ) from exc
+            _lock_movement_containers(movement)
+            movement = Transaction.all_objects.select_for_update().get(
+                pk=movement.pk
+            )
+        entry = InvestmentOperation.all_objects.select_for_update().get(
+            pk=entry.pk
+        )
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        try:
+            with transaction.atomic():
+                if movement is not None and movement.is_deleted:
                     _assert_transaction_restore_allowed(movement)
                     movement.restore()
-            entry.restore()
-            refresh_position_state(entry.position)
-            return Response(_trash_entry(item_type, entry))
-        if item_type == "savings":
-            # BUG-058: never restore a savings onto a trashed backing
-            # account; it would stay linked to an invisible container.
-            if entry.backing_account.is_deleted:
-                raise ValidationError(
-                    {
-                        "detail": (
-                            "Il conto di appoggio del salvadanaio è nel "
-                            "cestino: ripristinalo prima."
-                        )
-                    }
-                )
-            deleted_at = entry.deleted_at
-            _reverse_savings_closing(entry)
-            entry.restore()
-            # Automations trashed together with the savings at deletion
-            # time come back with it (same user, same moment).
-            if deleted_at is not None:
-                window_start = deleted_at - timedelta(seconds=5)
-                window_end = deleted_at + timedelta(seconds=5)
-                for automation in Automation.all_objects.filter(
+                entry.restore()
+                refresh_position_state(position)
+        except IntegrityError as exc:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Impossibile ripristinare l'operazione: la posizione "
+                        "ha già un'altra apertura attiva."
+                    )
+                }
+            ) from exc
+        return entry
+
+    def _restore_savings(self, request, entry):
+        try:
+            backing = Account.all_objects.get(pk=entry.backing_account_id)
+        except Account.DoesNotExist as exc:
+            raise ValidationError(
+                {"detail": "Il conto di appoggio del salvadanaio non esiste più."}
+            ) from exc
+        lock_container_rows(accounts=[backing], savings=[entry])
+        entry = SavingsAccount.all_objects.get(pk=entry.pk)
+        if not entry.is_deleted:
+            raise ValidationError({"detail": "Elemento non trovato nel cestino."})
+        backing = Account.all_objects.get(pk=entry.backing_account_id)
+        entry.backing_account = backing
+        # BUG-058: never restore a savings onto a trashed backing
+        # account; it would stay linked to an invisible container.
+        if backing.is_deleted:
+            raise ValidationError(
+                {
+                    "detail": (
+                        "Il conto di appoggio del salvadanaio è nel "
+                        "cestino: ripristinalo prima."
+                    )
+                }
+            )
+        deleted_at = entry.deleted_at
+        _reverse_savings_closing(entry)
+        entry.restore()
+        # Automations trashed together with the savings at deletion
+        # time come back with it (same user, same moment).
+        if deleted_at is not None:
+            window_start = deleted_at - timedelta(seconds=5)
+            window_end = deleted_at + timedelta(seconds=5)
+            for automation in (
+                Automation.all_objects.filter(
                     savings=entry,
                     is_deleted=True,
                     deleted_by=request.user,
                     deleted_at__gte=window_start,
                     deleted_at__lte=window_end,
-                ):
-                    automation.restore()
-            return Response(_trash_entry(item_type, entry))
-        entry.restore()
-        return Response(_trash_entry(item_type, entry))
+                )
+                .select_for_update()
+                .order_by("pk")
+            ):
+                automation.restore()
+        return entry
 
 
 def _purge_investment_operation(operation: InvestmentOperation) -> None:
@@ -1584,33 +1826,44 @@ def _purge_investment_operation(operation: InvestmentOperation) -> None:
 
 
 def _purge_investment_position(position: InvestmentPosition) -> None:
-    operations = list(
-        InvestmentOperation.all_objects.filter(
-            position=position, is_deleted=True
+    with transaction.atomic():
+        locked = InvestmentPosition.all_objects.select_for_update().get(
+            pk=position.pk
         )
-    )
-    movements = [
-        operation.transaction
-        for operation in operations
-        if operation.transaction_id is not None
-    ]
-    for operation in operations:
-        operation.delete()
-    for movement in movements:
-        if movement.is_deleted and not InvestmentOperation.all_objects.filter(
-            transaction=movement
-        ).exists():
-            movement.delete()
-    position.delete()
+        # Precheck under the position lock: never hard-delete trashed
+        # operations/movements if the position still has active operations.
+        if locked.operations.exists():
+            raise ProtectedError(
+                "La posizione ha operazioni attive.",
+                list(locked.operations.all()),
+            )
+        operations = list(
+            InvestmentOperation.all_objects.filter(
+                position=locked, is_deleted=True
+            )
+        )
+        movements = [
+            operation.transaction
+            for operation in operations
+            if operation.transaction_id is not None
+        ]
+        for operation in operations:
+            operation.delete()
+        for movement in movements:
+            if movement.is_deleted and not InvestmentOperation.all_objects.filter(
+                transaction=movement
+            ).exists():
+                movement.delete()
+        locked.delete()
 
 
 TRASH_PURGE_ORDER = (
     "operation",
     "position",
     "movement",
+    "automation",
     "savings",
     "account",
-    "automation",
     "category",
     "tag",
 )

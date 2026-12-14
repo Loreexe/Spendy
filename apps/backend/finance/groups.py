@@ -90,12 +90,58 @@ def _get_group_account(group: Group, account_id) -> Account:
     return account
 
 
+def _validate_personal_account(
+    user,
+    account,
+    *,
+    field: str = "personal_account",
+    message: str = "Conto personale non valido.",
+) -> Account:
+    """Validate a personal account used inside group operations (BE-GRP-07)."""
+    profile = _profile(user)
+    if (
+        account is None
+        or account.group_id is not None
+        or account.profile_id != profile.id
+        or account.archived
+        or account.is_deleted
+    ):
+        raise _error(field, message)
+    return account
+
+
+def _member_personal_account(
+    member: GroupMember, *, field: str = "personal_account"
+) -> Account:
+    """Resolve and validate a member's default personal account."""
+    if member.personal_account_id is not None:
+        account = Account.all_objects.filter(
+            pk=member.personal_account_id
+        ).first()
+        return _validate_personal_account(member.user, account, field=field)
+    account = _get_personal_account(member.user)
+    return _validate_personal_account(member.user, account, field=field)
+
+
 def _get_personal_account(user, account_id=None) -> Account:
     profile = _profile(user)
-    queryset = Account.objects.filter(profile=profile, archived=False)
     if account_id is not None:
-        queryset = queryset.filter(pk=account_id)
-    account = queryset.order_by("id").first()
+        try:
+            account = Account.all_objects.filter(
+                profile=profile, pk=account_id
+            ).first()
+        except (TypeError, ValueError):
+            account = None
+        if account is None:
+            raise _error("account", "Conto personale non valido.")
+        return _validate_personal_account(
+            user, account, field="account"
+        )
+    account = (
+        Account.objects.filter(profile=profile, archived=False)
+        .order_by("id")
+        .first()
+    )
     if account is None:
         raise _error(
             "account",
@@ -152,18 +198,140 @@ def _notify_admins(group: Group, kind: str, message: str) -> None:
         _notify(member.user, group, kind, message)
 
 
-def _display(member: GroupMember | None) -> str:
-    if member is None:
-        return ""
-    return member.display_name
-
-
 def _effective_share_queryset(group: Group):
     return GroupShare.objects.filter(
         expense__group=group,
         status__in=(GroupShare.Status.ACCEPTED, GroupShare.Status.RESOLVED),
         settled_amount__lt=F("amount"),
     )
+
+
+def _net_credits(group: Group) -> dict[tuple[int, int], Decimal]:
+    """Outstanding credits between members, netted by pair (BE-GRP-04).
+
+    A settlement ``from -> to`` with ``credit_amount > 0`` means ``from`` is
+    the creditor and ``to`` the debtor. Opposite-direction credits cancel
+    each other so a reverse settlement that brings the net to zero closes
+    the position.
+    """
+    raw: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
+    for settlement in GroupSettlement.objects.filter(
+        group=group, credit_amount__gt=ZERO
+    ):
+        if (
+            settlement.from_member_id is None
+            or settlement.to_member_id is None
+            or settlement.from_member_id == settlement.to_member_id
+        ):
+            continue
+        key = (settlement.from_member_id, settlement.to_member_id)
+        raw[key] = money(raw[key] + settlement.credit_amount)
+    pairs = {tuple(sorted(key)) for key in raw}
+    result: dict[tuple[int, int], Decimal] = {}
+    for first, second in pairs:
+        net = money(
+            raw.get((first, second), ZERO) - raw.get((second, first), ZERO)
+        )
+        if net > ZERO:
+            result[(first, second)] = net
+        elif net < ZERO:
+            result[(second, first)] = -net
+    return result
+
+
+def _expense_party_users(expense: GroupExpense) -> list:
+    """Debtor-facing counterparties of an expense: payer and creator."""
+    users = []
+    seen: set[int] = set()
+    payer = expense.payer_member if expense.payer_member_id else None
+    if payer is not None and payer.user_id and payer.user_id not in seen:
+        seen.add(payer.user_id)
+        users.append(payer.user)
+    creator = expense.created_by if expense.created_by_id else None
+    if creator is not None and creator.id not in seen:
+        seen.add(creator.id)
+        users.append(creator)
+    return users
+
+
+def _notify_expense_parties(expense: GroupExpense, kind: str, message: str) -> None:
+    for user in _expense_party_users(expense):
+        _notify(user, expense.group, kind, message)
+
+
+def _notify_share_participants(
+    share: GroupShare,
+    kind: str,
+    message: str,
+    *,
+    exclude_user_id: int | None = None,
+) -> None:
+    users = []
+    seen: set[int] = set()
+    debtor = share.debtor_member if share.debtor_member_id else None
+    if debtor is not None and debtor.user_id:
+        seen.add(debtor.user_id)
+        users.append(debtor.user)
+    for user in _expense_party_users(share.expense):
+        if user.id not in seen:
+            seen.add(user.id)
+            users.append(user)
+    for user in users:
+        if exclude_user_id is not None and user.id == exclude_user_id:
+            continue
+        _notify(user, share.expense.group, kind, message)
+
+
+def _reimbursement_committed(
+    expense: GroupExpense, *, exclude_request: GroupCashRequest | None = None
+) -> Decimal:
+    base = GroupCashRequest.objects.filter(
+        group_id=expense.group_id,
+        expense=expense,
+        kind=GroupCashRequest.Kind.REIMBURSEMENT,
+    )
+    if exclude_request is not None:
+        base = base.exclude(pk=exclude_request.pk)
+    active = (
+        base.exclude(
+            status__in=(
+                GroupCashRequest.Status.REJECTED,
+                GroupCashRequest.Status.CANCELLED,
+            )
+        ).aggregate(total=Sum("amount"))["total"]
+        or ZERO
+    )
+    closed_paid = (
+        base.filter(
+            status__in=(
+                GroupCashRequest.Status.REJECTED,
+                GroupCashRequest.Status.CANCELLED,
+            )
+        ).aggregate(total=Sum("paid_amount"))["total"]
+        or ZERO
+    )
+    return money(active + closed_paid)
+
+
+def _has_open_reimbursement(expense: GroupExpense) -> bool:
+    return GroupCashRequest.objects.filter(
+        group_id=expense.group_id,
+        expense=expense,
+        kind=GroupCashRequest.Kind.REIMBURSEMENT,
+        status=GroupCashRequest.Status.PENDING,
+    ).exists()
+
+
+def _has_linked_reimbursement(expense: GroupExpense) -> bool:
+    """Reimbursements that are open or already moved money (BE-GRP-03)."""
+    return GroupCashRequest.objects.filter(
+        group_id=expense.group_id,
+        expense=expense,
+        kind=GroupCashRequest.Kind.REIMBURSEMENT,
+    ).filter(
+        Q(status__in=(GroupCashRequest.Status.PENDING, GroupCashRequest.Status.PAID))
+        | Q(paid_amount__gt=ZERO)
+    ).exists()
 
 
 def _open_position_exists(member: GroupMember) -> bool:
@@ -185,15 +353,9 @@ def _open_position_exists(member: GroupMember) -> bool:
         .exists()
     ):
         return True
-    if _effective_share_queryset(member.group).filter(
-        Q(debtor_member=member) | Q(expense__payer_member=member)
-    ).exists():
-        return True
-    if GroupSettlement.objects.filter(
-        Q(from_member=member) | Q(to_member=member),
-        credit_amount__gt=ZERO,
-    ).exists():
-        return True
+    for (creditor, debtor), credit in _net_credits(member.group).items():
+        if credit > ZERO and member.pk in (creditor, debtor):
+            return True
     if GroupCashRequest.objects.filter(
         member=member, status=GroupCashRequest.Status.PENDING
     ).exists():
@@ -279,9 +441,7 @@ def delete_group(group: Group, actor: GroupMember) -> None:
         group=group, status=GroupCashRequest.Status.PENDING
     ).exists():
         raise _error("group", "Ci sono richieste di cassa in attesa.")
-    if GroupSettlement.objects.filter(
-        group=group, credit_amount__gt=ZERO
-    ).exists():
+    if _net_credits(group):
         raise _error("group", "Ci sono crediti da pareggiare.")
     with db_transaction.atomic():
         _group_accounts(group).delete()
@@ -358,9 +518,15 @@ def accept_invitation(user, invitation_id, personal_account_id=None) -> GroupMem
         )
     account_id = personal_account_id
     if account_id is not None:
-        account = Account.objects.filter(profile=profile, pk=account_id).first()
-        if account is None or account.archived:
+        try:
+            account = Account.all_objects.filter(
+                profile=profile, pk=account_id
+            ).first()
+        except (TypeError, ValueError):
+            account = None
+        if account is None:
             raise _error("personal_account", "Conto personale non valido.")
+        _validate_personal_account(user, account, field="personal_account")
     else:
         account = _first_personal_account(user)
     if account is None:
@@ -444,11 +610,13 @@ def update_member(group: Group, actor: GroupMember, target: GroupMember, data: d
         if account_id in (None, ""):
             target.personal_account = None
         else:
-            account = Account.objects.filter(
-                profile=target.user.finance_profile, pk=account_id
-            ).first()
-            if account is None or account.archived:
-                raise _error("personal_account", "Conto personale non valido.")
+            try:
+                account = Account.all_objects.filter(pk=account_id).first()
+            except (TypeError, ValueError):
+                account = None
+            _validate_personal_account(
+                target.user, account, field="personal_account"
+            )
             target.personal_account = account
     target.save()
     return target
@@ -623,8 +791,8 @@ def _create_personal_movement(
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
     signed = -amount if signed is None else money(signed)
-    # BUG-074: callers run inside atomic blocks; lock before checking.
-    lock_container_rows(accounts=[account])
+    # Callers lock the involved accounts at the start of their atomic block
+    # (BUG-074 / BE-GRP-09) before checking balances.
     assert_accounts_non_negative([(account, signed, day)])
     movement = Transaction.objects.create(
         profile=profile,
@@ -656,7 +824,6 @@ def _create_group_movement(
     amount = money(amount)
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
-    lock_container_rows(accounts=[account for account, _signed in lines])
     proposed = [(account, signed, day) for account, signed in lines if signed < ZERO]
     if proposed:
         assert_accounts_non_negative(proposed)
@@ -691,13 +858,19 @@ def topup_group_account(
 ) -> dict:
     if account.archived:
         raise _error("account", "Il conto di gruppo è archiviato.")
-    personal = personal_account or member.personal_account
-    if personal is None:
-        personal = _get_personal_account(member.user)
-    if personal.profile_id != _profile(member.user).id or personal.archived:
-        raise _error("personal_account", "Conto personale non valido.")
+    if personal_account is not None:
+        personal = _validate_personal_account(
+            member.user, personal_account, field="personal_account"
+        )
+    else:
+        personal = _member_personal_account(
+            member, field="personal_account"
+        )
     amount = money(amount)
     with db_transaction.atomic():
+        # BE-GRP-09: lock every involved account once, in pk order, before
+        # touching either legs of the topup.
+        lock_container_rows(accounts=[personal, account])
         personal_movement = _create_personal_movement(
             member.user,
             kind=Transaction.Kind.EXPENSE,
@@ -741,6 +914,7 @@ def transfer_group_accounts(
         raise _error("account", "I conti devono essere attivi.")
     amount = money(amount)
     with db_transaction.atomic():
+        lock_container_rows(accounts=[from_account, to_account])
         movement = _create_group_movement(
             group,
             kind=Transaction.Kind.GROUP_TRANSFER,
@@ -755,10 +929,6 @@ def transfer_group_accounts(
 # --------------------------------------------------------------------------- #
 # Spese e quote
 # --------------------------------------------------------------------------- #
-
-
-def group_account_balance(account: Account) -> Decimal:
-    return account.balance
 
 
 def _parse_share_specs(
@@ -817,18 +987,15 @@ def _parse_share_specs(
     excess = ZERO
     if equal_count:
         base = money(amount / equal_count)
-        result = []
-        assigned = ZERO
+        updated = []
         for member, share, mode in resolved:
-            if mode != "equal":
-                result.append((member, share))
-                assigned = money(assigned + share)
+            if mode == "equal":
+                updated.append((member, base, mode))
             else:
-                result.append((member, base))
-                assigned = money(assigned + base)
-        resolved = [(member, share, "equal") for member, share in result]
-        # Correggi i centesimi: la differenza va al pagatore (qui riduciamo
-        # l'ultima quota equalitaria se la somma supera l'importo).
+                updated.append((member, share, mode))
+        resolved = updated
+        # Correggi i centesimi: riduci solo le quote equalitarie, senza
+        # alterare fixed/percent. Se l'eccesso resta, l'operazione è invalida.
         total = sum((share for _member, share, _mode in resolved), ZERO)
         if total > amount:
             excess = money(total - amount)
@@ -869,12 +1036,17 @@ def create_group_expense(
         raise _error("amount", "L'importo deve essere maggiore di zero.")
     if source not in GroupExpense.Source.values:
         raise _error("source", "Fonte della spesa non valida.")
-    if source == GroupExpense.Source.PERSONAL:
-        personal = account or member.personal_account or _get_personal_account(
-            member.user
+    if source == GroupExpense.Source.GROUP and shares:
+        raise _error(
+            "shares", "Le spese da conto di gruppo non generano quote."
         )
-        if personal.profile_id != _profile(member.user).id or personal.archived:
-            raise _error("account", "Conto personale non valido.")
+    if source == GroupExpense.Source.PERSONAL:
+        if account is not None:
+            personal = _validate_personal_account(
+                member.user, account, field="account"
+            )
+        else:
+            personal = _member_personal_account(member, field="account")
         parsed_shares = _parse_share_specs(amount, member, shares)
         open_shares = GroupShare.objects.filter(
             expense__group=group,
@@ -892,6 +1064,7 @@ def create_group_expense(
                 "too_many_open_shares",
             )
         with db_transaction.atomic():
+            lock_container_rows(accounts=[personal])
             movement = _create_personal_movement(
                 member.user,
                 kind=Transaction.Kind.EXPENSE,
@@ -943,6 +1116,7 @@ def create_group_expense(
         GroupMember.Role.ADMIN,
     )
     with db_transaction.atomic():
+        lock_container_rows(accounts=[group_account])
         expense = GroupExpense.objects.create(
             group=group,
             source=source,
@@ -991,16 +1165,26 @@ def approve_group_expense(
         return expense
     if expense.status == GroupExpense.Status.REJECTED:
         raise _error("expense", "La spesa è stata rifiutata.")
-    account = expense.account
-    if account is None or account.archived:
-        raise _error("account", "Il conto di gruppo non è disponibile.")
     with db_transaction.atomic():
+        account = (
+            Account.all_objects.filter(pk=expense.account_id).first()
+            if expense.account_id
+            else None
+        )
+        lock_container_rows(accounts=[account])
         # BUG-075: serialize concurrent approvals on the expense row so
         # the group movement is created exactly once.
-        locked = GroupExpense.objects.select_for_update().get(pk=expense.pk)
+        locked = GroupExpense.objects.select_for_update().select_related(
+            "account"
+        ).get(pk=expense.pk)
         if locked.status == GroupExpense.Status.APPROVED:
             return locked
+        if locked.status == GroupExpense.Status.REJECTED:
+            raise _error("expense", "La spesa è stata rifiutata.")
         expense = locked
+        account = locked.account
+        if account is None or account.archived:
+            raise _error("account", "Il conto di gruppo non è disponibile.")
         expense.group_transaction = _create_group_movement(
             expense.group,
             kind=Transaction.Kind.GROUP_EXPENSE,
@@ -1021,11 +1205,55 @@ def approve_group_expense(
                 "updated_at",
             )
         )
-    _notify(
-        expense.created_by,
-        expense.group,
+    _notify_expense_parties(
+        expense,
         "group_expense_approved",
         f"Spesa di gruppo approvata: {expense.amount:.2f}.",
+    )
+    return expense
+
+
+def reject_group_expense(
+    expense: GroupExpense, actor: GroupMember, note: str = ""
+) -> GroupExpense:
+    """Admin rejection of a pending group-account expense (BE-GRP-12)."""
+    _require_admin(actor)
+    if expense.source != GroupExpense.Source.GROUP:
+        raise _error(
+            "expense",
+            "Solo le spese da conto di gruppo richiedono approvazione.",
+        )
+    if expense.status == GroupExpense.Status.REJECTED:
+        return expense
+    if expense.status == GroupExpense.Status.APPROVED:
+        raise _error("expense", "La spesa è già stata approvata.")
+    with db_transaction.atomic():
+        account = (
+            Account.all_objects.filter(pk=expense.account_id).first()
+            if expense.account_id
+            else None
+        )
+        lock_container_rows(accounts=[account])
+        locked = GroupExpense.objects.select_for_update().get(pk=expense.pk)
+        if locked.status == GroupExpense.Status.REJECTED:
+            return locked
+        if locked.status == GroupExpense.Status.APPROVED:
+            raise _error("expense", "La spesa è già stata approvata.")
+        expense = locked
+        expense.status = GroupExpense.Status.REJECTED
+        expense.approved_by = actor.user
+        expense.approved_at = timezone.now()
+        update_fields = ["status", "approved_by", "approved_at", "updated_at"]
+        if note:
+            expense.description = (
+                (expense.description + " " + note).strip()[:255]
+            )
+            update_fields.append("description")
+        expense.save(update_fields=update_fields)
+    _notify_expense_parties(
+        expense,
+        "group_expense_rejected",
+        f"Spesa di gruppo rifiutata: {expense.amount:.2f}.",
     )
     return expense
 
@@ -1044,18 +1272,90 @@ def update_group_expense(
         GroupMember.Role.ADMIN,
     ):
         raise _error("expense", "Non puoi modificare questa spesa.")
+    shares_supplied = "shares" in data
+    if (
+        expense.source == GroupExpense.Source.GROUP
+        and shares_supplied
+        and data.get("shares")
+    ):
+        raise _error(
+            "shares", "Le spese da conto di gruppo non generano quote."
+        )
     amount = money(data.get("amount", expense.amount))
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
     day = data.get("date", expense.date)
     description = data.get("description", expense.description)
+    account = (
+        Account.all_objects.filter(pk=expense.account_id).first()
+        if expense.account_id
+        else None
+    )
     with db_transaction.atomic():
+        # BE-GRP-05: lock the account(s) in pk order and then the expense row,
+        # re-checking lock/status/permissions inside the transaction.
+        lock_container_rows(accounts=[account])
+        locked = GroupExpense.objects.select_for_update().select_related(
+            "payer_member__user", "account", "created_by"
+        ).get(pk=expense.pk)
+        if locked.locked_at is not None:
+            raise _error(
+                "expense",
+                "La spesa è bloccata dal primo pareggiamento.",
+                "locked",
+            )
+        if actor.pk not in (locked.payer_member_id,) and actor.role not in (
+            GroupMember.Role.PERMANENT_ADMIN,
+            GroupMember.Role.ADMIN,
+        ):
+            raise _error("expense", "Non puoi modificare questa spesa.")
+        if (
+            locked.source == GroupExpense.Source.GROUP
+            and shares_supplied
+            and data.get("shares")
+        ):
+            raise _error(
+                "shares", "Le spese da conto di gruppo non generano quote."
+            )
+        expense = locked
+        account = expense.account
         if expense.source == GroupExpense.Source.PERSONAL:
+            if _has_open_reimbursement(expense):
+                raise _error(
+                    "expense",
+                    "Ci sono rimborsi in attesa collegati alla spesa.",
+                    "open_reimbursement",
+                )
+            if _reimbursement_committed(expense) > amount:
+                raise _error(
+                    "amount",
+                    "L'importo è inferiore ai rimborsi già registrati.",
+                )
+            parsed = None
+            if shares_supplied:
+                parsed = _parse_share_specs(
+                    amount, expense.payer_member, data.get("shares")
+                )
+                open_other = GroupShare.objects.filter(
+                    expense__group=expense.group,
+                    status__in=(
+                        GroupShare.Status.PENDING,
+                        GroupShare.Status.ACCEPTED,
+                        GroupShare.Status.CONTESTED,
+                    ),
+                    settled_amount__lt=F("amount"),
+                ).exclude(expense=expense).count()
+                if open_other + len(parsed) > MAX_OPEN_SHARES:
+                    raise _error(
+                        "shares",
+                        f"Il gruppo ha già {MAX_OPEN_SHARES} quote aperte.",
+                        "too_many_open_shares",
+                    )
             if expense.personal_transaction is not None:
                 movement = expense.personal_transaction
-                if expense.account is not None:
+                if account is not None:
                     assert_accounts_non_negative(
-                        [(expense.account, expense.amount - amount, day)],
+                        [(account, expense.amount - amount, day)],
                         exclude_transaction=movement,
                     )
                 movement.amount = amount
@@ -1065,33 +1365,78 @@ def update_group_expense(
                 for line in movement.lines.all():
                     line.amount = -amount
                     line.save(update_fields=("amount",))
-            if "shares" in data:
+            notice = f"«{description or 'Spesa di gruppo'}»"
+            if shares_supplied:
                 expense.shares.all().delete()
-                parsed = _parse_share_specs(
-                    amount, expense.payer_member, data.get("shares")
-                )
-                for debtor, share in parsed:
+                for debtor, share in parsed or []:
                     GroupShare.objects.create(
                         expense=expense,
                         debtor_member=debtor,
                         debtor_name=debtor.display_name,
                         amount=share,
                     )
-            elif (
-                expense.shares.aggregate(total=Sum("amount"))["total"]
-                or ZERO
-            ) > amount:
-                raise _error(
-                    "amount",
-                    "L'importo è inferiore alla somma delle quote esistenti.",
+                    _notify(
+                        debtor.user,
+                        expense.group,
+                        "group_share",
+                        f"Spesa modificata: nuova quota di {share:.2f} per {notice}.",
+                    )
+            else:
+                existing_shares = list(expense.shares.all())
+                total = sum(
+                    (
+                        share.amount
+                        for share in existing_shares
+                        if share.status != GroupShare.Status.CANCELLED
+                    ),
+                    ZERO,
                 )
+                if total > amount:
+                    raise _error(
+                        "amount",
+                        "L'importo è inferiore alla somma delle quote esistenti.",
+                    )
+                for share in existing_shares:
+                    if share.status in (
+                        GroupShare.Status.ACCEPTED,
+                        GroupShare.Status.RESOLVED,
+                    ):
+                        share.status = GroupShare.Status.PENDING
+                        share.responded_at = None
+                        share.response_note = ""
+                        share.resolution = ""
+                        share.resolved_by = None
+                        share.resolved_at = None
+                        share.save(
+                            update_fields=(
+                                "status",
+                                "responded_at",
+                                "response_note",
+                                "resolution",
+                                "resolved_by",
+                                "resolved_at",
+                            )
+                        )
+                    if share.status == GroupShare.Status.CANCELLED:
+                        continue
+                    debtor = share.debtor_member if share.debtor_member_id else None
+                    if debtor is not None:
+                        _notify(
+                            debtor.user,
+                            expense.group,
+                            "group_share",
+                            f"Spesa modificata: la quota di {share.amount:.2f} "
+                            f"per {notice} è in attesa di conferma.",
+                        )
         else:
+            if expense.status == GroupExpense.Status.REJECTED:
+                raise _error("expense", "La spesa è stata rifiutata.")
             if expense.status == GroupExpense.Status.APPROVED:
                 if expense.group_transaction is not None:
                     movement = expense.group_transaction
-                    if expense.account is not None:
+                    if account is not None:
                         assert_accounts_non_negative(
-                            [(expense.account, expense.amount - amount, day)],
+                            [(account, expense.amount - amount, day)],
                             exclude_transaction=movement,
                         )
                     movement.amount = amount
@@ -1120,7 +1465,28 @@ def delete_group_expense(expense: GroupExpense, actor: GroupMember) -> None:
         GroupMember.Role.ADMIN,
     ):
         raise _error("expense", "Non puoi eliminare questa spesa.")
+    account = (
+        Account.all_objects.filter(pk=expense.account_id).first()
+        if expense.account_id
+        else None
+    )
     with db_transaction.atomic():
+        lock_container_rows(accounts=[account])
+        locked = GroupExpense.objects.select_for_update().get(pk=expense.pk)
+        if locked.locked_at is not None:
+            raise _error("expense", "La spesa è bloccata dal primo pareggiamento.")
+        if actor.pk not in (locked.payer_member_id,) and actor.role not in (
+            GroupMember.Role.PERMANENT_ADMIN,
+            GroupMember.Role.ADMIN,
+        ):
+            raise _error("expense", "Non puoi eliminare questa spesa.")
+        if _has_linked_reimbursement(locked):
+            raise _error(
+                "expense",
+                "La spesa ha rimborsi collegati e non può essere eliminata.",
+                "linked_reimbursement",
+            )
+        expense = locked
         if expense.personal_transaction is not None:
             expense.personal_transaction.delete()
         if expense.group_transaction is not None:
@@ -1141,15 +1507,25 @@ def respond_share(
         GroupShare.Status.CONTESTED,
     ):
         raise _error("status", "Risposta non valida.")
-    share.status = status
+    # REQ-GRP-10: a rejected share stays contested and is decided by an admin.
+    resolved_status = (
+        GroupShare.Status.CONTESTED
+        if status == GroupShare.Status.REJECTED
+        else status
+    )
+    share.status = resolved_status
     share.response_note = (note or "")[:255]
     share.responded_at = timezone.now()
     share.save(update_fields=("status", "response_note", "responded_at"))
-    _notify(
-        share.expense.created_by,
-        share.expense.group,
+    if resolved_status == GroupShare.Status.ACCEPTED:
+        message = "Quota accettata dal debitore."
+    else:
+        message = "Quota contestata dal debitore: in attesa di decisione dell'admin."
+    _notify_share_participants(
+        share,
         "group_share_response",
-        f"Quota {'accettata' if status == GroupShare.Status.ACCEPTED else 'contestata'}.",
+        message,
+        exclude_user_id=actor.user_id,
     )
     return share
 
@@ -1176,10 +1552,17 @@ def resolve_share(
             raise _error("amount", "L'importo ridotto deve essere minore della quota.")
         share.amount = new_amount
         share.status = GroupShare.Status.RESOLVED
+        message = (
+            f"Quota contestata ridotta dall'admin a {new_amount:.2f}."
+        )
     elif resolution == GroupShare.Resolution.ACCEPT:
         share.status = GroupShare.Status.RESOLVED
+        message = (
+            f"Quota contestata accettata dall'admin: {share.amount:.2f}."
+        )
     else:
         share.status = GroupShare.Status.CANCELLED
+        message = "Quota contestata annullata dall'admin."
     share.resolution = resolution
     share.response_note = (note or share.response_note)[:255]
     share.resolved_by = actor.user
@@ -1194,11 +1577,8 @@ def resolve_share(
             "resolved_at",
         )
     )
-    _notify(
-        share.debtor_member.user if share.debtor_member else None,
-        share.expense.group,
-        "group_share_resolved",
-        "Una quota contestata è stata decisa da un admin.",
+    _notify_share_participants(
+        share, "group_share_resolved", message
     )
     return share
 
@@ -1253,17 +1633,11 @@ def group_balances(group: Group) -> dict:
         )
     credits_out = defaultdict(lambda: ZERO)
     credits_in = defaultdict(lambda: ZERO)
-    for settlement in GroupSettlement.objects.filter(group=group):
-        if settlement.credit_amount <= ZERO:
-            continue
-        if settlement.from_member_id in member_ids:
-            credits_out[settlement.from_member_id] = money(
-                credits_out[settlement.from_member_id] + settlement.credit_amount
-            )
-        if settlement.to_member_id in member_ids:
-            credits_in[settlement.to_member_id] = money(
-                credits_in[settlement.to_member_id] + settlement.credit_amount
-            )
+    for (creditor, debtor), credit in _net_credits(group).items():
+        if creditor in member_ids:
+            credits_out[creditor] = money(credits_out[creditor] + credit)
+        if debtor in member_ids:
+            credits_in[debtor] = money(credits_in[debtor] + credit)
     rows = []
     for member in members:
         net = money(
@@ -1336,30 +1710,54 @@ def create_settlement(
     amount = money(amount)
     if amount <= ZERO:
         raise _error("amount", "L'importo deve essere maggiore di zero.")
-    from_account = from_account or from_member.personal_account or _get_personal_account(
-        from_member.user
-    )
-    to_account = to_account or to_member.personal_account or _get_personal_account(
-        to_member.user
-    )
-    if from_account.profile_id != _profile(from_member.user).id:
-        raise _error("from_account", "Conto di partenza non valido.")
-    if to_account.profile_id != _profile(to_member.user).id:
-        raise _error("to_account", "Conto di arrivo non valido.")
+    if from_account is not None:
+        from_account = _validate_personal_account(
+            from_member.user,
+            from_account,
+            field="from_account",
+            message="Conto di partenza non valido.",
+        )
+    else:
+        from_account = _member_personal_account(
+            from_member, field="from_account"
+        )
+    if to_account is not None:
+        to_account = _validate_personal_account(
+            to_member.user,
+            to_account,
+            field="to_account",
+            message="Conto di arrivo non valido.",
+        )
+    else:
+        to_account = _member_personal_account(
+            to_member, field="to_account"
+        )
     remaining = amount
     allocated = ZERO
     with db_transaction.atomic():
+        # BE-GRP-09: lock both involved accounts in one ordered call before
+        # locking expenses and shares.
+        lock_container_rows(accounts=[from_account, to_account])
+        share_filter = GroupShare.objects.filter(
+            expense__group=group,
+            expense__payer_member=to_member,
+            debtor_member=from_member,
+            status__in=(GroupShare.Status.ACCEPTED, GroupShare.Status.RESOLVED),
+            settled_amount__lt=F("amount"),
+        )
+        expense_ids = sorted(
+            set(share_filter.values_list("expense_id", flat=True))
+        )
+        if expense_ids:
+            list(
+                GroupExpense.objects.select_for_update()
+                .filter(pk__in=expense_ids)
+                .order_by("pk")
+            )
         # BUG-075: lock the shares being allocated so two concurrent
         # settlements cannot allocate the same quota twice.
         shares = (
-            GroupShare.objects.filter(
-                expense__group=group,
-                expense__payer_member=to_member,
-                debtor_member=from_member,
-                status__in=(GroupShare.Status.ACCEPTED, GroupShare.Status.RESOLVED),
-                settled_amount__lt=F("amount"),
-            )
-            .select_for_update()
+            share_filter.select_for_update()
             .select_related("expense")
             .order_by("expense__date", "expense__id", "id")
         )
@@ -1459,36 +1857,48 @@ def create_cash_request(
                 "expense",
                 "Il rimborso deve riferirsi a una spesa personale del membro.",
             )
-        base_qs = GroupCashRequest.objects.filter(
-            group=group,
-            expense=expense,
-            kind=GroupCashRequest.Kind.REIMBURSEMENT,
-        )
-        already = (
-            base_qs.exclude(
-                status__in=(
-                    GroupCashRequest.Status.REJECTED,
-                    GroupCashRequest.Status.CANCELLED,
-                )
-            ).aggregate(total=Sum("amount"))["total"]
-            or ZERO
-        )
-        # BUG-075: amounts already paid out on a partial reimbursement
-        # that was later rejected/cancelled leave the group for good;
-        # they must count against the expense ceiling.
-        already_paid_closed = (
-            base_qs.filter(
-                status__in=(
-                    GroupCashRequest.Status.REJECTED,
-                    GroupCashRequest.Status.CANCELLED,
-                )
-            ).aggregate(total=Sum("paid_amount"))["total"]
-            or ZERO
-        )
-        already = money(already + already_paid_closed)
-        if money(already + amount) > expense.amount:
-            raise _error("amount", "Il rimborso supera l'importo della spesa.")
+    personal = _member_personal_account(member, field="personal_account")
+    accounts_to_lock = [account, personal]
+    if (
+        kind == GroupCashRequest.Kind.REIMBURSEMENT
+        and expense is not None
+        and expense.account_id
+    ):
+        expense_account = Account.all_objects.filter(
+            pk=expense.account_id
+        ).first()
+        if expense_account is not None:
+            accounts_to_lock.append(expense_account)
     with db_transaction.atomic():
+        # BE-GRP-09: lock every involved account once, in pk order.
+        lock_container_rows(accounts=accounts_to_lock)
+        if kind == GroupCashRequest.Kind.REIMBURSEMENT:
+            locked_expense = (
+                GroupExpense.objects.select_for_update()
+                .filter(pk=expense.pk)
+                .first()
+            )
+            if locked_expense is None:
+                raise _error(
+                    "expense",
+                    "La spesa collegata al rimborso non esiste più.",
+                )
+            if (
+                locked_expense.group_id != group.id
+                or locked_expense.source != GroupExpense.Source.PERSONAL
+                or locked_expense.payer_member_id != member.pk
+            ):
+                raise _error(
+                    "expense",
+                    "Il rimborso deve riferirsi a una spesa personale del membro.",
+                )
+            expense = locked_expense
+            # BE-GRP-03: check the ceiling under the expense row lock.
+            already = _reimbursement_committed(expense)
+            if money(already + amount) > expense.amount:
+                raise _error(
+                    "amount", "Il rimborso supera l'importo della spesa."
+                )
         request = GroupCashRequest.objects.create(
             group=group,
             kind=kind,
@@ -1521,49 +1931,95 @@ def approve_cash_request(
     _require_admin(actor)
     if request.status != GroupCashRequest.Status.PENDING:
         raise _error("request", "La richiesta non è più in attesa.")
-    if request.kind == GroupCashRequest.Kind.REIMBURSEMENT:
-        older = GroupCashRequest.objects.filter(
-            group=request.group,
-            account=request.account,
-            kind=GroupCashRequest.Kind.REIMBURSEMENT,
-            status=GroupCashRequest.Status.PENDING,
-            created_at__lt=request.created_at,
-        ).exists()
-        if older:
-            raise _error(
-                "request",
-                "Approva prima il rimborso più vecchio (ordine FIFO).",
-            )
-    account = request.account
-    if account is None or account.archived:
-        raise _error("account", "Il conto di gruppo non è disponibile.")
-    available = account.balance
-    outstanding = money(request.amount - request.paid_amount)
-    if request.kind == GroupCashRequest.Kind.WITHDRAWAL:
-        if available < outstanding:
-            raise _error(
-                "account",
-                "Saldo del conto di gruppo insufficiente per il prelievo.",
-                "insufficient_funds",
-            )
-        pay = outstanding
-    else:
-        pay = min(available, outstanding)
-        if pay <= ZERO:
-            raise _error(
-                "account",
-                "Saldo del conto di gruppo insufficiente per il rimborso.",
-                "insufficient_funds",
-            )
     original_request = request
+    member = request.member
+    if member is None:
+        raise _error("request", "Il membro della richiesta non è più disponibile.")
+    account = request.account
+    if account is None:
+        raise _error("account", "Il conto di gruppo non è disponibile.")
+    personal = _member_personal_account(member, field="personal_account")
+    accounts_to_lock = [account, personal]
+    if request.kind == GroupCashRequest.Kind.REIMBURSEMENT and request.expense_id:
+        expense_account_id = (
+            GroupExpense.objects.filter(pk=request.expense_id)
+            .values_list("account_id", flat=True)
+            .first()
+        )
+        if expense_account_id:
+            expense_account = Account.all_objects.filter(
+                pk=expense_account_id
+            ).first()
+            if expense_account is not None:
+                accounts_to_lock.append(expense_account)
     with db_transaction.atomic():
+        # BE-GRP-09: lock every involved account in a single ordered call
+        # before the request and expense rows.
+        lock_container_rows(accounts=accounts_to_lock)
         # BUG-075: lock the request row and recompute the payment from
         # the locked state, so concurrent approvals cannot pay twice.
-        locked = GroupCashRequest.objects.select_for_update().get(pk=request.pk)
+        locked = GroupCashRequest.objects.select_for_update().select_related(
+            "group", "member__user", "account", "expense"
+        ).get(pk=request.pk)
         if locked.status != GroupCashRequest.Status.PENDING:
             raise _error("request", "La richiesta non è più in attesa.")
         request = locked
+        member = request.member
+        if member is None:
+            raise _error(
+                "request", "Il membro della richiesta non è più disponibile."
+            )
         account = request.account
+        if account is None or account.archived:
+            raise _error("account", "Il conto di gruppo non è disponibile.")
+        personal = _member_personal_account(
+            member, field="personal_account"
+        )
+        if request.kind == GroupCashRequest.Kind.REIMBURSEMENT:
+            older = GroupCashRequest.objects.filter(
+                group=request.group,
+                account=account,
+                kind=GroupCashRequest.Kind.REIMBURSEMENT,
+                status=GroupCashRequest.Status.PENDING,
+                created_at__lt=request.created_at,
+            ).exclude(pk=request.pk).exists()
+            if older:
+                raise _error(
+                    "request",
+                    "Approva prima il rimborso più vecchio (ordine FIFO).",
+                )
+            if request.expense_id is None:
+                raise _error(
+                    "expense",
+                    "La spesa collegata al rimborso non esiste più.",
+                )
+            expense = (
+                GroupExpense.objects.select_for_update()
+                .filter(pk=request.expense_id)
+                .first()
+            )
+            if expense is None:
+                raise _error(
+                    "expense",
+                    "La spesa collegata al rimborso non esiste più.",
+                )
+            if (
+                expense.group_id != request.group_id
+                or expense.source != GroupExpense.Source.PERSONAL
+                or expense.payer_member_id != request.member_id
+            ):
+                raise _error(
+                    "expense",
+                    "Il rimborso deve riferirsi a una spesa personale del membro.",
+                )
+            # BE-GRP-03: verify the ceiling under the expense lock.
+            committed = _reimbursement_committed(
+                expense, exclude_request=request
+            )
+            if money(committed + request.amount) > expense.amount:
+                raise _error(
+                    "amount", "Il rimborso supera l'importo della spesa."
+                )
         available = account.balance
         outstanding = money(request.amount - request.paid_amount)
         if request.kind == GroupCashRequest.Kind.WITHDRAWAL:
@@ -1594,15 +2050,14 @@ def approve_cash_request(
             description=request.description or "Uscita dal conto di gruppo",
             lines=[(account, -pay)],
         )
-        personal = _create_personal_movement(
+        personal_movement = _create_personal_movement(
             request.member.user,
             kind=Transaction.Kind.INCOME,
             amount=pay,
             day=request.date,
             description=request.description
             or f"Uscita dal gruppo {request.group.name}",
-            account=request.member.personal_account
-            or _get_personal_account(request.member.user),
+            account=personal,
             signed=pay,
             group_reference=request.group,
         )
@@ -1610,7 +2065,7 @@ def approve_cash_request(
         request.approved_by = actor.user
         request.approved_at = timezone.now()
         request.group_transaction = group_movement
-        request.personal_transaction = personal
+        request.personal_transaction = personal_movement
         if request.paid_amount >= request.amount:
             request.status = GroupCashRequest.Status.PAID
         request.save(
@@ -1651,13 +2106,18 @@ def reject_cash_request(
     _require_admin(actor)
     if request.status != GroupCashRequest.Status.PENDING:
         raise _error("request", "La richiesta non è più in attesa.")
-    request.status = GroupCashRequest.Status.REJECTED
-    request.approved_by = actor.user
-    request.approved_at = timezone.now()
-    request.description = (request.description + " " + note).strip()[:255]
-    request.save(
-        update_fields=("status", "approved_by", "approved_at", "description")
-    )
+    with db_transaction.atomic():
+        locked = GroupCashRequest.objects.select_for_update().get(pk=request.pk)
+        if locked.status != GroupCashRequest.Status.PENDING:
+            raise _error("request", "La richiesta non è più in attesa.")
+        locked.status = GroupCashRequest.Status.REJECTED
+        locked.approved_by = actor.user
+        locked.approved_at = timezone.now()
+        locked.description = (locked.description + " " + note).strip()[:255]
+        locked.save(
+            update_fields=("status", "approved_by", "approved_at", "description")
+        )
+        request = locked
     _notify(
         request.member.user,
         request.group,
@@ -1677,6 +2137,11 @@ def cancel_cash_request(
         raise _error("request", "Non puoi annullare questa richiesta.")
     if request.status != GroupCashRequest.Status.PENDING:
         raise _error("request", "La richiesta non è più in attesa.")
-    request.status = GroupCashRequest.Status.CANCELLED
-    request.save(update_fields=("status",))
+    with db_transaction.atomic():
+        locked = GroupCashRequest.objects.select_for_update().get(pk=request.pk)
+        if locked.status != GroupCashRequest.Status.PENDING:
+            raise _error("request", "La richiesta non è più in attesa.")
+        locked.status = GroupCashRequest.Status.CANCELLED
+        locked.save(update_fields=("status",))
+        request = locked
     return request

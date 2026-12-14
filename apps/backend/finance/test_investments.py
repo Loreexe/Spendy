@@ -575,3 +575,175 @@ class AccountTests(InvestmentTestBase):
         self.assertEqual(summary["total_value"], D("1100.00"))
         self.assertEqual(summary["total_unrealized"], D("100.00"))
         self.assertEqual(summary["positions_without_price"], 1)
+
+
+class PrecisionLimitTests(InvestmentTestBase):
+    """BE-INV-02: i limiti dei campi Decimal diventano 400/ValidationError."""
+
+    def test_large_but_valid_product_is_accepted(self):
+        position = self.make_position()
+        operation = create_operation(
+            position,
+            kind=InvestmentOperation.Kind.OPENING,
+            date=self.start,
+            quantity="9999999999",
+            unit_price="100.00",
+        )
+        self.assertEqual(operation.gross_amount, D("999999999900.00"))
+        self.assertEqual(operation.quantity, D("9999999999.00000000"))
+        self.assertEqual(operation.unit_price, D("100.00000000"))
+
+    def test_large_invalid_product_is_rejected_before_saving(self):
+        position = self.make_position()
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.OPENING,
+                date=self.start,
+                quantity="10000000000",
+                unit_price="100.00",
+            )
+        self.assertFalse(
+            InvestmentOperation.objects.filter(position=position).exists()
+        )
+
+    def test_minimum_quantity_and_maximum_total_rejected(self):
+        position = self.make_position()
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.OPENING,
+                date=self.start,
+                quantity="0.00000001",
+                total_amount="999999999999.99",
+            )
+        self.assertFalse(
+            InvestmentOperation.objects.filter(position=position).exists()
+        )
+
+    def test_minimum_price_and_maximum_total_rejected(self):
+        position = self.make_position()
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.OPENING,
+                date=self.start,
+                unit_price="0.00000001",
+                total_amount="999999999999.99",
+            )
+        self.assertFalse(
+            InvestmentOperation.objects.filter(position=position).exists()
+        )
+
+    def test_quantity_and_unit_price_above_field_limit_rejected(self):
+        position = self.make_position()
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.OPENING,
+                date=self.start,
+                quantity="10000000000000000",
+                unit_price="1",
+            )
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.OPENING,
+                date=self.start,
+                quantity="1",
+                unit_price="10000000000000000",
+            )
+
+    def test_commission_and_cash_overflow_rejected(self):
+        account = self.make_account()
+        set_investment_account(self.profile, account)
+        position = self.make_position()
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.BUY,
+                date=self.today,
+                quantity="1",
+                unit_price="100.00",
+                commission="10000000000.00",
+            )
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.BUY,
+                date=self.today,
+                quantity="1",
+                unit_price="999999999999.99",
+                commission="0.01",
+            )
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.DIVIDEND,
+                date=self.today,
+                amount="1000000000000.00",
+            )
+        with self.assertRaises(ValidationError):
+            create_operation(
+                position,
+                kind=InvestmentOperation.Kind.DIVIDEND,
+                date=self.today,
+                amount="10000000000.00",
+            )
+        self.assertFalse(
+            InvestmentOperation.objects.filter(position=position).exists()
+        )
+        self.assertFalse(
+            Transaction.objects.filter(
+                kind__in=(Transaction.Kind.INVESTMENT_BUY, Transaction.Kind.INVESTMENT_DIVIDEND)
+            ).exists()
+        )
+
+    def test_update_rejects_values_above_limits_and_keeps_operation(self):
+        account = self.make_account()
+        set_investment_account(self.profile, account)
+        position = self.make_position()
+        buy = self.buy(position, quantity="2", unit_price="100.00")
+        with self.assertRaises(ValidationError):
+            update_operation(
+                buy, quantity="0.00000001", total_amount="999999999999.99"
+            )
+        with self.assertRaises(ValidationError):
+            update_operation(
+                buy, unit_price="0.00000001", total_amount="999999999999.99"
+            )
+        with self.assertRaises(ValidationError):
+            update_operation(buy, commission="10000000000.00")
+        buy.refresh_from_db()
+        self.assertEqual(buy.quantity, D("2.00000000"))
+        self.assertEqual(buy.unit_price, D("100.00000000"))
+        self.assertEqual(buy.gross_amount, D("200.00"))
+        self.assertEqual(buy.commission, D("0.00"))
+
+
+class SourceContainerLockTests(InvestmentTestBase):
+    """BE-INV-04: operazioni storiche su conti/salvadanai nel cestino."""
+
+    def test_update_and_delete_rejected_on_trashed_account(self):
+        account = self.make_account()
+        set_investment_account(self.profile, account)
+        position = self.make_position()
+        buy = self.buy(position, quantity="2", unit_price="100.00")
+        movement = buy.transaction
+        amounts = list(
+            movement.lines.order_by("id").values_list("amount", flat=True)
+        )
+        account.soft_delete()
+        with self.assertRaises(ValidationError):
+            update_operation(buy, quantity="3")
+        with self.assertRaises(ValidationError):
+            delete_operation(buy)
+        buy.refresh_from_db()
+        movement.refresh_from_db()
+        self.assertFalse(buy.is_deleted)
+        self.assertFalse(movement.is_deleted)
+        self.assertEqual(buy.quantity, D("2.00000000"))
+        self.assertEqual(
+            list(movement.lines.order_by("id").values_list("amount", flat=True)),
+            amounts,
+        )

@@ -532,3 +532,102 @@ class AutomationWorkerTests(AutomationTestBase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["unread_count"], 0)
+
+
+class ResolvePendingLockTests(AutomationTestBase):
+    """BE-AUT-02: resolve transazionale con lock e ricontrollo sotto lock."""
+
+    def _pending_setup(self):
+        automation = self.create_automation(
+            interval_unit="day",
+            next_run_on=(self.today - timedelta(days=2)).isoformat(),
+        ).data
+        self.run_automation(automation["id"])
+        pending = list(
+            AutomationExecution.objects.filter(
+                automation_ref=automation["id"],
+                status=AutomationExecution.Status.PENDING,
+            ).order_by("scheduled_date", "id")
+        )
+        notification = Notification.objects.get(
+            profile=self.profile,
+            automation_id=automation["id"],
+            kind=Notification.Kind.AUTOMATION_PENDING,
+        )
+        return automation, pending, notification
+
+    def test_paused_automation_is_rechecked_under_lock(self):
+        automation, pending, notification = self._pending_setup()
+        Automation.objects.filter(pk=automation["id"]).update(
+            status=Automation.Status.PAUSED
+        )
+        rule = Automation.objects.get(pk=automation["id"])
+
+        outcome = automations.resolve_pending(
+            rule, {pending[0].id}
+        )
+
+        self.assertEqual(outcome, {"recovered": 0, "skipped": 0})
+        self.assertEqual(
+            AutomationExecution.objects.filter(
+                automation_ref=automation["id"],
+                status=AutomationExecution.Status.PENDING,
+            ).count(),
+            len(pending),
+        )
+        self.assertEqual(self.automation_transactions().count(), 0)
+        notification.refresh_from_db()
+        self.assertIsNone(notification.read_at)
+
+    def test_pause_during_resolve_leaves_pending_and_notification_unread(self):
+        automation, pending, notification = self._pending_setup()
+        rule = Automation.objects.get(pk=automation["id"])
+        real_execute = automations.execute_occurrence
+
+        def pause_after_first(execution, now=None):
+            result = real_execute(execution, now=now)
+            Automation.objects.filter(pk=automation["id"]).update(
+                status=Automation.Status.PAUSED
+            )
+            return result
+
+        with mock.patch.object(
+            automations, "execute_occurrence", side_effect=pause_after_first
+        ):
+            outcome = automations.resolve_pending(rule, {pending[0].id})
+
+        self.assertEqual(outcome["recovered"], 1)
+        self.assertEqual(outcome["skipped"], 0)
+        self.assertEqual(self.automation_transactions().count(), 1)
+        pending_left = AutomationExecution.objects.filter(
+            automation_ref=automation["id"],
+            status=AutomationExecution.Status.PENDING,
+        )
+        self.assertEqual(pending_left.count(), len(pending) - 1)
+        notification.refresh_from_db()
+        self.assertIsNone(notification.read_at)
+
+    def test_skip_branch_does_not_overwrite_concurrently_updated_execution(self):
+        automation, pending, notification = self._pending_setup()
+        rule = Automation.objects.get(pk=automation["id"])
+        other_id = pending[2].id
+        real_execute = automations.execute_occurrence
+
+        def mark_other_succeeded(execution, now=None):
+            AutomationExecution.objects.filter(pk=other_id).update(
+                status=AutomationExecution.Status.SUCCEEDED
+            )
+            return real_execute(execution, now=now)
+
+        with mock.patch.object(
+            automations, "execute_occurrence", side_effect=mark_other_succeeded
+        ):
+            outcome = automations.resolve_pending(rule, {pending[0].id})
+
+        self.assertEqual(outcome["recovered"], 1)
+        self.assertEqual(outcome["skipped"], 1)
+        other = AutomationExecution.objects.get(pk=other_id)
+        self.assertEqual(other.status, AutomationExecution.Status.SUCCEEDED)
+        self.assertEqual(other.failure_code, "")
+        notification.refresh_from_db()
+        self.assertIsNotNone(notification.read_at)

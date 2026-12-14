@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from django.db.models import Sum
 from django.urls import reverse
 
 from accounts.models import User
@@ -9,6 +10,7 @@ from .models import (
     Account,
     InvestmentOperation,
     InvestmentPosition,
+    Line,
     Profile,
     Transaction,
 )
@@ -1102,3 +1104,294 @@ class TwoOfThreeValuesTests(InvestmentApiTestBase):
         )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(Decimal(response.data["quantity"]), D("10"))
+
+
+class PrecisionApiTests(InvestmentApiTestBase):
+    """BE-INV-02: POST/PATCH oltre precisione DB rispondono 400."""
+
+    def setUp(self):
+        super().setUp()
+        self.account = self.create_account(initial="1000.00")
+        self.set_account(self.account["id"])
+        self.position = self.create_position(
+            opening={
+                "date": self.today.isoformat(),
+                "quantity": "10",
+                "total_cost": "1000.00",
+            }
+        ).data
+        opening_id = InvestmentOperation.objects.get(
+            position_id=self.position["id"]
+        ).id
+        self.opening_path = reverse(
+            "finance-investment-operation-detail", args=[opening_id]
+        )
+
+    def test_large_valid_product_is_accepted(self):
+        response = self.create_position(
+            name="Grande valido",
+            opening={
+                "date": self.today.isoformat(),
+                "quantity": "9999999999",
+                "total_cost": "999999999900.00",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["quantity"], "9999999999.00000000")
+        self.assertEqual(response.data["cost"], "999999999900.00")
+
+    def test_post_large_invalid_product_is_rejected_with_400(self):
+        response = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "10000000000",
+                "unit_price": "100.00",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            Transaction.objects.filter(
+                kind=Transaction.Kind.INVESTMENT_BUY
+            ).exists()
+        )
+
+    def test_post_minimum_quantity_and_maximum_total_is_rejected(self):
+        response = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "opening",
+                "date": self.today.isoformat(),
+                "quantity": "0.00000001",
+                "total_amount": "999999999999.99",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            InvestmentOperation.objects.filter(position_id=self.position["id"]).count(),
+            1,
+        )
+
+    def test_post_minimum_price_and_maximum_total_is_rejected(self):
+        response = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "unit_price": "0.00000001",
+                "total_amount": "999999999999.99",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            Transaction.objects.filter(
+                kind=Transaction.Kind.INVESTMENT_BUY
+            ).exists()
+        )
+
+    def test_post_commission_and_cash_overflow_are_rejected(self):
+        too_large_fee = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "1",
+                "unit_price": "100.00",
+                "commission": "10000000000.00",
+            },
+        )
+        self.assertEqual(too_large_fee.status_code, 400)
+
+        cash_overflow = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "1",
+                "unit_price": "999999999999.99",
+                "commission": "0.01",
+            },
+        )
+        self.assertEqual(cash_overflow.status_code, 400)
+
+        movement_overflow = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "1",
+                "total_amount": "999999999999.99",
+            },
+        )
+        self.assertEqual(movement_overflow.status_code, 400)
+        self.assertFalse(
+            Transaction.objects.filter(
+                kind=Transaction.Kind.INVESTMENT_BUY
+            ).exists()
+        )
+
+    def test_patch_derived_values_above_precision_are_rejected(self):
+        for payload in (
+            {"quantity": "0.00000001", "total_amount": "999999999999.99"},
+            {"unit_price": "0.00000001", "total_amount": "999999999999.99"},
+        ):
+            response = self.client.patch(
+                self.opening_path, payload, format="json"
+            )
+            self.assertEqual(response.status_code, 400, payload)
+        operation = InvestmentOperation.objects.get(position_id=self.position["id"])
+        self.assertEqual(operation.quantity, D("10.00000000"))
+        self.assertEqual(operation.gross_amount, D("1000.00"))
+
+    def test_patch_commission_and_cash_overflow_are_rejected(self):
+        buy = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "2",
+                "unit_price": "100.00",
+            },
+        ).data
+        path = reverse(
+            "finance-investment-operation-detail", args=[buy["id"]]
+        )
+        for payload in (
+            {"commission": "10000000000.00"},
+            {"commission": "1.234"},
+            {
+                "quantity": "1",
+                "unit_price": "999999999999.99",
+                "commission": "0.01",
+            },
+        ):
+            response = self.client.patch(path, payload, format="json")
+            self.assertEqual(response.status_code, 400, payload)
+        operation = InvestmentOperation.objects.get(pk=buy["id"])
+        self.assertEqual(operation.quantity, D("2.00000000"))
+        self.assertEqual(operation.commission, D("0.00"))
+        self.assertEqual(operation.cash_amount, D("200.00"))
+
+
+class SourceTrashApiTests(InvestmentApiTestBase):
+    """BE-INV-04: operazioni storiche rifiutate se il salvadanaio è nel cestino."""
+
+    def setUp(self):
+        super().setUp()
+        self.account = self.create_account(initial="1000.00")
+        savings = self.client.post(
+            reverse("finance-savings"),
+            {"name": "Riserva", "backing_account": self.account["id"]},
+            format="json",
+        )
+        self.savings = savings.data
+        moved = self.client.post(
+            reverse("finance-transactions"),
+            {
+                "kind": "transfer",
+                "date": self.today.isoformat(),
+                "amount": "500.00",
+                "from_account": self.account["id"],
+                "to_savings": self.savings["id"],
+            },
+            format="json",
+        )
+        self.assertEqual(moved.status_code, 201)
+        self.client.put(
+            reverse("finance-investment-account"),
+            {"savings": self.savings["id"]},
+            format="json",
+        )
+        self.position = self.create_position(
+            opening={
+                "date": self.today.isoformat(),
+                "quantity": "10",
+                "total_cost": "1000.00",
+            }
+        ).data
+        self.buy = self.add_operation(
+            self.position["id"],
+            {
+                "kind": "buy",
+                "date": self.today.isoformat(),
+                "quantity": "2",
+                "unit_price": "100.00",
+            },
+        ).data
+
+    def test_patch_and_delete_rejected_after_savings_in_trash(self):
+        changed = self.client.put(
+            reverse("finance-investment-account"),
+            {"account": self.account["id"]},
+            format="json",
+        )
+        self.assertEqual(changed.status_code, 200)
+        deleted = self.client.delete(
+            reverse("finance-savings-detail", args=[self.savings["id"]])
+        )
+        self.assertEqual(deleted.status_code, 204)
+
+        operation = InvestmentOperation.objects.get(pk=self.buy["id"])
+        movement = operation.transaction
+        operation_before = (
+            operation.quantity,
+            operation.unit_price,
+            operation.gross_amount,
+            operation.commission,
+            operation.cash_amount,
+            operation.date,
+        )
+        line_amounts_before = list(
+            movement.lines.order_by("id").values_list("id", "amount")
+        )
+        savings_lines_before = list(
+            Line.objects.filter(savings_id=self.savings["id"])
+            .order_by("id")
+            .values_list("id", "transaction_id", "amount")
+        )
+        savings_balance_before = Line.objects.filter(
+            savings_id=self.savings["id"],
+            transaction__is_deleted=False,
+        ).aggregate(total=Sum("amount"))["total"]
+
+        path = reverse(
+            "finance-investment-operation-detail", args=[self.buy["id"]]
+        )
+        patched = self.client.patch(path, {"quantity": "1"}, format="json")
+        self.assertEqual(patched.status_code, 400)
+        removed = self.client.delete(path)
+        self.assertEqual(removed.status_code, 400)
+
+        operation.refresh_from_db()
+        movement.refresh_from_db()
+        self.assertFalse(operation.is_deleted)
+        self.assertFalse(movement.is_deleted)
+        self.assertEqual(
+            (
+                operation.quantity,
+                operation.unit_price,
+                operation.gross_amount,
+                operation.commission,
+                operation.cash_amount,
+                operation.date,
+            ),
+            operation_before,
+        )
+        self.assertEqual(
+            list(movement.lines.order_by("id").values_list("id", "amount")),
+            line_amounts_before,
+        )
+        self.assertEqual(
+            list(
+                Line.objects.filter(savings_id=self.savings["id"])
+                .order_by("id")
+                .values_list("id", "transaction_id", "amount")
+            ),
+            savings_lines_before,
+        )
+        savings_balance_after = Line.objects.filter(
+            savings_id=self.savings["id"],
+            transaction__is_deleted=False,
+        ).aggregate(total=Sum("amount"))["total"]
+        self.assertEqual(savings_balance_after, savings_balance_before)

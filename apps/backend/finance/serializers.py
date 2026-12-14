@@ -1,3 +1,4 @@
+from datetime import timezone as dt_timezone
 from decimal import Decimal
 
 from django.db import transaction
@@ -40,6 +41,20 @@ from .services import (
 
 def money(value: Decimal) -> str:
     return f"{value:.2f}"
+
+
+class VersionConflict(Exception):
+    """Optimistic concurrency check failed under the row/container locks."""
+
+    def __init__(self, current_updated_at):
+        self.current_updated_at = current_updated_at
+        super().__init__("version conflict")
+
+
+def _aware_utc(value):
+    if timezone.is_naive(value):
+        value = value.replace(tzinfo=dt_timezone.utc)
+    return value.astimezone(dt_timezone.utc)
 
 
 class ProfileSerializer(serializers.ModelSerializer):
@@ -655,22 +670,43 @@ class TransactionWriteSerializer(serializers.Serializer):
                 delta=net_new.get(savings_id, ZERO),
             )
 
+    def _existing_containers(self, exclude):
+        """Conti e salvadanai delle righe già esistenti del movimento."""
+        accounts = []
+        savings = []
+        if exclude is not None:
+            for line in exclude.lines.select_related("account", "savings").all():
+                if line.account_id is not None:
+                    accounts.append(line.account)
+                if line.savings_id is not None:
+                    savings.append(line.savings)
+        return accounts, savings
+
     def _lock_and_recheck(self, lines, exclude, day):
         """BUG-074: lock containers, then re-run the balance checks.
 
         ``validate`` ran outside the write transaction; re-checking under
-        the row locks closes the race between concurrent writers.
+        the row locks closes the race between concurrent writers. On PATCH
+        the containers of the existing lines are locked and checked too, so
+        moving an income/transfer cannot drive the old container negative.
         """
+        existing_accounts, existing_savings = self._existing_containers(exclude)
         lock_container_rows(
-            accounts=[line["account"] for line in lines if line.get("account")],
-            savings=[line["savings"] for line in lines if line.get("savings")],
+            accounts=existing_accounts
+            + [line["account"] for line in lines if line.get("account")],
+            savings=existing_savings
+            + [line["savings"] for line in lines if line.get("savings")],
         )
         affected = [
             (line["account"], line["amount"], day)
             for line in lines
             if line.get("account") is not None
         ]
-        assert_accounts_non_negative(affected, exclude_transaction=exclude)
+        assert_accounts_non_negative(
+            affected,
+            exclude_transaction=exclude,
+            accounts=existing_accounts,
+        )
         self._check_savings_lines(lines, exclude)
 
     def validate(self, attrs):
@@ -892,8 +928,11 @@ class TransactionWriteSerializer(serializers.Serializer):
             for line in lines
             if line.get("account") is not None
         ]
+        existing_accounts, _existing_savings = self._existing_containers(exclude)
         assert_accounts_non_negative(
-            affected, exclude_transaction=self.context.get("exclude_transaction")
+            affected,
+            exclude_transaction=exclude,
+            accounts=existing_accounts,
         )
 
         self._check_savings_lines(lines, exclude)
@@ -934,6 +973,15 @@ class TransactionWriteSerializer(serializers.Serializer):
         self._lock_and_recheck(
             self._lines, instance, validated_data["date"]
         )
+        # Re-read the row under its lock: the version check and the write
+        # are atomic with the container locks.
+        locked = Transaction.objects.select_for_update().get(pk=instance.pk)
+        expected = validated_data.get("expected_updated_at")
+        if expected is not None and _aware_utc(expected) != _aware_utc(
+            locked.updated_at
+        ):
+            raise VersionConflict(locked.updated_at)
+        instance = locked
         instance.kind = validated_data["kind"]
         instance.date = validated_data["date"]
         # PATCH senza ``time``: l'ora esistente resta invariata (DC-116).

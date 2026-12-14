@@ -349,6 +349,12 @@ class GroupInviteSerializer(serializers.Serializer):
     email = serializers.EmailField(required=False, allow_blank=True)
 
 
+class GroupInvitationAcceptSerializer(serializers.Serializer):
+    personal_account_id = serializers.IntegerField(
+        required=False, allow_null=True
+    )
+
+
 class GroupMemberUpdateSerializer(serializers.Serializer):
     role = serializers.ChoiceField(
         choices=(GroupMember.Role.ADMIN, GroupMember.Role.USER), required=False

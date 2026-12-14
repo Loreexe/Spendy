@@ -6,6 +6,7 @@ import io
 import json
 import uuid
 import zipfile
+from datetime import timedelta
 from decimal import Decimal
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -22,6 +23,7 @@ from .models import (
     Line,
     Profile,
     SavingsAccount,
+    Tag,
     Transaction,
 )
 from .tests import FinanceTestBase
@@ -1302,3 +1304,218 @@ class ArchiveProfileValidationTests(ArchiveTestBase):
         response = self.analyze(bytes(raw))
         self.assertEqual(response.status_code, 400)
         self.assertIn("compressione", str(response.data))
+
+
+class ArchiveAutomationValidationTests(ArchiveTestBase):
+    def setUp(self):
+        super().setUp()
+        account = self.create_account(initial="1000.00").data
+        savings = self.create_savings(account["id"], name="Vacanze").data
+        profile = Profile.objects.get(user=self.user)
+        self.automation = Automation.objects.create(
+            profile=profile,
+            kind=Automation.Kind.TRANSFER,
+            savings_id=savings["id"],
+            source_account_id=account["id"],
+            amount=Decimal("25.00"),
+            description="Vacanze",
+            interval_count=1,
+            interval_unit=Automation.IntervalUnit.MONTH,
+            anchor_day=1,
+            next_run_on=self.today,
+            status=Automation.Status.ACTIVE,
+        )
+        movement = self.create_transaction(
+            {
+                "kind": "expense",
+                "date": self.today.isoformat(),
+                "description": "Spesa",
+                "amount": "10.00",
+                "account": account["id"],
+            }
+        ).data
+        self.transaction = Transaction.objects.get(pk=movement["id"])
+        self.execution = AutomationExecution.objects.create(
+            profile=profile,
+            automation=self.automation,
+            automation_ref=self.automation.pk,
+            automation_name="Vacanze",
+            kind=Automation.Kind.TRANSFER,
+            description="Vacanze",
+            scheduled_date=self.today,
+            amount=Decimal("25.00"),
+            source_account_id=account["id"],
+            source_account_name="Contanti",
+            savings_id=savings["id"],
+            savings_name="Vacanze",
+            status=AutomationExecution.Status.SUCCEEDED,
+            transaction=self.transaction,
+        )
+        self.content = self.export_archive().content
+
+    def _assert_bad_automation(self, column, value):
+        contents = self.unpack(self.content)
+        self.set_cell(
+            contents,
+            "automazioni.csv",
+            {"id": str(self.automation.pk)},
+            column,
+            value,
+        )
+        response = self.analyze(self.repack(contents))
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def _assert_bad_execution(self, column, value):
+        contents = self.unpack(self.content)
+        self.set_cell(
+            contents,
+            "esecuzioni_automazioni.csv",
+            {"id": str(self.execution.pk)},
+            column,
+            value,
+        )
+        response = self.analyze(self.repack(contents))
+        self.assertEqual(response.status_code, 400, response.data)
+
+    def test_automation_description_and_interval_range_are_validated(self):
+        self._assert_bad_automation("descrizione", "x" * 256)
+        self._assert_bad_automation("ogni", "32768")
+
+    def test_execution_lengths_and_numeric_ranges_are_validated(self):
+        cases = (
+            ("automazione_nome", "x" * 256),
+            ("descrizione", "x" * 256),
+            ("conto", "x" * 101),
+            ("salvadanaio", "x" * 101),
+            ("messaggio_errore", "x" * 256),
+            ("tentativi", "-1"),
+            ("tentativi", "32768"),
+            ("automazione_riferimento", "-1"),
+            ("automazione_riferimento", "9223372036854775808"),
+        )
+        for column, value in cases:
+            with self.subTest(column=column, value=value[:12]):
+                self._assert_bad_execution(column, value)
+
+    def test_duplicate_automation_occurrence_is_rejected(self):
+        contents = self.unpack(self.content)
+        rows = self.csv_rows(contents, "esecuzioni_automazioni.csv")
+        header = {name: index for index, name in enumerate(rows[0])}
+        duplicate = list(rows[1])
+        duplicate[header["id"]] = "999"
+        duplicate[header["uuid"]] = str(uuid.uuid4())
+        duplicate[header["movimento_uuid"]] = ""
+        rows.append(duplicate)
+        self.write_csv(contents, "esecuzioni_automazioni.csv", rows)
+        response = self.analyze(self.repack(contents))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("duplicata", str(response.data))
+
+    def test_two_executions_cannot_share_one_transaction(self):
+        contents = self.unpack(self.content)
+        rows = self.csv_rows(contents, "esecuzioni_automazioni.csv")
+        header = {name: index for index, name in enumerate(rows[0])}
+        duplicate = list(rows[1])
+        duplicate[header["id"]] = "999"
+        duplicate[header["uuid"]] = str(uuid.uuid4())
+        duplicate[header["data_prevista"]] = (
+            self.today + timedelta(days=1)
+        ).isoformat()
+        rows.append(duplicate)
+        self.write_csv(contents, "esecuzioni_automazioni.csv", rows)
+        response = self.analyze(self.repack(contents))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("più esecuzioni", str(response.data))
+
+
+class ArchiveOperationTransactionValidationTests(ArchiveTestBase):
+    def test_two_operations_cannot_share_one_transaction(self):
+        self.make_investment_data()
+        content = self.export_archive().content
+        contents = self.unpack(content)
+        rows = self.csv_rows(contents, "operazioni_investimenti.csv")
+        header = {name: index for index, name in enumerate(rows[0])}
+        buy = next(
+            row for row in rows[1:] if row[header["tipo_codice"]] == "buy"
+        )
+        duplicate = list(buy)
+        duplicate[header["id"]] = "999"
+        duplicate[header["uuid"]] = str(uuid.uuid4())
+        rows.append(duplicate)
+        self.write_csv(contents, "operazioni_investimenti.csv", rows)
+        response = self.analyze(self.repack(contents))
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertIn("più operazioni", str(response.data))
+
+
+class ArchivePersonalDataRestoreTests(ArchiveTestBase):
+    def setUp(self):
+        super().setUp()
+        self.create_account(initial="100.00")
+        self.content = self.export_archive().content
+
+    def _assert_blocked(self, target):
+        self.client.force_authenticate(user=target)
+        analysis = self.analyze(self.content)
+        self.assertEqual(analysis.status_code, 200)
+        self.assertFalse(analysis.data["can_restore"])
+        self.assertIn("profilo contiene già dati", analysis.data["blocked_reason"])
+        confirm = self.confirm(self.content)
+        self.assertEqual(confirm.status_code, 400)
+
+    def test_profile_with_only_personal_category_blocks_restore(self):
+        target = self.other_user("cat@example.com")
+        profile = Profile.objects.create(user=target)
+        category = Category.objects.create(profile=profile, name="Viaggi")
+        self._assert_blocked(target)
+        self.assertTrue(Category.all_objects.filter(pk=category.pk).exists())
+
+    def test_profile_with_only_tag_blocks_restore(self):
+        target = self.other_user("tag@example.com")
+        profile = Profile.objects.create(user=target)
+        tag = Tag.objects.create(profile=profile, name="viaggio")
+        self._assert_blocked(target)
+        self.assertTrue(Tag.all_objects.filter(pk=tag.pk).exists())
+
+    def test_profile_with_trashed_personal_category_and_tag_blocks_restore(self):
+        target = self.other_user("trash-cat@example.com")
+        profile = Profile.objects.create(user=target)
+        category = Category.objects.create(profile=profile, name="Vecchia")
+        tag = Tag.objects.create(profile=profile, name="vecchio")
+        category.soft_delete()
+        tag.soft_delete()
+        self._assert_blocked(target)
+        self.assertTrue(
+            Category.all_objects.filter(pk=category.pk, is_deleted=True).exists()
+        )
+        self.assertTrue(Tag.all_objects.filter(pk=tag.pk, is_deleted=True).exists())
+
+    def test_pristine_default_categories_do_not_block_restore(self):
+        target = self.other_user("default-cat@example.com")
+        self.client.force_authenticate(user=target)
+        self.assertEqual(
+            self.client.get(reverse("finance-profile")).status_code, 200
+        )
+        profile = Profile.objects.get(user=target)
+        self.assertTrue(Category.objects.filter(profile=profile).exists())
+        analysis = self.analyze(self.content)
+        self.assertEqual(analysis.status_code, 200)
+        self.assertTrue(analysis.data["can_restore"])
+        self.assertEqual(self.confirm(self.content).status_code, 201)
+
+    def test_personal_category_or_tag_with_defaults_blocks_restore(self):
+        for suffix, model, name in (
+            ("cat", Category, "Viaggi"),
+            ("tag", Tag, "viaggio"),
+        ):
+            with self.subTest(suffix=suffix):
+                target = self.other_user(f"default-{suffix}@example.com")
+                self.client.force_authenticate(user=target)
+                self.assertEqual(
+                    self.client.get(reverse("finance-profile")).status_code,
+                    200,
+                )
+                profile = Profile.objects.get(user=target)
+                self.assertTrue(Category.objects.filter(profile=profile).exists())
+                model.objects.create(profile=profile, name=name)
+                self._assert_blocked(target)

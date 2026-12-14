@@ -10,22 +10,31 @@ from __future__ import annotations
 import csv
 import io
 import re
-from collections import defaultdict
+import uuid
+from collections import Counter, defaultdict
 from datetime import date, datetime, time
 from decimal import Decimal
 from difflib import SequenceMatcher
 from itertools import islice
 
 from django.db import transaction as db_transaction
-from django.db.models import Min, Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from .csv_safety import restore_csv_text
-from .models import ZERO, Account, Line, Profile, Transaction, match_category
+from .models import (
+    ZERO,
+    DEFAULT_CATEGORY_NAME,
+    Account,
+    Category,
+    Line,
+    Profile,
+    Transaction,
+    ensure_default_categories,
+)
 from .services import (
     assert_accounts_non_negative,
-    first_negative_point,
     format_money,
     lock_container_rows,
     running_minimum,
@@ -445,6 +454,7 @@ def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
     # BUG-056: include OPENING (and TRANSFER sides) and trashed movements,
     # otherwise re-importing a file duplicates the opening balance and a
     # movement can be re-imported while its original sits in the trash.
+    # A single joined read avoids loading every movement and line as models.
     queryset = (
         Transaction.all_objects.filter(
             profile=profile,
@@ -457,24 +467,42 @@ def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
             date__gte=start,
             date__lte=end,
         )
-        .prefetch_related("lines__account")
+        .values_list(
+            "date",
+            "description",
+            "lines__amount",
+            "lines__role",
+            "lines__account__name",
+        )
+        .order_by()
     )
-    for operation in queryset:
-        for line in operation.lines.all():
-            if line.account_id and line.role in {
-                Line.Role.PRINCIPAL,
-                Line.Role.TRANSFER_OUT,
-                Line.Role.TRANSFER_IN,
-            }:
-                keys.add(
-                    (
-                        operation.date.isoformat(),
-                        f"{line.amount:.2f}",
-                        normalize_name(operation.description),
-                        normalize_name(line.account.name),
-                    )
+    for day, description, amount, role, account_name in queryset:
+        if account_name is None or amount is None:
+            continue
+        if role in {
+            Line.Role.PRINCIPAL,
+            Line.Role.TRANSFER_OUT,
+            Line.Role.TRANSFER_IN,
+        }:
+            keys.add(
+                (
+                    day.isoformat(),
+                    f"{amount:.2f}",
+                    normalize_name(description),
+                    normalize_name(account_name),
                 )
+            )
     return keys
+
+
+def _first_point_below(points: dict[date, Decimal], floor: Decimal):
+    """First date where the running balance drops below ``floor``."""
+    total = ZERO
+    for day in sorted(points):
+        total += points[day]
+        if total < floor:
+            return day, total
+    return None, None
 
 
 def _analyze(
@@ -561,6 +589,25 @@ def _analyze(
                 )
 
     # Chronological balance, including the movements already registered.
+    # Existing timelines are loaded once as daily aggregates instead of three
+    # queries per account and one row per line.
+    existing_target_ids = [
+        existing[key].id for key in names if key in existing
+    ]
+    daily_points: dict[int, dict[date, Decimal]] = defaultdict(dict)
+    if existing_target_ids:
+        aggregated = (
+            Line.objects.filter(
+                account_id__in=existing_target_ids,
+                transaction__is_deleted=False,
+            )
+            .values_list("account_id", "transaction__date")
+            .annotate(total=Sum("amount"))
+            .order_by()
+        )
+        for account_id, day, total in aggregated:
+            daily_points[account_id][day] = total or ZERO
+
     account_extra: dict[str, dict] = {}
     for key, group in by_account.items():
         if any(
@@ -571,28 +618,19 @@ def _analyze(
             continue
         account = existing.get(key)
         start = min(row["date_value"] for row in group)
-        current_points: dict[date, Decimal] = defaultdict(lambda: ZERO)
+        current_points: dict[date, Decimal] = (
+            dict(daily_points.get(account.id, {})) if account is not None else {}
+        )
         balance_before = ZERO
         first_movement = None
         if account is not None:
-            for day, amount in Line.objects.filter(
-                account=account, transaction__is_deleted=False
-            ).values_list("transaction__date", "amount"):
-                current_points[day] += amount
-            balance_before = (
-                Line.objects.filter(
-                    account=account,
-                    transaction__date__lt=start,
-                    transaction__is_deleted=False,
-                ).aggregate(total=Sum("amount"))["total"]
-                or ZERO
+            balance_before = sum(
+                (amount for day, amount in current_points.items() if day < start),
+                ZERO,
             )
-            first_movement = (
-                Line.objects.filter(
-                    account=account, transaction__is_deleted=False
-                ).aggregate(first=Min("transaction__date"))["first"]
-            )
+            first_movement = min(current_points) if current_points else None
         current_minimum = running_minimum(current_points)
+        floor = min(ZERO, current_minimum)
 
         combined: dict[date, Decimal] = defaultdict(lambda: ZERO)
         for day, amount in current_points.items():
@@ -600,23 +638,33 @@ def _analyze(
         for row in group:
             combined[row["date_value"]] += _signed(row)
 
-        if running_minimum(combined) >= min(ZERO, current_minimum):
+        if running_minimum(combined) >= floor:
             account_extra[key] = {
                 "balance_before": f"{balance_before:.2f}",
                 "start_date": start.isoformat(),
                 "first_movement": first_movement.isoformat() if first_movement else None,
             }
             continue
-        first_day, running = first_negative_point(combined)
+        # Compare against the account's historical floor: a legacy negative
+        # account may already be below zero before the first new row. The
+        # first date below that floor can be an existing date with no new
+        # rows when the new expenses are dated earlier; in that case the error
+        # goes to the first new expense that contributes to the deficit.
+        first_day, running = _first_point_below(combined, floor)
         day_rows = sorted(
             (row for row in group if row["date_value"] == first_day),
             key=lambda row: row["index"],
         )
         balance = running - sum((_signed(row) for row in day_rows), ZERO)
+        blamed = False
         for row in day_rows:
             before = balance
             balance += _signed(row)
-            if balance >= ZERO:
+            if balance >= floor:
+                continue
+            if _signed(row) > ZERO:
+                # An income improves the balance: keep looking for the
+                # expense row that actually worsens the deficit.
                 continue
             if before >= ZERO:
                 message = (
@@ -629,7 +677,24 @@ def _analyze(
                     f"risultante è {format_money(balance)}."
                 )
             _add_error(row, "insufficient_balance", "amount", message)
+            blamed = True
             break
+        if not blamed:
+            for row in group:
+                if row["date_value"] > first_day:
+                    break
+                if _signed(row) >= ZERO:
+                    continue
+                _add_error(
+                    row,
+                    "insufficient_balance",
+                    "amount",
+                    (
+                        f"Saldo insufficiente: al {first_day:%d-%m-%Y} il "
+                        f"saldo risultante è {format_money(running)}."
+                    ),
+                )
+                break
         account_extra[key] = {
             "balance_before": f"{balance_before:.2f}",
             "start_date": start.isoformat(),
@@ -672,45 +737,56 @@ def _analyze(
                 )
 
     # Overlap warning: the account already has movements in this period.
-    overlaps = []
+    overlap_specs = []
+    overlap_filter = Q()
     for key, group in by_account.items():
         account = existing.get(key)
         if account is None:
             continue
         start = min(row["date_value"] for row in group)
         end = max(row["date_value"] for row in group)
-        count = (
-            Line.objects.filter(
-                account=account,
-                transaction__date__gte=start,
-                transaction__date__lte=end,
-                transaction__is_deleted=False,
-            )
-            .values("transaction_id")
-            .distinct()
-            .count()
+        overlap_specs.append((account, start, end))
+        overlap_filter |= Q(
+            account_id=account.id,
+            transaction__date__gte=start,
+            transaction__date__lte=end,
         )
-        if count:
-            overlaps.append(
-                {
-                    "account": account.name,
-                    "movements": count,
-                    "from": start.isoformat(),
-                    "to": end.isoformat(),
-                }
+    overlaps = []
+    if overlap_specs:
+        overlap_counts = Counter(
+            account_id
+            for account_id, _transaction_id in (
+                Line.objects.filter(
+                    overlap_filter, transaction__is_deleted=False
+                )
+                .values_list("account_id", "transaction_id")
+                .distinct()
+                .order_by()
             )
+        )
+        for account, start, end in overlap_specs:
+            count = overlap_counts[account.id]
+            if count:
+                overlaps.append(
+                    {
+                        "account": account.name,
+                        "movements": count,
+                        "from": start.isoformat(),
+                        "to": end.isoformat(),
+                    }
+                )
 
+    rows_per_account = Counter(row["account_key"] for row in prepared)
     account_entries = []
     for key, name in names.items():
         state, related = states[key]
-        count = sum(1 for row in prepared if row["account_key"] == key)
         entry = {
             "name": related.name if state == "existing" else name,
             "normalized": key,
             "state": state,
             "similar_to": related.name if state == "similar" else None,
             "will_create": state != "existing",
-            "rows": count,
+            "rows": rows_per_account[key],
         }
         entry.update(account_extra.get(key, {}))
         account_entries.append(entry)
@@ -751,7 +827,11 @@ def _analyze(
         key = entry["normalized"]
         group = by_account.get(key, [])
         account = existing.get(key)
-        base = account.balance if account is not None else ZERO
+        base = (
+            sum(daily_points.get(account.id, {}).values(), ZERO)
+            if account is not None
+            else ZERO
+        )
         delta = sum((_signed(row) for row in group), ZERO)
         balances.append(
             {"name": entry["name"], "final_balance": f"{base + delta:.2f}"}
@@ -794,7 +874,7 @@ def _analyze(
         "file_errors": list(file_errors),
         "summary": {
             "rows_total": len(prepared),
-            "rows_ok": sum(1 for row in prepared if not row["errors"]),
+            "rows_ok": len(prepared) - len(row_errors),
             "rows_error": len(row_errors),
             "accounts_to_create": sum(
                 1 for entry in account_entries if entry["will_create"]
@@ -846,6 +926,30 @@ def analyze(
     return payload
 
 
+def _tag_mcp_import(profile: Profile, operations) -> None:
+    """Preserve the AI tag that ``Transaction.save`` adds during MCP calls."""
+    if not operations:
+        return
+    from accounts.mcp_context import current_mcp_token
+
+    token = current_mcp_token()
+    if token is None or token.user_id != profile.user_id:
+        return
+    from .mcp_tags import AI_TAG_NAME
+    from .models import Tag
+
+    tag, _created = Tag.objects.get_or_create(profile=profile, name=AI_TAG_NAME)
+    through = Transaction.tags.through
+    through.objects.bulk_create(
+        [
+            through(transaction_id=operation.pk, tag_id=tag.pk)
+            for operation in operations
+            if operation.pk is not None
+        ],
+        ignore_conflicts=True,
+    )
+
+
 def confirm(
     rows: list[dict],
     profile: Profile,
@@ -887,43 +991,97 @@ def confirm(
             accounts[entry["normalized"]] = account
             created.append(account.name)
 
-        # BUG-074: lock target accounts before the balance assertion so
-        # a concurrent import/write cannot slip between check and write.
-        lock_container_rows(accounts=list(accounts.values()))
+        # BUG-074: lock only the target accounts before the balance assertion
+        # so a concurrent import/write cannot slip between check and write.
+        target_keys = {item["account_key"] for item in plan}
+        lock_container_rows(
+            accounts=[accounts[key] for key in sorted(target_keys)]
+        )
         proposed = [
             (accounts[item["account_key"]], item["amount"] * (-1 if item["kind"] == "expense" else 1), item["date"])
             for item in plan
         ]
         assert_accounts_non_negative(proposed)
 
-        for item in plan:
-            operation = Transaction.objects.create(
+        defaults = ensure_default_categories(profile)
+        category_by_name: dict[str, Category] = {}
+        for category in Category.objects.filter(profile=profile).order_by("id"):
+            category_by_name.setdefault(category.name.casefold(), category)
+        default_category = defaults.get(DEFAULT_CATEGORY_NAME)
+        if default_category is None:
+            default_category = category_by_name.get(
+                DEFAULT_CATEGORY_NAME.casefold()
+            )
+
+        def resolve_category(text: str) -> Category:
+            wanted = (text or "").strip()
+            if wanted:
+                found = category_by_name.get(wanted.casefold())
+                if found is not None:
+                    return found
+            if default_category is None:
+                raise ValidationError(
+                    {"category": "Nessuna categoria predefinita disponibile."}
+                )
+            return default_category
+
+        operations = [
+            Transaction(
                 profile=profile,
+                uuid=uuid.uuid4(),
                 kind=item["kind"],
                 date=item["date"],
                 time=item["time"],
                 description=item["description"],
                 amount=item["amount"],
-                category=match_category(profile, item.get("category", "")),
+                category=resolve_category(item.get("category", "")),
             )
-            signed = (
-                item["amount"]
-                if item["kind"] in (Transaction.Kind.INCOME, Transaction.Kind.OPENING)
-                else -item["amount"]
-            )
-            Line.objects.create(
-                transaction=operation,
-                account=accounts[item["account_key"]],
-                amount=signed,
-                role=Line.Role.PRINCIPAL,
-            )
+            for item in plan
+        ]
+        Transaction.objects.bulk_create(operations)
+        _tag_mcp_import(profile, operations)
 
+        Line.objects.bulk_create(
+            [
+                Line(
+                    transaction=operation,
+                    account=accounts[item["account_key"]],
+                    amount=(
+                        item["amount"]
+                        if item["kind"]
+                        in (Transaction.Kind.INCOME, Transaction.Kind.OPENING)
+                        else -item["amount"]
+                    ),
+                    role=Line.Role.PRINCIPAL,
+                )
+                for item, operation in zip(plan, operations)
+            ]
+        )
+
+    entry_accounts = [
+        accounts[entry["normalized"]] for entry in payload["accounts"]
+    ]
+    entry_ids = [account.pk for account in entry_accounts]
+    account_totals: dict[int, Decimal] = {}
+    if entry_ids:
+        account_totals = {
+            row["account_id"]: row["total"]
+            for row in (
+                Line.objects.filter(
+                    account_id__in=entry_ids,
+                    transaction__is_deleted=False,
+                )
+                .values("account_id")
+                .annotate(total=Sum("amount"))
+                .order_by()
+            )
+        }
     balances = [
         {
-            "name": accounts[entry["normalized"]].name,
-            "balance": f"{accounts[entry['normalized']].balance:.2f}",
+            "name": account.name,
+            "balance": f"{account_totals.get(account.pk, ZERO):.2f}",
         }
-        for entry in payload["accounts"]
+        for account in entry_accounts
     ]
     balances.sort(key=lambda item: item["name"].casefold())
     return {
