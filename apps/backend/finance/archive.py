@@ -56,8 +56,8 @@ from .models import (
     ensure_default_categories,
 )
 
-SCHEMA = 6
-SUPPORTED_SCHEMAS = {1, 2, 3, 4, 5, 6}
+SCHEMA = 7
+SUPPORTED_SCHEMAS = {1, 2, 3, 4, 5, 6, 7}
 DEFAULT_MOVEMENT_TIME = time(12, 0)
 PROFILE_NAME = "profilo.json"
 UUID_NAMESPACE = uuid.UUID("6b6e4c7e-2f1a-4f3e-9d6f-7c3f0a2b9d11")
@@ -252,6 +252,14 @@ SCHEMA6_CSV_HEADERS = {
     **SCHEMA5_CSV_HEADERS,
     "conti.csv": SCHEMA5_CSV_HEADERS["conti.csv"] + ("colore",),
 }
+# Schema 7 (BE-DATA-04): stato eliminato dei salvadanai referenziati da righe
+# attive (es. trasferimento di chiusura) e riferimento alla transazione di
+# chiusura, per ripristinarli nel cestino senza perderne saldo e storico.
+SCHEMA7_CSV_HEADERS = {
+    **SCHEMA6_CSV_HEADERS,
+    "salvadanai.csv": SCHEMA6_CSV_HEADERS["salvadanai.csv"]
+    + ("eliminato", "eliminato_il", "transazione_chiusura_uuid"),
+}
 SCHEMA1_CSV = frozenset(
     {"conti.csv", "salvadanai.csv", "movimenti.csv", "righe.csv"}
 )
@@ -269,6 +277,7 @@ SCHEMA3_CSV = frozenset(CSV_HEADERS)
 SCHEMA4_CSV = frozenset(SCHEMA4_CSV_HEADERS)
 SCHEMA5_CSV = frozenset(SCHEMA5_CSV_HEADERS)
 SCHEMA6_CSV = frozenset(SCHEMA6_CSV_HEADERS)
+SCHEMA7_CSV = frozenset(SCHEMA7_CSV_HEADERS)
 INVESTMENT_CSV = ("posizioni.csv", "operazioni_investimenti.csv")
 ARCHIVE_NAMES_BY_SCHEMA = {
     1: SCHEMA1_CSV | {MANIFEST_NAME},
@@ -277,6 +286,7 @@ ARCHIVE_NAMES_BY_SCHEMA = {
     4: SCHEMA4_CSV | {PROFILE_NAME, MANIFEST_NAME},
     5: SCHEMA5_CSV | {PROFILE_NAME, MANIFEST_NAME},
     6: SCHEMA6_CSV | {PROFILE_NAME, MANIFEST_NAME},
+    7: SCHEMA7_CSV | {PROFILE_NAME, MANIFEST_NAME},
 }
 
 
@@ -572,7 +582,7 @@ def build_archive(profile: Profile) -> bytes:
         )
         savings = list(
             SavingsAccount.objects.filter(profile=profile)
-            .select_related("backing_account")
+            .select_related("backing_account", "closing_transaction")
             .order_by("id")
         )
         transactions = list(
@@ -612,7 +622,7 @@ def build_archive(profile: Profile) -> bytes:
                     profile=profile,
                     is_deleted=True,
                     id__in=referenced_savings_ids,
-                ).select_related("backing_account")
+                ).select_related("backing_account", "closing_transaction")
             )
             if trashed_referenced:
                 savings = sorted(
@@ -643,6 +653,7 @@ def build_archive(profile: Profile) -> bytes:
 
     account_names = {account.id: account.name for account in accounts}
     savings_names = {entry.id: entry.name for entry in savings}
+    exported_transaction_uuids = {operation.uuid for operation in transactions}
 
     account_rows = [
         [
@@ -660,18 +671,31 @@ def build_archive(profile: Profile) -> bytes:
         ]
         for account in accounts
     ]
-    savings_rows = [
-        [
-            entry.id,
-            sanitize_csv_text(entry.name),
-            entry.backing_account_id,
-            sanitize_csv_text(entry.backing_account.name),
-            _iso(entry.created_at),
-            _iso(entry.updated_at),
-            str(entry.uuid),
-        ]
-        for entry in savings
-    ]
+    savings_rows = []
+    for entry in savings:
+        closing_uuid = ""
+        if (
+            entry.is_deleted
+            and entry.closing_transaction_id is not None
+            and entry.closing_transaction is not None
+            and not entry.closing_transaction.is_deleted
+            and entry.closing_transaction.uuid in exported_transaction_uuids
+        ):
+            closing_uuid = str(entry.closing_transaction.uuid)
+        savings_rows.append(
+            [
+                entry.id,
+                sanitize_csv_text(entry.name),
+                entry.backing_account_id,
+                sanitize_csv_text(entry.backing_account.name),
+                _iso(entry.created_at),
+                _iso(entry.updated_at),
+                str(entry.uuid),
+                "1" if entry.is_deleted else "0",
+                _iso(entry.deleted_at) if entry.is_deleted else "",
+                closing_uuid,
+            ]
+        )
     transaction_rows = [
         [
             operation.id,
@@ -759,18 +783,18 @@ def build_archive(profile: Profile) -> bytes:
     automation_rows = _automation_rows(automations)
     execution_rows = _execution_rows(executions)
     files = {
-        "conti.csv": _csv_bytes(SCHEMA6_CSV_HEADERS["conti.csv"], account_rows),
+        "conti.csv": _csv_bytes(SCHEMA7_CSV_HEADERS["conti.csv"], account_rows),
         "salvadanai.csv": _csv_bytes(
-            SCHEMA6_CSV_HEADERS["salvadanai.csv"], savings_rows
+            SCHEMA7_CSV_HEADERS["salvadanai.csv"], savings_rows
         ),
         "movimenti.csv": _csv_bytes(
-            SCHEMA6_CSV_HEADERS["movimenti.csv"], transaction_rows
+            SCHEMA7_CSV_HEADERS["movimenti.csv"], transaction_rows
         ),
         "righe.csv": _csv_bytes(LINE_HEADER, line_rows),
         "categorie.csv": _csv_bytes(
-            SCHEMA6_CSV_HEADERS["categorie.csv"], category_rows
+            SCHEMA7_CSV_HEADERS["categorie.csv"], category_rows
         ),
-        "tag.csv": _csv_bytes(SCHEMA6_CSV_HEADERS["tag.csv"], tag_rows),
+        "tag.csv": _csv_bytes(SCHEMA7_CSV_HEADERS["tag.csv"], tag_rows),
         "movimento_tag.csv": _csv_bytes(MOVTAG_HEADER, movtag_rows),
         "automazioni.csv": _csv_bytes(AUTOMATION_HEADER, automation_rows),
         "esecuzioni_automazioni.csv": _csv_bytes(
@@ -796,7 +820,7 @@ def build_archive(profile: Profile) -> bytes:
             "righe": counts[name.removesuffix(".csv")],
             "sha256": hashlib.sha256(files[name]).hexdigest(),
         }
-        for name in SCHEMA6_CSV_HEADERS
+        for name in SCHEMA7_CSV_HEADERS
     }
     profile_bytes = json.dumps(
         _profile_payload(profile), ensure_ascii=False, indent=2
@@ -845,12 +869,14 @@ def build_archive(profile: Profile) -> bytes:
             "profilo (senza tema) e cestino escluso.",
             "Schema 5: ora dei movimenti (HH:MM) e icona delle categorie.",
             "Schema 6: colore decorativo dei conti.",
+            "Schema 7: stato eliminato dei salvadanai referenziati da righe "
+            "attive, data di eliminazione e transazione di chiusura.",
         ],
     }
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in SCHEMA6_CSV_HEADERS:
+        for name in SCHEMA7_CSV_HEADERS:
             archive.writestr(name, files[name])
         archive.writestr(PROFILE_NAME, profile_bytes)
         archive.writestr(
@@ -968,6 +994,8 @@ def _parse_bool(value: str, where: str) -> bool:
 def _csv_rows(contents: dict[str, bytes], name: str, schema: int) -> list[list[str]]:
     if name == "movimenti.csv" and schema < 3:
         header = TRANSACTION_HEADER
+    elif schema >= 7:
+        header = SCHEMA7_CSV_HEADERS[name]
     elif schema >= 6:
         header = SCHEMA6_CSV_HEADERS[name]
     elif schema >= 5:
@@ -1010,8 +1038,8 @@ def _read_zip(raw: bytes) -> dict[str, bytes]:
             or len(names) != len(set(names))
         ):
             _fail(
-                "L'archivio deve contenere i CSV del formato 1, 2, 3, 4 o 5, "
-                "con manifest.json."
+                "L'archivio deve contenere i CSV di un formato supportato "
+                "(1-7), con manifest.json."
             )
         if any(
             info.is_dir() or "/" in info.filename or "\\" in info.filename
@@ -1134,7 +1162,8 @@ def _parse_accounts(rows: list[list[str]], schema: int = 3) -> list[dict]:
 def _parse_savings(rows: list[list[str]], schema: int = 3) -> list[dict]:
     result = []
     seen: set[int] = set()
-    expected = len(SAVINGS_HEADER) + (1 if schema >= 4 else 0)
+    base_len = len(SAVINGS_HEADER) + (1 if schema >= 4 else 0)
+    expected = base_len + (3 if schema >= 7 else 0)
     for number, row in enumerate(rows, start=2):
         where = f"salvadanai.csv, riga {number}"
         if len(row) != expected:
@@ -1146,14 +1175,39 @@ def _parse_savings(rows: list[list[str]], schema: int = 3) -> list[dict]:
         name = restore_csv_text(row[1].strip())
         if not name or len(name) > 100:
             _fail(f"{where}: nome del salvadanaio non valido.")
-        result.append(
-            {
-                "id": savings_id,
-                "name": name,
-                "backing_account_id": _parse_int(row[2], where),
-                "uuid": _parse_uuid(row[-1], where) if schema >= 4 else None,
-            }
-        )
+        entry = {
+            "id": savings_id,
+            "name": name,
+            "backing_account_id": _parse_int(row[2], where),
+            "uuid": _parse_uuid(row[6], where) if schema >= 4 else None,
+            "is_deleted": False,
+            "deleted_at": None,
+            "closing_transaction_uuid": None,
+        }
+        if schema >= 7:
+            deleted = _parse_bool(row[7], where)
+            deleted_at = (
+                _parse_datetime(row[8], where) if row[8].strip() else None
+            )
+            closing_uuid = (
+                _parse_uuid(row[9], where) if row[9].strip() else None
+            )
+            if deleted and deleted_at is None:
+                _fail(f"{where}: data di eliminazione mancante.")
+            if not deleted and (deleted_at is not None or closing_uuid is not None):
+                _fail(
+                    f"{where}: stato di eliminazione incoerente con data o "
+                    "transazione di chiusura."
+                )
+            if closing_uuid is not None and not deleted:
+                _fail(
+                    f"{where}: un salvadanaio attivo non può avere una "
+                    "transazione di chiusura."
+                )
+            entry["is_deleted"] = deleted
+            entry["deleted_at"] = deleted_at
+            entry["closing_transaction_uuid"] = closing_uuid
+        result.append(entry)
     return result
 
 
@@ -2076,6 +2130,38 @@ def _validate(
                     "indica un movimento inesistente."
                 )
 
+    if schema >= 7:
+        transactions_by_uuid = {
+            entry["uuid"]: entry for entry in transactions if entry.get("uuid")
+        }
+        closing_uuids: set[uuid.UUID] = set()
+        for entry in savings:
+            closing_uuid = entry.get("closing_transaction_uuid")
+            if closing_uuid is None:
+                continue
+            if not entry.get("is_deleted"):
+                _fail(
+                    f"salvadanai.csv: il salvadanaio «{entry['name']}» ha una "
+                    "transazione di chiusura ma non è eliminato."
+                )
+            if closing_uuid in closing_uuids:
+                _fail(
+                    "salvadanai.csv: la transazione di chiusura "
+                    f"{closing_uuid} è collegata a più salvadanai."
+                )
+            closing_uuids.add(closing_uuid)
+            closing_entry = transactions_by_uuid.get(closing_uuid)
+            if closing_entry is None:
+                _fail(
+                    f"salvadanai.csv: il salvadanaio «{entry['name']}» indica "
+                    "una transazione di chiusura inesistente."
+                )
+            if closing_entry["kind"] != Transaction.Kind.TRANSFER:
+                _fail(
+                    f"salvadanai.csv: la transazione di chiusura del "
+                    f"salvadanaio «{entry['name']}» non è un trasferimento."
+                )
+
     counts = manifest.get("conteggi")
     expected_counts = {
         "conti": len(accounts),
@@ -2232,6 +2318,7 @@ def _parse_archive(raw: bytes):
         4: SCHEMA4_CSV,
         5: SCHEMA5_CSV,
         6: SCHEMA6_CSV,
+        7: SCHEMA7_CSV,
     }[schema]
     expected_names = ARCHIVE_NAMES_BY_SCHEMA[schema]
     if set(contents) != expected_names:
@@ -2643,6 +2730,9 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
                 uuid=_entity_uuid(profile, "savings", entry["id"], entry.get("uuid"), SavingsAccount),
                 name=entry["name"],
                 backing_account=account_map[entry["backing_account_id"]],
+                is_deleted=entry.get("is_deleted", False),
+                deleted_at=entry.get("deleted_at"),
+                deleted_by=None,
             )
             for entry in savings
         ]
@@ -2729,6 +2819,23 @@ def restore_archive(raw: bytes, profile: Profile) -> dict:
             for entry, operation in zip(transactions, transaction_objects)
             if entry.get("uuid")
         }
+        closing_savings = []
+        for entry, savings_object in zip(savings, savings_objects):
+            closing_uuid = entry.get("closing_transaction_uuid")
+            if closing_uuid is None:
+                continue
+            closing_transaction = transaction_by_uuid.get(closing_uuid)
+            if closing_transaction is None:
+                _fail(
+                    f"salvadanai.csv: il salvadanaio «{entry['name']}» indica "
+                    "una transazione di chiusura inesistente."
+                )
+            savings_object.closing_transaction = closing_transaction
+            closing_savings.append(savings_object)
+        if closing_savings:
+            SavingsAccount.all_objects.bulk_update(
+                closing_savings, ["closing_transaction"]
+            )
 
         automation_objects = [
             Automation(

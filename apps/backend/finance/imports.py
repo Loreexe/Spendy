@@ -30,11 +30,13 @@ from .models import (
     Category,
     Line,
     Profile,
+    SavingsAccount,
     Transaction,
     ensure_default_categories,
 )
 from .services import (
     assert_accounts_non_negative,
+    assert_savings_non_negative,
     format_money,
     lock_container_rows,
     running_minimum,
@@ -366,6 +368,7 @@ def _prepare_row(index: int, source: dict, date_format: str, decimal_separator: 
         "time_value": None,
         "amount_value": None,
         "account_key": "",
+        "target_type": "account",
     }
     if row_number_error:
         _add_error(
@@ -468,17 +471,34 @@ def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
             date__lte=end,
         )
         .values_list(
+            "id",
             "date",
             "description",
             "lines__amount",
             "lines__role",
             "lines__account__name",
+            "lines__savings__name",
         )
         .order_by()
     )
-    for day, description, amount, role, account_name in queryset:
-        if account_name is None or amount is None:
+    transactions: dict[int, tuple[date, str]] = {}
+    net_by_target: dict[tuple[int, str], Decimal] = defaultdict(lambda: ZERO)
+    for (
+        transaction_id,
+        day,
+        description,
+        amount,
+        role,
+        account_name,
+        savings_name,
+    ) in queryset:
+        if amount is None:
             continue
+        target_name = account_name or savings_name
+        if target_name is None:
+            continue
+        transactions[transaction_id] = (day, description)
+        normalized_target = normalize_name(target_name)
         if role in {
             Line.Role.PRINCIPAL,
             Line.Role.TRANSFER_OUT,
@@ -489,9 +509,26 @@ def _database_keys(profile: Profile, start: date, end: date) -> set[tuple]:
                     day.isoformat(),
                     f"{amount:.2f}",
                     normalize_name(description),
-                    normalize_name(account_name),
+                    normalized_target,
                 )
             )
+        net_by_target[(transaction_id, normalized_target)] += amount
+    # The CSV export aggregates each transaction per container (account or
+    # savings), including the technical line of a savings expense: compare
+    # those net rows too so a partial savings expense is recognised on
+    # re-import instead of being duplicated.
+    for (transaction_id, normalized_target), total in net_by_target.items():
+        if total == ZERO:
+            continue
+        day, description = transactions[transaction_id]
+        keys.add(
+            (
+                day.isoformat(),
+                f"{total:.2f}",
+                normalize_name(description),
+                normalized_target,
+            )
+        )
     return keys
 
 
@@ -528,27 +565,49 @@ def _analyze(
     ]
     accounts = list(Account.objects.filter(profile=profile))
     existing = {normalize_name(account.name): account for account in accounts}
+    savings_accounts = list(
+        SavingsAccount.all_objects.filter(profile=profile).select_related(
+            "backing_account"
+        )
+    )
+    savings_by_name = {
+        normalize_name(savings.name): savings for savings in savings_accounts
+    }
 
     names: dict[str, str] = {}
     for row in prepared:
         if row["account_key"]:
             names.setdefault(row["account_key"], row["account"])
 
-    states: dict[str, tuple[str, Account | None]] = {}
+    states: dict[str, tuple[str, object | None]] = {}
     for key in names:
         if key in existing:
             states[key] = ("existing", existing[key])
+        elif key in savings_by_name:
+            states[key] = ("savings", savings_by_name[key])
         else:
             similar = _similar_account(key, existing)
             states[key] = ("similar", similar) if similar else ("new", None)
 
     for row in prepared:
-        if row["account_key"] in states and states[row["account_key"]][0] == "similar":
+        state, related = states.get(row["account_key"], ("new", None))
+        if state == "savings":
+            row["target_type"] = "savings"
+            if related.is_deleted:
+                _add_error(
+                    row,
+                    "savings_deleted",
+                    "account",
+                    f"Il salvadanaio «{related.name}» è nel cestino: "
+                    "ripristinalo prima di importare.",
+                )
+                row["valid"] = False
+        elif state == "similar":
             _add_warning(
                 row,
                 "similar_account",
                 f"Il conto «{row['account']}» assomiglia a "
-                f"«{states[row['account_key']][1].name}»: verifica il nome.",
+                f"«{related.name}»: verifica il nome.",
             )
 
     by_account: dict[str, list[dict]] = defaultdict(list)
@@ -563,6 +622,8 @@ def _analyze(
         group.sort(key=lambda row: (row["date_value"], row["index"]))
         for row in group:
             row["kind"] = "expense" if row["amount_value"] > ZERO else "income"
+        if states[key][0] == "savings":
+            continue
         if key in existing:
             continue
         earliest = group[0]["date_value"]
@@ -607,6 +668,24 @@ def _analyze(
         )
         for account_id, day, total in aggregated:
             daily_points[account_id][day] = total or ZERO
+    existing_savings_ids = [
+        states[key][1].id
+        for key in names
+        if states[key][0] == "savings" and not states[key][1].is_deleted
+    ]
+    daily_savings_points: dict[int, dict[date, Decimal]] = defaultdict(dict)
+    if existing_savings_ids:
+        aggregated = (
+            Line.objects.filter(
+                savings_id__in=existing_savings_ids,
+                transaction__is_deleted=False,
+            )
+            .values_list("savings_id", "transaction__date")
+            .annotate(total=Sum("amount"))
+            .order_by()
+        )
+        for savings_id, day, total in aggregated:
+            daily_savings_points[savings_id][day] = total or ZERO
 
     account_extra: dict[str, dict] = {}
     for key, group in by_account.items():
@@ -616,14 +695,23 @@ def _analyze(
             for error in row["errors"]
         ):
             continue
-        account = existing.get(key)
+        state, related = states[key]
+        if state == "savings":
+            target = related
+            current_points: dict[date, Decimal] = dict(
+                daily_savings_points.get(target.id, {})
+            )
+        else:
+            target = existing.get(key)
+            current_points = (
+                dict(daily_points.get(target.id, {}))
+                if target is not None
+                else {}
+            )
         start = min(row["date_value"] for row in group)
-        current_points: dict[date, Decimal] = (
-            dict(daily_points.get(account.id, {})) if account is not None else {}
-        )
         balance_before = ZERO
         first_movement = None
-        if account is not None:
+        if target is not None:
             balance_before = sum(
                 (amount for day, amount in current_points.items() if day < start),
                 ZERO,
@@ -780,14 +868,26 @@ def _analyze(
     account_entries = []
     for key, name in names.items():
         state, related = states[key]
-        entry = {
-            "name": related.name if state == "existing" else name,
-            "normalized": key,
-            "state": state,
-            "similar_to": related.name if state == "similar" else None,
-            "will_create": state != "existing",
-            "rows": rows_per_account[key],
-        }
+        if state == "savings":
+            entry = {
+                "name": related.name,
+                "normalized": key,
+                "state": "existing",
+                "similar_to": None,
+                "will_create": False,
+                "rows": rows_per_account[key],
+                "target_type": "savings",
+            }
+        else:
+            entry = {
+                "name": related.name if state == "existing" else name,
+                "normalized": key,
+                "state": state,
+                "similar_to": related.name if state == "similar" else None,
+                "will_create": state != "existing",
+                "rows": rows_per_account[key],
+                "target_type": "account",
+            }
         entry.update(account_extra.get(key, {}))
         account_entries.append(entry)
     account_entries.sort(key=lambda entry: entry["name"].casefold())
@@ -826,12 +926,16 @@ def _analyze(
     for entry in account_entries:
         key = entry["normalized"]
         group = by_account.get(key, [])
-        account = existing.get(key)
-        base = (
-            sum(daily_points.get(account.id, {}).values(), ZERO)
-            if account is not None
-            else ZERO
-        )
+        state, related = states[key]
+        if state == "savings":
+            base = sum(daily_savings_points.get(related.id, {}).values(), ZERO)
+        else:
+            account = existing.get(key)
+            base = (
+                sum(daily_points.get(account.id, {}).values(), ZERO)
+                if account is not None
+                else ZERO
+            )
         delta = sum((_signed(row) for row in group), ZERO)
         balances.append(
             {"name": entry["name"], "final_balance": f"{base + delta:.2f}"}
@@ -893,6 +997,7 @@ def _analyze(
     plan = [
         {
             "account_key": row["account_key"],
+            "target_type": row["target_type"],
             "kind": row["kind"],
             "amount": abs(row["amount_value"]),
             "date": row["date_value"],
@@ -991,17 +1096,72 @@ def confirm(
             accounts[entry["normalized"]] = account
             created.append(account.name)
 
-        # BUG-074: lock only the target accounts before the balance assertion
-        # so a concurrent import/write cannot slip between check and write.
-        target_keys = {item["account_key"] for item in plan}
+        savings = {
+            normalize_name(savings_account.name): savings_account
+            for savings_account in SavingsAccount.objects.filter(
+                profile=profile
+            ).select_related("backing_account")
+        }
+        savings_target_keys = sorted(
+            {
+                item["account_key"]
+                for item in plan
+                if item.get("target_type") == "savings"
+            }
+        )
+        for key in savings_target_keys:
+            if key not in savings:
+                raise ValidationError(
+                    {
+                        "rows": (
+                            "Un salvadanaio indicato nelle righe non esiste "
+                            "più o è nel cestino."
+                        )
+                    }
+                )
+        account_target_keys = sorted(
+            {
+                item["account_key"]
+                for item in plan
+                if item.get("target_type", "account") == "account"
+            }
+        )
+        savings_targets = [savings[key] for key in savings_target_keys]
+        # BUG-074: lock only the target containers before the balance
+        # assertions so a concurrent import/write cannot slip between check
+        # and write.
         lock_container_rows(
-            accounts=[accounts[key] for key in sorted(target_keys)]
+            accounts=[
+                *(accounts[key] for key in account_target_keys),
+                *(target.backing_account for target in savings_targets),
+            ],
+            savings=savings_targets,
         )
         proposed = [
-            (accounts[item["account_key"]], item["amount"] * (-1 if item["kind"] == "expense" else 1), item["date"])
+            (
+                accounts[item["account_key"]],
+                item["amount"] * (-1 if item["kind"] == "expense" else 1),
+                item["date"],
+            )
             for item in plan
+            if item.get("target_type", "account") == "account"
         ]
         assert_accounts_non_negative(proposed)
+        savings_deltas: dict[int, Decimal] = defaultdict(lambda: ZERO)
+        savings_objects_by_id = {
+            target.id: target for target in savings_targets
+        }
+        for item in plan:
+            if item.get("target_type") != "savings":
+                continue
+            target = savings[item["account_key"]]
+            savings_deltas[target.id] += item["amount"] * (
+                -1 if item["kind"] == "expense" else 1
+            )
+        for savings_id, delta in savings_deltas.items():
+            assert_savings_non_negative(
+                savings_objects_by_id[savings_id], delta=delta
+            )
 
         defaults = ensure_default_categories(profile)
         category_by_name: dict[str, Category] = {}
@@ -1041,34 +1201,85 @@ def confirm(
         Transaction.objects.bulk_create(operations)
         _tag_mcp_import(profile, operations)
 
-        Line.objects.bulk_create(
-            [
-                Line(
-                    transaction=operation,
-                    account=accounts[item["account_key"]],
-                    amount=(
-                        item["amount"]
-                        if item["kind"]
-                        in (Transaction.Kind.INCOME, Transaction.Kind.OPENING)
-                        else -item["amount"]
-                    ),
-                    role=Line.Role.PRINCIPAL,
+        line_objects: list[Line] = []
+        for item, operation in zip(plan, operations):
+            if item.get("target_type") == "savings":
+                target = savings[item["account_key"]]
+                if item["kind"] == Transaction.Kind.EXPENSE:
+                    # Spesa dal salvadanaio: stessa struttura a tre righe
+                    # creata dal serializer (salvadanaio, copertura tecnica
+                    # sul conto di appoggio e riga principale sul conto).
+                    line_objects.extend(
+                        [
+                            Line(
+                                transaction=operation,
+                                savings=target,
+                                amount=-item["amount"],
+                                role=Line.Role.PRINCIPAL,
+                            ),
+                            Line(
+                                transaction=operation,
+                                account=target.backing_account,
+                                amount=item["amount"],
+                                role=Line.Role.TECHNICAL,
+                            ),
+                            Line(
+                                transaction=operation,
+                                account=target.backing_account,
+                                amount=-item["amount"],
+                                role=Line.Role.PRINCIPAL,
+                            ),
+                        ]
+                    )
+                else:
+                    line_objects.append(
+                        Line(
+                            transaction=operation,
+                            savings=target,
+                            amount=item["amount"],
+                            role=Line.Role.PRINCIPAL,
+                        )
+                    )
+            else:
+                line_objects.append(
+                    Line(
+                        transaction=operation,
+                        account=accounts[item["account_key"]],
+                        amount=(
+                            item["amount"]
+                            if item["kind"]
+                            in (
+                                Transaction.Kind.INCOME,
+                                Transaction.Kind.OPENING,
+                            )
+                            else -item["amount"]
+                        ),
+                        role=Line.Role.PRINCIPAL,
+                    )
                 )
-                for item, operation in zip(plan, operations)
-            ]
-        )
+        Line.objects.bulk_create(line_objects)
 
-    entry_accounts = [
-        accounts[entry["normalized"]] for entry in payload["accounts"]
+    entry_targets: list[tuple[object, str]] = []
+    for entry in payload["accounts"]:
+        key = entry["normalized"]
+        if entry.get("target_type") == "savings":
+            if key in savings:
+                entry_targets.append((savings[key], "savings"))
+        else:
+            entry_targets.append((accounts[key], "account"))
+    entry_account_ids = [
+        target.pk for target, kind in entry_targets if kind == "account"
     ]
-    entry_ids = [account.pk for account in entry_accounts]
+    entry_savings_ids = [
+        target.pk for target, kind in entry_targets if kind == "savings"
+    ]
     account_totals: dict[int, Decimal] = {}
-    if entry_ids:
+    if entry_account_ids:
         account_totals = {
             row["account_id"]: row["total"]
             for row in (
                 Line.objects.filter(
-                    account_id__in=entry_ids,
+                    account_id__in=entry_account_ids,
                     transaction__is_deleted=False,
                 )
                 .values("account_id")
@@ -1076,12 +1287,26 @@ def confirm(
                 .order_by()
             )
         }
+    savings_totals: dict[int, Decimal] = {}
+    if entry_savings_ids:
+        savings_totals = {
+            row["savings_id"]: row["total"]
+            for row in (
+                Line.objects.filter(
+                    savings_id__in=entry_savings_ids,
+                    transaction__is_deleted=False,
+                )
+                .values("savings_id")
+                .annotate(total=Sum("amount"))
+                .order_by()
+            )
+        }
     balances = [
         {
-            "name": account.name,
-            "balance": f"{account_totals.get(account.pk, ZERO):.2f}",
+            "name": target.name,
+            "balance": f"{(account_totals if kind == 'account' else savings_totals).get(target.pk, ZERO):.2f}",
         }
-        for account in entry_accounts
+        for target, kind in entry_targets
     ]
     balances.sort(key=lambda item: item["name"].casefold())
     return {

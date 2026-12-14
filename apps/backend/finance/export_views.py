@@ -2,8 +2,9 @@
 
 The file uses the same columns and sign convention as the import, so it can be
 opened in a spreadsheet and re-imported where the model allows it. Transfers
-are exported as one row per account (the two sides), savings movements only
-through their account side.
+and savings movements are exported as one row per container side, including
+the savings side named after the savings container (BUG-061); the CSV import
+resolves those names back to the profile's savings accounts.
 """
 import csv
 import io

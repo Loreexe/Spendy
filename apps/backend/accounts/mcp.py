@@ -89,8 +89,6 @@ OPERATIONS: tuple[McpOperation, ...] = (
     McpOperation("import.template", "Import/Export", "Scarica template CSV", "finance-import-template", "GET", "read"),
     McpOperation("import.analyze", "Import/Export", "Analizza CSV", "finance-import-analyze", "POST", "read"),
     McpOperation("import.confirm", "Import/Export", "Conferma import CSV", "finance-import-confirm", "POST", "write"),
-    McpOperation("import.archive_analyze", "Import/Export", "Analizza archivio", "finance-import-archive-analyze", "POST", "read"),
-    McpOperation("import.archive_confirm", "Import/Export", "Conferma import archivio", "finance-import-archive-confirm", "POST", "write"),
 )
 
 BY_ID = {operation.id: operation for operation in OPERATIONS}

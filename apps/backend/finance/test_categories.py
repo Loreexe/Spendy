@@ -691,7 +691,7 @@ class ArchiveCategoryTests(FinanceTestBase):
         manifest_names = json.loads(
             self.unpack(self.export_bytes())["manifest.json"].decode("utf-8")
         )
-        self.assertEqual(manifest_names["schema"], 6)
+        self.assertEqual(manifest_names["schema"], 7)
 
     def test_schema2_restore_assigns_default_category(self):
         import csv as csv_module
@@ -729,9 +729,17 @@ class ArchiveCategoryTests(FinanceTestBase):
                     delimiter=";",
                 )
             )
-            # conti.csv allo schema 6 ha anche ``colore`` in coda.
+            # conti.csv ha ``colore``+UUID in coda; salvadanai.csv ha
+            # UUID + stato eliminato/chiusura dello schema 7.
             stripped = [
-                row[:-2] if name == "conti.csv" else row[:-1] for row in rows
+                (
+                    row[:-2]
+                    if name == "conti.csv"
+                    else row[:-4]
+                    if name == "salvadanai.csv"
+                    else row[:-1]
+                )
+                for row in rows
             ]
             buffer = io.StringIO()
             writer = csv_module.writer(

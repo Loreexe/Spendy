@@ -132,11 +132,19 @@ class ArchiveTestBase(FinanceTestBase):
             del contents[name]
             manifest["file"].pop(name, None)
             manifest["conteggi"].pop(name[:-4], None)
-        # Rimuove UUID (schema 4) e colore (schema 6) per tornare allo schema 1.
+        # Rimuove UUID (schema 4), colore (schema 6) e stato eliminato dei
+        # salvadanai (schema 7) per tornare allo schema 1.
         for name in ("conti.csv", "salvadanai.csv", "movimenti.csv"):
             rows = self.csv_rows(contents, name)
             stripped = [
-                row[:-2] if name == "conti.csv" else row[:-1] for row in rows
+                (
+                    row[:-2]
+                    if name == "conti.csv"
+                    else row[:-4]
+                    if name == "salvadanai.csv"
+                    else row[:-1]
+                )
+                for row in rows
             ]
             buffer = io.StringIO()
             writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
@@ -169,12 +177,21 @@ class ArchiveTestBase(FinanceTestBase):
         return self.repack(contents)
 
     def as_schema4(self, content):
-        """Downgrade uno schema 6 togliendo ``ora``, ``icona`` e ``colore``."""
+        """Downgrade uno schema 7 togliendo ``ora``, ``icona``, ``colore`` e
+        lo stato eliminato dei salvadanai."""
         contents = self.unpack(content)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        for name in ("movimenti.csv", "categorie.csv", "conti.csv"):
+        for name in (
+            "movimenti.csv",
+            "categorie.csv",
+            "conti.csv",
+            "salvadanai.csv",
+        ):
             rows = self.csv_rows(contents, name)
-            stripped = [row[:-1] for row in rows]
+            stripped = [
+                row[:-3] if name == "salvadanai.csv" else row[:-1]
+                for row in rows
+            ]
             buffer = io.StringIO()
             writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
             writer.writerows(stripped)
@@ -328,7 +345,7 @@ class ArchiveExportTests(ArchiveTestBase):
         self.make_data()
         contents = self.unpack(self.export_archive().content)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        self.assertEqual(manifest["schema"], 6)
+        self.assertEqual(manifest["schema"], 7)
         self.assertIn("Schema 5", " ".join(manifest["note"]))
 
         categories = self.csv_rows(contents, "categorie.csv")
@@ -398,7 +415,7 @@ class ArchiveExportTests(ArchiveTestBase):
         self.make_data()
         contents = self.unpack(self.export_archive().content)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        self.assertEqual(manifest["schema"], 6)
+        self.assertEqual(manifest["schema"], 7)
         self.assertEqual(manifest["scopo"], "backup-profilo")
         self.assertEqual(manifest["valuta"], "EUR")
         self.assertEqual(
@@ -476,7 +493,7 @@ class ArchiveExportTests(ArchiveTestBase):
         account, _ = self.make_investment_data()
         contents = self.unpack(self.export_archive().content)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        self.assertEqual(manifest["schema"], 6)
+        self.assertEqual(manifest["schema"], 7)
         self.assertEqual(manifest["conteggi"]["posizioni"], 1)
         self.assertEqual(manifest["conteggi"]["operazioni_investimenti"], 4)
         self.assertEqual(manifest["conto_investimenti_id"], account["id"])
@@ -717,7 +734,7 @@ class ArchiveSchema5Tests(ArchiveTestBase):
         archive_bytes = self.export_archive().content
         contents = self.unpack(archive_bytes)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        self.assertEqual(manifest["schema"], 6)
+        self.assertEqual(manifest["schema"], 7)
         self.assertIn("automazioni.csv", contents)
         self.assertIn("esecuzioni_automazioni.csv", contents)
         self.assertIn("profilo.json", contents)
@@ -793,7 +810,7 @@ class ArchiveSchema5RestoreTests(ArchiveTestBase):
         content = self.export_archive().content
         contents = self.unpack(content)
         manifest = json.loads(contents["manifest.json"].decode("utf-8"))
-        self.assertEqual(manifest["schema"], 6)
+        self.assertEqual(manifest["schema"], 7)
 
         movements = self.csv_rows(contents, "movimenti.csv")
         movement_columns = {
