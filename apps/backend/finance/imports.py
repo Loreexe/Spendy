@@ -14,6 +14,7 @@ from collections import defaultdict
 from datetime import date, datetime, time
 from decimal import Decimal
 from difflib import SequenceMatcher
+from itertools import islice
 
 from django.db import transaction as db_transaction
 from django.db.models import Min, Sum
@@ -37,6 +38,7 @@ LEGACY_HEADER = HEADER[:5]
 DEFAULT_TIME = time(12, 0)
 SEPARATOR = ";"
 MAX_ROWS = 5000
+MAX_ERRORS = 1000
 MAX_BYTES = 5 * 1024 * 1024
 TEMPLATE_FILENAME = "spendy-modello-movimenti.csv"
 SIMILAR_RATIO = 0.85
@@ -85,14 +87,22 @@ def build_template() -> bytes:
 
 
 def detect_delimiter(text: str) -> str:
-    lines = [line for line in text.splitlines() if line.strip()][:30]
+    lines = list(
+        islice(
+            (line for line in io.StringIO(text) if line.strip()),
+            30,
+        )
+    )
     if not lines:
         return SEPARATOR
     best = SEPARATOR
     best_score = (-1.0, False)
     valid_headers = {HEADER, LEGACY_HEADER}
     for candidate in DELIMITERS:
-        rows = list(csv.reader(lines, delimiter=candidate))
+        try:
+            rows = list(csv.reader(lines, delimiter=candidate))
+        except csv.Error:
+            continue
         if not rows:
             continue
         filled = sum(
@@ -175,49 +185,71 @@ def parse_csv(raw: bytes, delimiter: str | None = None):
     reader = csv.reader(io.StringIO(text), delimiter=used)
     rows: list[dict] = []
     header = None
-    for line_number, cells in enumerate(reader, start=1):
-        if not cells or all(not cell.strip() for cell in cells):
-            continue
-        if header is None:
-            header = tuple(cell.strip().casefold() for cell in cells)
-            if header not in {HEADER, LEGACY_HEADER}:
-                return [], [
+    too_many_rows = False
+    try:
+        for line_number, cells in enumerate(reader, start=1):
+            if not cells or all(not cell.strip() for cell in cells):
+                continue
+            if header is None:
+                header = tuple(cell.strip().casefold() for cell in cells)
+                if header not in {HEADER, LEGACY_HEADER}:
+                    return [], [
+                        _file_error(
+                            line_number,
+                            "header",
+                            "Intestazione non valida: usa il modello scaricato "
+                            "(data;descrizione;categoria;conto;importo;ora). "
+                            "La colonna «ora» è facoltativa.",
+                        )
+                    ], used
+                continue
+            if len(cells) not in {len(LEGACY_HEADER), len(HEADER)}:
+                errors.append(
                     _file_error(
                         line_number,
-                        "header",
-                        "Intestazione non valida: usa il modello scaricato "
-                        "(data;descrizione;categoria;conto;importo;ora). "
-                        "La colonna «ora» è facoltativa.",
+                        "columns",
+                        f"La riga ha {len(cells)} colonne invece di 5 o 6.",
                     )
-                ], used
-            continue
-        if len(cells) not in {len(LEGACY_HEADER), len(HEADER)}:
-            errors.append(
-                _file_error(
-                    line_number,
-                    "columns",
-                    f"La riga ha {len(cells)} colonne invece di 5 o 6.",
                 )
+                if len(errors) >= MAX_ERRORS:
+                    errors.append(
+                        _file_error(
+                            line_number,
+                            "too_many_errors",
+                            f"Troppi errori nel file: il massimo è {MAX_ERRORS}.",
+                        )
+                    )
+                    break
+                continue
+            if len(rows) >= MAX_ROWS:
+                too_many_rows = True
+                break
+            rows.append(
+                {
+                    "row_number": line_number,
+                    "date": cells[0].strip(),
+                    "description": cells[1].strip(),
+                    "category": cells[2].strip(),
+                    "account": cells[3].strip(),
+                    "amount": cells[4].strip(),
+                    "time": cells[5].strip() if len(cells) > 5 else "",
+                    "not_duplicate": False,
+                }
             )
-            continue
-        rows.append(
-            {
-                "row_number": line_number,
-                "date": cells[0].strip(),
-                "description": cells[1].strip(),
-                "category": cells[2].strip(),
-                "account": cells[3].strip(),
-                "amount": cells[4].strip(),
-                "time": cells[5].strip() if len(cells) > 5 else "",
-                "not_duplicate": False,
-            }
-        )
+    except csv.Error:
+        return [], [
+            _file_error(
+                1,
+                "invalid_csv",
+                "Il file CSV non è valido o contiene righe non supportate.",
+            )
+        ], used
 
     if header is None:
         errors.append(_file_error(1, "empty", "Il file è vuoto o senza intestazione."))
     elif not rows and not errors:
         errors.append(_file_error(1, "empty", "Il file non contiene movimenti."))
-    if len(rows) > MAX_ROWS:
+    if too_many_rows:
         errors.append(
             _file_error(
                 1,

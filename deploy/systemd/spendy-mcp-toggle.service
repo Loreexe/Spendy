@@ -1,6 +1,7 @@
 [Unit]
 Description=Spendy - applica il flag acceso/spento del servizio MCP
 Documentation=file:///opt/spendy/deploy/README.md
+OnFailure=spendy-alert@%N.service
 After=docker.service network-online.target
 Requires=docker.service
 

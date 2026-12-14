@@ -23,6 +23,19 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.loreexe.spendy.R
 
+/**
+ * Regola di blocco dell'archivio locale (AND-SYS-02): dopo almeno 60 secondi
+ * in background la sessione va richiusa dietro la biometria.
+ */
+internal object LocalLockPolicy {
+    const val BACKGROUND_TIMEOUT_MS = 60_000L
+
+    fun shouldLock(
+        elapsedBackgroundMs: Long,
+        timeoutMs: Long = BACKGROUND_TIMEOUT_MS,
+    ): Boolean = elapsedBackgroundMs >= timeoutMs
+}
+
 @Composable
 fun BiometricGate(onUnlocked: () -> Unit) {
     val context = LocalContext.current

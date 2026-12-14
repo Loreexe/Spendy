@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.loreexe.spendy.data.AccountRepository
+import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.data.model.DeviceData
 import com.loreexe.spendy.ui.components.SpendyListSkeleton
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -51,6 +52,7 @@ data class DevicesUiState(
 @HiltViewModel
 class DevicesViewModel @Inject constructor(
     private val accounts: AccountRepository,
+    private val sessionStore: SessionStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(DevicesUiState())
     val state: StateFlow<DevicesUiState> = _state.asStateFlow()
@@ -77,7 +79,17 @@ class DevicesViewModel @Inject constructor(
     fun revoke(device: DeviceData) {
         viewModelScope.launch {
             accounts.revokeDevice(device)
-                .onSuccess { load() }
+                .onSuccess {
+                    if (device.isCurrent) {
+                        // Il token corrente è già revocato sul server: pulizia locale
+                        // e ritorno chiaro al login tramite l'avviso di sessione.
+                        sessionStore.endActiveProfileWithNotice(
+                            "Dispositivo corrente revocato: accedi di nuovo.",
+                        )
+                    } else {
+                        load()
+                    }
+                }
                 .onFailure { error -> _state.update { it.copy(error = error.message) } }
         }
     }
@@ -178,11 +190,24 @@ fun DevicesScreen(
         revoking?.let { device ->
             AlertDialog(
                 onDismissRequest = { revoking = null },
-                title = { Text("Revocare il dispositivo?") },
+                title = {
+                    Text(
+                        if (device.isCurrent) {
+                            "Revocare questo dispositivo?"
+                        } else {
+                            "Revocare il dispositivo?"
+                        },
+                    )
+                },
                 text = {
                     Text(
-                        "Il dispositivo ${device.name} perderà l'accesso al server " +
-                            "e dovrà essere associato di nuovo.",
+                        if (device.isCurrent) {
+                            "Stai revocando il dispositivo corrente: verrai disconnesso " +
+                                "da Spendy su questo telefono e dovrai accedere di nuovo."
+                        } else {
+                            "Il dispositivo ${device.name} perderà l'accesso al server " +
+                                "e dovrà essere associato di nuovo."
+                        },
                     )
                 },
                 confirmButton = {
@@ -191,7 +216,9 @@ fun DevicesScreen(
                             viewModel.revoke(device)
                             revoking = null
                         },
-                    ) { Text("Revoca") }
+                    ) {
+                        Text(if (device.isCurrent) "Revoca e disconnetti" else "Revoca")
+                    }
                 },
                 dismissButton = {
                     TextButton(onClick = { revoking = null }) { Text("Annulla") }

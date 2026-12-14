@@ -28,26 +28,31 @@ def _now_iso() -> str:
 
 
 def send_alert(title: str, message: str, priority: str = "high") -> bool:
-    """Send a plain-text alert; return False when no webhook is configured."""
+    """Send a plain-text alert.
+
+    Returns False when no webhook is configured (journal-only mode) or when
+    delivery fails. Callers that need to distinguish the two can check
+    ``SPENDY_ALERT_WEBHOOK``.
+    """
     url = os.environ.get(WEBHOOK_ENV, "").strip()
     if not url:
         print(f"[alert] {title}: {message}", file=sys.stderr, flush=True)
         return False
-    request = Request(
-        url,
-        data=message.encode("utf-8"),
-        headers={
-            "Title": title,
-            "Priority": priority,
-            "Tags": "warning",
-            "Content-Type": "text/plain; charset=utf-8",
-        },
-        method="POST",
-    )
     try:
+        request = Request(
+            url,
+            data=message.encode("utf-8"),
+            headers={
+                "Title": title,
+                "Priority": priority,
+                "Tags": "warning",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+            method="POST",
+        )
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             response.read()
-    except (URLError, TimeoutError, OSError) as exc:
+    except (URLError, TimeoutError, OSError, ValueError) as exc:
         print(f"[alert] invio non riuscito: {exc}", file=sys.stderr, flush=True)
         return False
     print(f"[alert] inviato: {title}", flush=True)
@@ -62,19 +67,26 @@ def failure_message(unit: str) -> str:
     )
 
 
+def _webhook_configured() -> bool:
+    return bool(os.environ.get(WEBHOOK_ENV, "").strip())
+
+
 def main(argv: list[str]) -> int:
     kind = argv[1] if len(argv) > 1 else "failure"
     detail = argv[2] if len(argv) > 2 else "spendy"
     if kind == "test":
-        send_alert(
+        sent = send_alert(
             "Spendy — prova alert",
             f"Alert di prova da {HOSTNAME} alle {_now_iso()}.",
             priority="default",
         )
+    else:
+        message = failure_message(detail)
+        sent = send_alert("Spendy — errore operativo", message)
+    if sent or not _webhook_configured():
         return 0
-    message = failure_message(detail)
-    send_alert("Spendy — errore operativo", message)
-    return 0
+    print("[alert] invio dell'alert non riuscito", file=sys.stderr, flush=True)
+    return 1
 
 
 if __name__ == "__main__":

@@ -95,6 +95,15 @@ def _cross_site_origin(request) -> bool:
     return urlparse(origin).netloc != request.get_host()
 
 
+def _reject_cross_site_origin(request) -> Response | None:
+    if _cross_site_origin(request):
+        return Response(
+            {"detail": "Origine non consentita.", "code": "cross_site_origin"},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
 def _too_many_attempts_response() -> Response:
     response = Response(
         {
@@ -330,49 +339,68 @@ class SetupView(APIView):
     authentication_classes: list = []
 
     def post(self, request):
-        if _cross_site_origin(request):
-            return Response(
-                {"detail": "Origine non consentita.", "code": "cross_site_origin"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        settings = GlobalSettings.load()
-        if settings.setup_completed:
-            return Response(
-                {"detail": "Il setup è già stato completato.", "code": "already_completed"},
-                status=status.HTTP_409_CONFLICT,
-            )
-        if not is_setup_address_allowed(get_client_ip(request)):
-            return Response(
-                {
-                    "detail": "Il setup è consentito solo da localhost o Tailscale.",
-                    "code": "private_network_required",
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        admin = User.objects.filter(is_global_admin=True).first()
-        if admin is None:
-            return Response(
-                {"detail": "Amministratore globale non inizializzato."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-        serializer = SetupSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        password = serializer.validated_data["password"]
-        try:
-            validate_password(password, user=admin)
-        except DjangoValidationError as exc:
-            return Response(
-                {"password": list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST
-            )
+        error = _reject_cross_site_origin(request)
+        if error is not None:
+            return error
 
         with transaction.atomic():
+            settings_obj, _ = GlobalSettings.objects.select_for_update().get_or_create(
+                pk=1
+            )
+            if settings_obj.setup_completed:
+                return Response(
+                    {
+                        "detail": "Il setup è già stato completato.",
+                        "code": "already_completed",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if not is_setup_address_allowed(get_client_ip(request)):
+                return Response(
+                    {
+                        "detail": "Il setup è consentito solo da localhost o Tailscale.",
+                        "code": "private_network_required",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            admin = (
+                User.objects.select_for_update()
+                .filter(is_global_admin=True)
+                .first()
+            )
+            if admin is None:
+                return Response(
+                    {"detail": "Amministratore globale non inizializzato."},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+
+            serializer = SetupSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            password = serializer.validated_data["password"]
+            try:
+                validate_password(password, user=admin)
+            except DjangoValidationError as exc:
+                return Response(
+                    {"password": list(exc.messages)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            updated = GlobalSettings.objects.filter(
+                pk=settings_obj.pk, setup_completed=False
+            ).update(setup_completed=True, updated_at=timezone.now())
+            if not updated:
+                return Response(
+                    {
+                        "detail": "Il setup è già stato completato.",
+                        "code": "already_completed",
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             admin.set_password(password)
             admin.status = User.Status.ACTIVE
             admin.save(update_fields=["password", "status", "updated_at"])
-            settings.setup_completed = True
-            settings.save(update_fields=["setup_completed", "updated_at"])
+            settings_obj.setup_completed = True
 
         login(request, admin, backend="accounts.backends.EmailOrUsernameBackend")
         _mark_session_activity(request)
@@ -536,6 +564,9 @@ class TwoFactorVerifyView(APIView):
     throttle_scope = "two_factor"
 
     def post(self, request):
+        error = _reject_cross_site_origin(request)
+        if error is not None:
+            return error
         serializer = TwoFactorVerifySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         payload = _load_2fa_challenge(serializer.validated_data["challenge"])
@@ -1216,25 +1247,40 @@ class PasswordChangeView(APIView):
         )
         revoked_sessions = _invalidate_other_sessions(user, current_session_key)
         request.session["last_activity"] = time.time()
-        record_audit(
-            request,
-            AuditEvent.Action.PASSWORD_CHANGED,
-            actor=user,
-            metadata={"revoked_sessions": revoked_sessions},
-        )
 
-        revoked = 0
-        if request.data.get("revoke_other_devices") in {True, "true", "1", 1}:
+        revoked_devices = 0
+        revoked_mcp_tokens = 0
+        if serializer.validated_data.get("revoke_other_devices", False):
+            now = timezone.now()
             tokens = user.device_tokens.filter(revoked_at__isnull=True)
             current = _current_token(request)
             if current is not None:
                 tokens = tokens.exclude(pk=current.pk)
-            revoked = tokens.count()
-            tokens.update(revoked_at=timezone.now())
+            revoked_devices = tokens.count()
+            tokens.update(revoked_at=now)
+
+            mcp_tokens = user.mcp_tokens.filter(revoked_at__isnull=True)
+            current_auth = getattr(request, "auth", None)
+            if isinstance(current_auth, McpToken):
+                mcp_tokens = mcp_tokens.exclude(pk=current_auth.pk)
+            revoked_mcp_tokens = mcp_tokens.count()
+            mcp_tokens.update(revoked_at=now)
+
+        record_audit(
+            request,
+            AuditEvent.Action.PASSWORD_CHANGED,
+            actor=user,
+            metadata={
+                "revoked_sessions": revoked_sessions,
+                "revoked_devices": revoked_devices,
+                "revoked_mcp_tokens": revoked_mcp_tokens,
+            },
+        )
         return Response(
             {
                 "detail": "Password aggiornata.",
-                "revoked_devices": revoked,
+                "revoked_devices": revoked_devices,
+                "revoked_mcp_tokens": revoked_mcp_tokens,
                 "revoked_sessions": revoked_sessions,
             }
         )
@@ -1247,6 +1293,9 @@ class RegisterView(APIView):
     throttle_scope = "register"
 
     def post(self, request):
+        error = _reject_cross_site_origin(request)
+        if error is not None:
+            return error
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         pending = (
@@ -1325,21 +1374,22 @@ class AdminUserDecisionView(APIView):
     permission_classes = [IsGlobalAdmin]
 
     def post(self, request, user_id: int, decision: str):
+        if decision not in {"approve", "reject"}:
+            return Response(
+                {"detail": "Decisione non valida."}, status=status.HTTP_400_BAD_REQUEST
+            )
         user = get_object_or_404(User, pk=user_id)
         if user.is_global_admin:
             return Response(
                 {"detail": "Non puoi modificare l'amministratore globale."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if decision == "approve":
-            user.status = User.Status.ACTIVE
-        elif decision == "reject":
-            user.status = User.Status.REJECTED
-        else:
-            return Response(
-                {"detail": "Decisione non valida."}, status=status.HTTP_400_BAD_REQUEST
-            )
         with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=user.pk)
+            if decision == "approve":
+                user.status = User.Status.ACTIVE
+            else:
+                user.status = User.Status.REJECTED
             user.save(update_fields=["status", "updated_at"])
             if decision == "reject":
                 # BUG-071: rejection must not leave live credentials that
@@ -1351,6 +1401,13 @@ class AdminUserDecisionView(APIView):
                 user.mcp_tokens.filter(revoked_at__isnull=True).update(
                     revoked_at=now
                 )
+                user.device_pairings.filter(
+                    status__in=[
+                        DevicePairing.Status.PENDING,
+                        DevicePairing.Status.CLAIMED,
+                        DevicePairing.Status.APPROVED,
+                    ]
+                ).update(status=DevicePairing.Status.REJECTED)
                 _invalidate_other_sessions(user, None)
         record_audit(
             request,
@@ -1611,6 +1668,9 @@ class PairingClaimView(APIView):
     throttle_scope = "pairing"
 
     def post(self, request):
+        error = _reject_cross_site_origin(request)
+        if error is not None:
+            return error
         serializer = PairingClaimSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         code = serializer.validated_data["code"].strip()
@@ -1692,6 +1752,9 @@ class PairingCompleteView(APIView):
     throttle_scope = "pairing"
 
     def post(self, request, pairing_id):
+        error = _reject_cross_site_origin(request)
+        if error is not None:
+            return error
         pairing, error = _pairing_claim(request, pairing_id)
         if error is not None:
             return error
@@ -1711,43 +1774,61 @@ class PairingCompleteView(APIView):
                 {"detail": "Pairing non ancora approvato.", "code": "pairing_not_approved"},
                 status=status.HTTP_409_CONFLICT,
             )
-        # BUG-067: the global admin uses the web panel only; pairing must
-        # not mint a bearer device token for it (mirrors TokenLoginView).
-        if pairing.user.is_global_admin:
-            return Response(
-                {
-                    "detail": "L'amministratore globale usa il pannello web.",
-                    "code": "admin_uses_web",
-                },
-                status=status.HTTP_403_FORBIDDEN,
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=pairing.user_id)
+            # BUG-067: the global admin uses the web panel only; pairing must
+            # not mint a bearer device token for it (mirrors TokenLoginView).
+            if user.is_global_admin:
+                return Response(
+                    {
+                        "detail": "L'amministratore globale usa il pannello web.",
+                        "code": "admin_uses_web",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if user.status != User.Status.ACTIVE:
+                messages = {
+                    User.Status.PENDING: (
+                        "Account in attesa di approvazione da parte dell'amministratore.",
+                        "pending",
+                    ),
+                    User.Status.REJECTED: ("Account rifiutato.", "rejected"),
+                    User.Status.DISABLED: ("Account disabilitato.", "disabled"),
+                }
+                detail, code = messages.get(
+                    user.status, ("Account non attivo.", "inactive")
+                )
+                return Response(
+                    {"detail": detail, "code": code},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            # BUG-071: claim the APPROVED -> CONSUMED transition atomically
+            # before issuing the token, so concurrent completions cannot
+            # mint two tokens from one pairing.
+            claimed = DevicePairing.objects.filter(
+                pk=pairing.pk, status=DevicePairing.Status.APPROVED
+            ).update(
+                status=DevicePairing.Status.CONSUMED, consumed_at=timezone.now()
             )
-        # BUG-071: claim the APPROVED -> CONSUMED transition atomically
-        # before issuing the token, so concurrent completions cannot
-        # mint two tokens from one pairing.
-        claimed = DevicePairing.objects.filter(
-            pk=pairing.pk, status=DevicePairing.Status.APPROVED
-        ).update(
-            status=DevicePairing.Status.CONSUMED, consumed_at=timezone.now()
-        )
-        if not claimed:
-            return Response(
-                {"detail": "Pairing già completato.", "code": "pairing_used"},
-                status=status.HTTP_409_CONFLICT,
+            if not claimed:
+                return Response(
+                    {"detail": "Pairing già completato.", "code": "pairing_used"},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            token, raw_key = DeviceToken.issue(
+                user,
+                name=pairing.new_device_name,
+                platform=pairing.new_device_platform or "android",
             )
-        token, raw_key = DeviceToken.issue(
-            pairing.user,
-            name=pairing.new_device_name,
-            platform=pairing.new_device_platform or "android",
-        )
-        record_audit(
-            request,
-            AuditEvent.Action.TOKEN_LOGIN,
-            actor=pairing.user,
-            target=token.name,
-            metadata={"platform": token.platform, "pairing": str(pairing.pk)},
-        )
+            record_audit(
+                request,
+                AuditEvent.Action.TOKEN_LOGIN,
+                actor=user,
+                target=token.name,
+                metadata={"platform": token.platform, "pairing": str(pairing.pk)},
+            )
         return Response(
-            _token_payload(pairing.user, token, raw_key),
+            _token_payload(user, token, raw_key),
             status=status.HTTP_201_CREATED,
         )
 

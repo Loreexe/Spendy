@@ -41,6 +41,7 @@ import com.loreexe.spendy.data.HealthCheckResult
 import com.loreexe.spendy.data.ServerRepository
 import com.loreexe.spendy.data.SessionStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +62,27 @@ data class ServerUiState(
     val addAccount: Boolean = false,
 )
 
+/**
+ * Modifica dell'indirizzo dopo un check: azzera il server verificato e la conferma
+ * HTTP pendente, così non è possibile accedere al vecchio server (AND-SYS-03).
+ */
+internal fun ServerUiState.withOriginInput(value: String): ServerUiState {
+    if (value == originInput) return this
+    return copy(
+        originInput = value,
+        checking = false,
+        health = null,
+        pendingHttp = null,
+        error = null,
+        loggingIn = false,
+        loggedIn = false,
+    )
+}
+
+/** Server verificato disponibile per il login; null finché non si riesegue il check. */
+internal fun ServerUiState.loginHealth(): HealthCheckResult? =
+    health?.takeIf { !checking }
+
 @HiltViewModel
 class ServerViewModel @Inject constructor(
     private val repository: ServerRepository,
@@ -68,6 +90,7 @@ class ServerViewModel @Inject constructor(
 ) : ViewModel() {
     private val _state = MutableStateFlow(ServerUiState())
     val state: StateFlow<ServerUiState> = _state.asStateFlow()
+    private var checkJob: Job? = null
 
     /** Prepara la schermata: primo accesso oppure aggiunta di un altro account. */
     fun prepare(addAccount: Boolean) {
@@ -95,16 +118,20 @@ class ServerViewModel @Inject constructor(
     }
 
     fun onOriginChange(value: String) {
-        _state.update { it.copy(originInput = value, error = null) }
+        if (value == _state.value.originInput) return
+        checkJob?.cancel()
+        _state.update { it.withOriginInput(value) }
     }
 
     fun check() {
         val origin = _state.value.originInput
         if (origin.isBlank()) return
-        viewModelScope.launch {
+        checkJob?.cancel()
+        checkJob = viewModelScope.launch {
             _state.update { it.copy(checking = true, error = null, health = null, pendingHttp = null) }
             repository.checkHealth(origin)
                 .onSuccess { result ->
+                    if (_state.value.originInput != origin) return@onSuccess
                     if (result.usedHttp) {
                         _state.update {
                             it.copy(checking = false, pendingHttp = result)
@@ -116,6 +143,7 @@ class ServerViewModel @Inject constructor(
                     }
                 }
                 .onFailure { error ->
+                    if (_state.value.originInput != origin) return@onFailure
                     _state.update {
                         it.copy(checking = false, error = error.message)
                     }
@@ -131,7 +159,7 @@ class ServerViewModel @Inject constructor(
     }
 
     fun login(identifier: String, password: String) {
-        val health = _state.value.health ?: return
+        val health = _state.value.loginHealth() ?: return
         if (identifier.isBlank() || password.isBlank()) return
         viewModelScope.launch {
             _state.update { it.copy(loggingIn = true, error = null) }
@@ -141,6 +169,10 @@ class ServerViewModel @Inject constructor(
                 password = password,
                 deviceName = "Android",
             ).onSuccess {
+                if (_state.value.loginHealth()?.origin != health.origin) {
+                    _state.update { it.copy(loggingIn = false) }
+                    return@onSuccess
+                }
                 _state.update { it.copy(loggingIn = false, loggedIn = true) }
             }.onFailure { error ->
                 _state.update {
@@ -170,6 +202,7 @@ fun ServerFlowScreen(
     onLoggedIn: () -> Unit,
     onPairing: (() -> Unit)? = null,
     addAccount: Boolean = false,
+    notice: String? = null,
     viewModel: ServerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -194,6 +227,21 @@ fun ServerFlowScreen(
             text = if (state.addAccount) "Aggiungi un account" else stringResource(R.string.server_title),
             style = MaterialTheme.typography.headlineMedium,
         )
+        notice?.takeIf { it.isNotBlank() }?.let { message ->
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = message,
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
         if (state.addAccount) {
             Card(
                 colors = CardDefaults.cardColors(
@@ -218,11 +266,11 @@ fun ServerFlowScreen(
             label = { Text(stringResource(R.string.server_title)) },
             placeholder = { Text(stringResource(R.string.server_hint)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            enabled = !state.checking,
+            enabled = !state.checking && !state.loggingIn,
         )
         Button(
             onClick = viewModel::check,
-            enabled = state.originInput.isNotBlank() && !state.checking,
+            enabled = state.originInput.isNotBlank() && !state.checking && !state.loggingIn,
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (state.checking) {
@@ -249,6 +297,13 @@ fun ServerFlowScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (result.usedHttp) {
+                        Text(
+                            text = stringResource(R.string.server_http_active_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -325,11 +380,20 @@ fun ServerFlowScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = stringResource(R.string.server_http_warning),
+                        text = stringResource(R.string.server_http_warning_title),
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
+                    Text(
+                        text = stringResource(R.string.server_http_warning),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                     TextButton(onClick = viewModel::confirmHttp) {
-                        Text(stringResource(R.string.server_http_confirm))
+                        Text(
+                            text = stringResource(R.string.server_http_confirm),
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
             }

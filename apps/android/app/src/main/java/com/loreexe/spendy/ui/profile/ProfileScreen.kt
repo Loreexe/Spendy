@@ -61,6 +61,7 @@ import com.loreexe.spendy.data.AvatarRepository
 import com.loreexe.spendy.data.LocalFinanceRepository
 import com.loreexe.spendy.data.ServerProfile
 import com.loreexe.spendy.data.ServerRepository
+import com.loreexe.spendy.data.SessionExpiredException
 import com.loreexe.spendy.data.SessionStore
 import com.loreexe.spendy.ui.components.FactRow
 import com.loreexe.spendy.ui.components.PasswordField
@@ -95,6 +96,7 @@ data class ProfileUiState(
     val saving: Boolean = false,
     val saved: Boolean = false,
     val error: String? = null,
+    val sessionExpired: Boolean = false,
     val profiles: List<ServerProfile> = emptyList(),
     val activeProfileId: String? = null,
     val changingPassword: Boolean = false,
@@ -129,6 +131,7 @@ class ProfileViewModel @Inject constructor(
                 it.copy(
                     loading = true,
                     error = null,
+                    sessionExpired = false,
                     profiles = sessionStore.profiles(),
                     activeProfileId = sessionStore.activeProfileId,
                 )
@@ -136,7 +139,17 @@ class ProfileViewModel @Inject constructor(
             if (_state.value.serverMode) {
                 accounts.me()
                     .onSuccess { user ->
-                        val avatar = if (user?.hasAvatar == true) {
+                        if (user == null) {
+                            _state.update {
+                                it.copy(
+                                    loading = false,
+                                    sessionExpired = true,
+                                    error = "La sessione è scaduta o il dispositivo è stato revocato.",
+                                )
+                            }
+                            return@onSuccess
+                        }
+                        val avatar = if (user.hasAvatar) {
                             avatarRepository.load(user.avatarUpdatedAt)
                         } else {
                             null
@@ -144,28 +157,32 @@ class ProfileViewModel @Inject constructor(
                         _state.update {
                             it.copy(
                                 loading = false,
-                                firstName = user?.firstName ?: "",
-                                lastName = user?.lastName ?: "",
-                                username = user?.username ?: "",
-                                email = user?.email ?: "",
-                                displayName = user?.displayName ?: "",
-                                status = user?.status ?: "",
-                                isGlobalAdmin = user?.isGlobalAdmin ?: false,
+                                firstName = user.firstName,
+                                lastName = user.lastName,
+                                username = user.username ?: "",
+                                email = user.email ?: "",
+                                displayName = user.displayName,
+                                status = user.status,
+                                isGlobalAdmin = user.isGlobalAdmin,
                                 initials = initialsOf(
-                                    user?.let { data ->
-                                        "${data.firstName} ${data.lastName}".trim()
-                                    },
-                                    user?.displayName,
-                                    user?.email,
-                                    user?.username,
+                                    "${user.firstName} ${user.lastName}".trim(),
+                                    user.displayName,
+                                    user.email,
+                                    user.username,
                                 ),
                                 avatar = avatar,
-                                hasAvatar = user?.hasAvatar == true,
+                                hasAvatar = user.hasAvatar,
                             )
                         }
                     }
                     .onFailure { error ->
-                        _state.update { it.copy(loading = false, error = error.message) }
+                        _state.update {
+                            it.copy(
+                                loading = false,
+                                sessionExpired = error is SessionExpiredException,
+                                error = error.message,
+                            )
+                        }
                     }
             } else {
                 val profile = local.readProfile()
@@ -539,7 +556,7 @@ private fun ProfileHeader(state: ProfileUiState) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (state.serverMode) {
-                    StatusBadge(state.status)
+                    StatusBadge(state.status, state.sessionExpired)
                     Badge(
                         text = stringResource(
                             if (state.isGlobalAdmin) {
@@ -564,7 +581,15 @@ private fun ProfileHeader(state: ProfileUiState) {
 }
 
 @Composable
-private fun StatusBadge(status: String) {
+private fun StatusBadge(status: String, sessionExpired: Boolean = false) {
+    if (sessionExpired || status.isBlank()) {
+        Badge(
+            text = stringResource(R.string.profile_status_expired),
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.error,
+        )
+        return
+    }
     val (label, container, content) = when (status) {
         "pending" -> Triple(
             stringResource(R.string.profile_status_pending),

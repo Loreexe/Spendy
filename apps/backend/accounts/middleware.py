@@ -1,19 +1,73 @@
 """Timeout di inattività delle sessioni web e registrazione della scadenza."""
 from __future__ import annotations
 
+import re
 import time
 
 from django.conf import settings
 from django.contrib.auth import logout
 from django.http import JsonResponse
+from rest_framework.authentication import get_authorization_header
 
 from .audit import record_audit
 from .mcp_context import reset_current_mcp_token
-from .models import AuditEvent
+from .models import AuditEvent, DeviceToken, McpToken, User
 
 ACTIVITY_KEY = "last_activity"
 ABSOLUTE_KEY = "abs_created"
 UPDATE_INTERVAL_SECONDS = 60
+
+_PUBLIC_AUTH_PATHS = frozenset(
+    {
+        "/api/auth/login",
+        "/api/auth/2fa/verify",
+        "/api/auth/setup",
+        "/api/auth/register",
+        "/api/auth/csrf",
+        "/api/auth/setup-status",
+        "/api/v1/auth/login",
+        "/api/v1/auth/2fa/verify",
+        "/api/v1/auth/setup",
+        "/api/v1/auth/register",
+        "/api/v1/auth/csrf",
+        "/api/v1/auth/setup-status",
+        "/api/health",
+        "/api/v1/health",
+    }
+)
+_PUBLIC_PAIRING_PATTERN = re.compile(
+    r"^/api(?:/v1)?/auth/pairings/(?:claim|[^/]+/(?:status|complete))$"
+)
+
+
+def _is_public_auth_path(path: str) -> bool:
+    normalized = path.rstrip("/")
+    if normalized in _PUBLIC_AUTH_PATHS:
+        return True
+    return bool(_PUBLIC_PAIRING_PATTERN.match(normalized))
+
+
+def _has_valid_bearer_token(request) -> bool:
+    """True only when the request carries an active device or MCP token.
+
+    A malformed or non-Bearer Authorization header must not exempt the
+    session from the idle timeout; only credentials that DRF can actually
+    authenticate with are accepted here.
+    """
+    header = get_authorization_header(request).split()
+    if len(header) != 2 or header[0].lower() != b"bearer":
+        return False
+    try:
+        raw_key = header[1].decode("utf-8")
+    except UnicodeError:
+        return False
+    if not raw_key:
+        return False
+    key_hash = DeviceToken.hash_key(raw_key)
+    active = {"revoked_at__isnull": True, "user__status": User.Status.ACTIVE}
+    if DeviceToken.objects.filter(key_hash=key_hash, **active).exists():
+        return True
+    return McpToken.objects.filter(key_hash=key_hash, **active).exists()
 
 
 class SessionIdleTimeoutMiddleware:
@@ -21,8 +75,11 @@ class SessionIdleTimeoutMiddleware:
 
     BUG-069: la durata assoluta (``SESSION_COOKIE_AGE``) è applicata qui
     tramite il marcatore ``abs_created``, perché da sola sarebbe sliding.
-    Le richieste con header Authorization Bearer sono esonerate: l'utente
-    della sessione non deve bloccare l'autenticazione a token. Per le API
+    Le richieste con header Authorization Bearer valido (device token o token
+    MCP attivo) sono esonerate: l'utente della sessione non deve bloccare
+    l'autenticazione a token. Un header arbitrario o un token non valido non
+    esenta la sessione. Gli endpoint pubblici di accesso non vengono bloccati
+    da un vecchio cookie di sessione scaduto. Per le API
     la scadenza risponde ``401`` con codice ``session_expired``; il
     frontend reindirizza al login. L'attività viene aggiornata al massimo
     una volta al minuto per non scrivere la sessione a ogni richiesta.
@@ -33,11 +90,11 @@ class SessionIdleTimeoutMiddleware:
 
     def __call__(self, request):
         user = getattr(request, "user", None)
-        if (
-            user is not None
-            and user.is_authenticated
-            and not request.headers.get("Authorization")
-        ):
+        if user is not None and user.is_authenticated:
+            if request.headers.get("Authorization") and _has_valid_bearer_token(
+                request
+            ):
+                return self.get_response(request)
             now = time.time()
             last = request.session.get(ACTIVITY_KEY)
             try:
@@ -70,7 +127,9 @@ class SessionIdleTimeoutMiddleware:
                     actor=user,
                 )
                 logout(request)
-                if request.path.startswith("/api/"):
+                if request.path.startswith("/api/") and not _is_public_auth_path(
+                    request.path
+                ):
                     return JsonResponse(
                         {
                             "detail": "Sessione scaduta per inattività.",
@@ -78,6 +137,7 @@ class SessionIdleTimeoutMiddleware:
                         },
                         status=401,
                     )
+                return self.get_response(request)
 
             if last_value is None or now - last_value > UPDATE_INTERVAL_SECONDS:
                 request.session[ACTIVITY_KEY] = now

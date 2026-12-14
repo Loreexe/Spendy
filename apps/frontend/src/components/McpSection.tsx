@@ -476,7 +476,9 @@ export function McpSection({ query }: { query: string }) {
               <div className="mcp-area-grid">
                 {visibleAreas.map((area) => {
                   const Icon = AREA_ICONS[area.area] ?? Plug;
-                  const enabled = area.operations.filter(
+                  const canonicalArea =
+                    areas.find((item) => item.area === area.area) ?? area;
+                  const enabled = canonicalArea.operations.filter(
                     (operation) => draft[operation.id],
                   ).length;
                   return (
@@ -491,15 +493,20 @@ export function McpSection({ query }: { query: string }) {
                           <button
                             type="button"
                             className="link-button"
-                            onClick={() => enableReads(area)}
-                            disabled={busy || !area.operations.some((op) => op.kind === "read")}
+                            onClick={() => enableReads(canonicalArea)}
+                            disabled={
+                              busy ||
+                              !canonicalArea.operations.some(
+                                (op) => op.kind === "read",
+                              )
+                            }
                           >
                             Letture
                           </button>
                           <button
                             type="button"
                             className="link-button"
-                            onClick={() => disableArea(area)}
+                            onClick={() => disableArea(canonicalArea)}
                             disabled={busy}
                           >
                             Disattiva

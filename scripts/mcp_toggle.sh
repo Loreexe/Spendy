@@ -18,13 +18,28 @@ fi
 
 command -v docker >/dev/null || { echo "docker non trovato" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 non trovato" >&2; exit 1; }
+command -v flock >/dev/null || { echo "flock non trovato" >&2; exit 1; }
 
 LOCK_FILE="${SPENDY_MCP_LOCK:-/run/lock/spendy-mcp-toggle.lock}"
-if { exec 9>"$LOCK_FILE"; } 2>/dev/null; then
-    if command -v flock >/dev/null; then
-        flock -n 9 || exit 0
-    fi
+if ! { exec 9>"$LOCK_FILE"; } 2>/dev/null; then
+    echo "Errore: impossibile aprire il lock $LOCK_FILE." >&2
+    exit 1
 fi
+if ! flock -n 9; then
+    echo "Errore: lock $LOCK_FILE non acquisibile (un altro toggle MCP è in corso)." >&2
+    exit 1
+fi
+
+HEALTH_ATTEMPTS="${SPENDY_MCP_HEALTH_ATTEMPTS:-15}"
+HEALTH_INTERVAL="${SPENDY_MCP_HEALTH_INTERVAL:-2}"
+[[ "$HEALTH_ATTEMPTS" =~ ^[0-9]+$ ]] || HEALTH_ATTEMPTS=15
+[[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || HEALTH_INTERVAL=2
+
+mcp_catalog_ok() {
+    "${DOCKER[@]}" "${ENV_ARGS[@]}" --profile mcp exec -T mcp python -c \
+        "import json, urllib.request; data=json.loads(urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read().decode('utf-8')); tools=int(data.get('tools') or 0); catalog=data.get('catalog', 'loaded'); raise SystemExit(0 if data.get('status') == 'ok' and tools > 0 and catalog == 'loaded' else 1)" \
+        </dev/null >/dev/null 2>&1
+}
 
 enabled="$(python3 - "$STATE" <<'PY'
 import json
@@ -42,6 +57,17 @@ PY
 if [ "$enabled" = "1" ]; then
     echo "MCP: attivo, avvio del container ..."
     "${DOCKER[@]}" "${ENV_ARGS[@]}" --profile mcp up -d --no-deps mcp
+    for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
+        if mcp_catalog_ok; then
+            echo "MCP: catalogo verificato e servizio pronto."
+            exit 0
+        fi
+        if [ "$attempt" -lt "$HEALTH_ATTEMPTS" ]; then
+            sleep "$HEALTH_INTERVAL"
+        fi
+    done
+    echo "Errore: MCP non ha caricato un catalogo valido (nessun tool disponibile)." >&2
+    exit 1
 else
     echo "MCP: disattivato, stop del container ..."
     "${DOCKER[@]}" "${ENV_ARGS[@]}" stop mcp >/dev/null 2>&1 || true

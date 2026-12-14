@@ -1,5 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
@@ -682,3 +683,46 @@ class ExportTests(FinanceTestBase):
         self.assertTrue(any(";'+Entrata;Altro;'@Conto;" in line for line in lines))
         self.assertTrue(any(line.endswith(";-50,00;20:30") for line in lines))
         self.assertFalse(any("'-50,00" in line for line in lines))
+
+
+class ParserSafetyTests(FinanceTestBase):
+    def test_csv_error_returns_readable_file_error(self):
+        data = (
+            "data;descrizione;categoria;conto;importo\r\n"
+            "01-10-2026;" + "x" * 200000 + ";bar;Contanti;1,00\r\n"
+        ).encode("utf-8-sig")
+        rows, errors, _ = parse_csv(data)
+        self.assertEqual(rows, [])
+        self.assertEqual(errors[0]["field"], "file")
+        self.assertEqual(errors[0]["code"], "invalid_csv")
+
+    def test_detect_delimiter_survives_csv_error(self):
+        text = (
+            "data;descrizione;categoria;conto;importo\n"
+            "01-10-2026;" + "x" * 200000 + ";bar;Contanti;1,00\n"
+        )
+        self.assertIn(detect_delimiter(text), {";", ",", "\t", "|"})
+
+    def test_too_many_rows_stops_during_reading(self):
+        rows_data = VALID_ROWS + [
+            ["03-10-2026", "Terza", "altro", "Contanti", "-5,00"]
+        ]
+        with patch("finance.imports.MAX_ROWS", 2):
+            rows, errors, _ = parse_csv(csv_file(rows_data))
+        self.assertEqual(len(rows), 2)
+        codes = [error["code"] for error in errors]
+        self.assertIn("too_many_rows", codes)
+
+    def test_too_many_errors_stops_during_reading(self):
+        data = (
+            "data;descrizione;categoria;conto;importo\r\n"
+            "01-10-2026;solo-due\r\n"
+            "02-10-2026;solo-due\r\n"
+            "03-10-2026;solo-due\r\n"
+        ).encode("utf-8-sig")
+        with patch("finance.imports.MAX_ERRORS", 2):
+            rows, errors, _ = parse_csv(data)
+        self.assertEqual(rows, [])
+        codes = [error["code"] for error in errors]
+        self.assertIn("too_many_errors", codes)
+        self.assertEqual(codes.count("columns"), 2)

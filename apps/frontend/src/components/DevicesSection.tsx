@@ -14,6 +14,7 @@ import {
   type DevicePairing,
   type DeviceToken,
   type PairingCreated,
+  type PairingStatus,
 } from "../api";
 import { formatDateTime, matchesQuery } from "../format";
 import { QR_INK, QR_SURFACE } from "../theme";
@@ -29,6 +30,13 @@ const STATUS_LABEL: Record<string, string> = {
   expired: "Scaduto",
 };
 
+const POLL_INTERVAL_MS = 3000;
+const TERMINAL_PAIRING_STATUSES: ReadonlySet<PairingStatus> = new Set([
+  "consumed",
+  "rejected",
+  "expired",
+]);
+
 export function DevicesSection({ query }: { query: string }) {
   const [devices, setDevices] = useState<DeviceToken[]>([]);
   const [pairings, setPairings] = useState<DevicePairing[]>([]);
@@ -39,6 +47,8 @@ export function DevicesSection({ query }: { query: string }) {
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [confirmRevoke, setConfirmRevoke] = useState<DeviceToken | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [qrExpired, setQrExpired] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -66,20 +76,71 @@ export function DevicesSection({ query }: { query: string }) {
 
   useEffect(() => {
     if (!created) return;
-    const timer = window.setInterval(() => {
-      api
-        .pairings()
-        .then((result) => setPairings(result.pairings))
-        .catch(() => undefined);
-    }, 3000);
-    return () => window.clearInterval(timer);
+    const pairingId = created.pairing.id;
+    const expiresAt = Date.parse(created.pairing.expires_at);
+    const isExpired = () =>
+      Number.isFinite(expiresAt) && Date.now() >= expiresAt;
+    let cancelled = false;
+    let timer: number | null = null;
+
+    if (isExpired() || TERMINAL_PAIRING_STATUSES.has(created.pairing.status)) {
+      if (isExpired()) setQrExpired(true);
+      return;
+    }
+
+    const schedule = () => {
+      if (cancelled) return;
+      if (isExpired()) {
+        setQrExpired(true);
+        return;
+      }
+      const remaining = Number.isFinite(expiresAt)
+        ? Math.max(0, expiresAt - Date.now())
+        : POLL_INTERVAL_MS;
+      const delay = Math.min(POLL_INTERVAL_MS, remaining);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (cancelled) return;
+        if (isExpired()) {
+          setQrExpired(true);
+          return;
+        }
+        void poll();
+      }, delay);
+    };
+
+    async function poll() {
+      try {
+        const result = await api.pairings();
+        if (cancelled) return;
+        setPairings(result.pairings);
+        const current = result.pairings.find(
+          (pairing) => pairing.id === pairingId,
+        );
+        if (current && TERMINAL_PAIRING_STATUSES.has(current.status)) {
+          if (current.status === "expired") setQrExpired(true);
+          return;
+        }
+      } catch {
+        // Riprova al prossimo intervallo, salvo scadenza.
+      }
+      schedule();
+    }
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [created]);
 
   async function generate() {
     setBusy(true);
     setError(null);
+    setConfirmError(null);
     try {
       const result = await api.createPairing();
+      setQrExpired(Date.parse(result.pairing.expires_at) <= Date.now());
       setCreated(result);
       await load();
     } catch (err) {
@@ -123,13 +184,16 @@ export function DevicesSection({ query }: { query: string }) {
 
   async function revoke(device: DeviceToken) {
     setBusy(true);
-    setError(null);
+    setConfirmError(null);
     try {
       await api.revokeDevice(device.id);
       setConfirmRevoke(null);
+      setConfirmError(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Revoca non riuscita.");
+      setConfirmError(
+        err instanceof Error ? err.message : "Revoca non riuscita.",
+      );
     } finally {
       setBusy(false);
     }
@@ -154,6 +218,16 @@ export function DevicesSection({ query }: { query: string }) {
   if (!matchesQuery(query, "dispositivi device qr pairing token revoca accesso")) {
     return null;
   }
+
+  const createdPairing = created
+    ? pairings.find((pairing) => pairing.id === created.pairing.id)
+    : undefined;
+  const createdStatus =
+    createdPairing?.status ?? created?.pairing.status ?? null;
+  const createdExpired =
+    Boolean(created) && (qrExpired || createdStatus === "expired");
+  const qrValid =
+    Boolean(created) && !createdExpired && createdStatus === "pending";
 
   return (
     <section className="profile-section">
@@ -250,7 +324,10 @@ export function DevicesSection({ query }: { query: string }) {
                   <button
                     type="button"
                     className="danger small-button"
-                    onClick={() => setConfirmRevoke(device)}
+                    onClick={() => {
+                      setConfirmError(null);
+                      setConfirmRevoke(device);
+                    }}
                     disabled={busy}
                   >
                     <Trash2 size={14} aria-hidden="true" /> Revoca
@@ -277,7 +354,10 @@ export function DevicesSection({ query }: { query: string }) {
           <button
             type="button"
             className="secondary"
-            onClick={() => setCreated(null)}
+            onClick={() => {
+              setCreated(null);
+              setQrExpired(false);
+            }}
           >
             Chiudi QR
           </button>
@@ -286,31 +366,56 @@ export function DevicesSection({ query }: { query: string }) {
 
       {created && (
         <div className="pairing-box">
-          <div className="pairing-qr">
-            <QRCodeSVG
-              value={created.qr_payload}
-              size={190}
-              bgColor={QR_SURFACE}
-              fgColor={QR_INK}
-              level="M"
-              marginSize={2}
-              title="QR di associazione Spendy"
-            />
-          </div>
-          <div className="pairing-details">
-            <span className="stat-label">Codice</span>
-            <code className="pairing-code">{created.code}</code>
-            <span className="muted small">
-              Scade alle {formatDateTime(created.pairing.expires_at, "—")}
-            </span>
-            <span className="muted small">
-              Server: {created.server_url}
-            </span>
-            <span className="muted small">
-              Sul nuovo dispositivo inserisci indirizzo e codice, poi approva
-              qui.
-            </span>
-          </div>
+          {qrValid ? (
+            <>
+              <div className="pairing-qr">
+                <QRCodeSVG
+                  value={created.qr_payload}
+                  size={190}
+                  bgColor={QR_SURFACE}
+                  fgColor={QR_INK}
+                  level="M"
+                  marginSize={2}
+                  title="QR di associazione Spendy"
+                />
+              </div>
+              <div className="pairing-details">
+                <span className="stat-label">Codice</span>
+                <code className="pairing-code">{created.code}</code>
+                <span className="muted small">
+                  Scade alle {formatDateTime(created.pairing.expires_at, "—")}
+                </span>
+                <span className="muted small">
+                  Server: {created.server_url}
+                </span>
+                <span className="muted small">
+                  Sul nuovo dispositivo inserisci indirizzo e codice, poi
+                  approva qui.
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="pairing-details">
+              <strong>
+                {createdExpired
+                  ? "QR scaduto"
+                  : createdStatus === "claimed"
+                    ? "Codice inserito"
+                    : createdStatus === "approved"
+                      ? "Richiesta approvata"
+                      : "QR non più valido"}
+              </strong>
+              <p className="muted small">
+                {createdExpired
+                  ? "Questo codice è scaduto e non può più essere usato. Genera un nuovo QR per aggiungere un dispositivo."
+                  : createdStatus === "claimed"
+                    ? "Il nuovo dispositivo ha inserito il codice: approva la richiesta qui sotto."
+                    : createdStatus === "approved"
+                      ? "Il nuovo dispositivo sta completando l'accesso."
+                      : "Questo codice non è più attivo. Genera un nuovo QR per aggiungere un dispositivo."}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -343,7 +448,11 @@ export function DevicesSection({ query }: { query: string }) {
                   type="button"
                   className="danger small-button"
                   onClick={() => void reject(pairing)}
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    (pairing.status !== "pending" &&
+                      pairing.status !== "claimed")
+                  }
                 >
                   <X size={14} aria-hidden="true" /> Rifiuta
                 </button>
@@ -364,8 +473,12 @@ export function DevicesSection({ query }: { query: string }) {
           confirmLabel="Revoca"
           busyLabel="Revoca in corso…"
           busy={busy}
+          error={confirmError}
           onConfirm={() => void revoke(confirmRevoke)}
-          onCancel={() => setConfirmRevoke(null)}
+          onCancel={() => {
+            setConfirmRevoke(null);
+            setConfirmError(null);
+          }}
         />
       )}
 

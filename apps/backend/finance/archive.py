@@ -18,13 +18,17 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import uuid
 import zipfile
+import zlib
 from collections import defaultdict
 from datetime import date, datetime, time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
 from django.db import connection
 from django.db import transaction as db_transaction
 from django.utils import timezone
@@ -993,7 +997,7 @@ def _read_zip(raw: bytes) -> dict[str, bytes]:
         )
     try:
         archive = zipfile.ZipFile(io.BytesIO(raw))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError):
         _fail("Il file non è un archivio ZIP valido.")
     try:
         infos = archive.infolist()
@@ -1015,13 +1019,23 @@ def _read_zip(raw: bytes) -> dict[str, bytes]:
             _fail("L'archivio contiene percorsi non validi.")
         if any(info.flag_bits & 0x1 for info in infos):
             _fail("Gli archivi protetti da password non sono supportati.")
+        allowed_compression = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
+        if any(info.compress_type not in allowed_compression for info in infos):
+            _fail("L'archivio usa una compressione non supportata.")
         if sum(info.file_size for info in infos) > MAX_UNCOMPRESSED_BYTES:
             _fail("L'archivio non compresso è troppo grande.")
         contents: dict[str, bytes] = {}
         for name in names:
             try:
                 contents[name] = archive.read(name)
-            except (RuntimeError, zipfile.BadZipFile):
+            except (
+                RuntimeError,
+                zipfile.BadZipFile,
+                NotImplementedError,
+                EOFError,
+                OSError,
+                zlib.error,
+            ):
                 _fail(f"Impossibile leggere {name} dall'archivio.")
         return contents
     finally:
@@ -2031,6 +2045,9 @@ def _profile_has_data(profile: Profile) -> bool:
     )
 
 
+USERNAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def _parse_profile(contents: dict[str, bytes]) -> dict:
     try:
         profile = json.loads(contents[PROFILE_NAME].decode("utf-8"))
@@ -2038,14 +2055,66 @@ def _parse_profile(contents: dict[str, bytes]) -> dict:
         _fail("profilo.json non è un JSON valido.")
     if not isinstance(profile, dict):
         _fail("profilo.json non è valido.")
-    photo = profile.get("foto_base64") or ""
-    if photo:
+    limits = {
+        "nome": 80,
+        "cognome": 80,
+        "email": 254,
+        "username": 150,
+    }
+    for field, limit in limits.items():
+        if field not in profile:
+            continue
+        value = profile[field]
+        if not isinstance(value, str):
+            _fail(f"profilo.json: il campo «{field}» non è valido.")
+        if len(value) > limit:
+            _fail(f"profilo.json: il campo «{field}» è troppo lungo.")
+    email = (profile.get("email") or "").strip()
+    if email:
         try:
-            profile["foto"] = base64.b64decode(photo, validate=True)
+            validate_email(email)
+        except DjangoValidationError:
+            _fail("profilo.json: email non valida.")
+        if len(email) > 254:
+            _fail("profilo.json: il campo «email» è troppo lungo.")
+    username = (profile.get("username") or "").strip()
+    if username:
+        if len(username) < 3 or not USERNAME_RE.fullmatch(username):
+            _fail("profilo.json: nome utente non valido.")
+    for field in ("foto_base64", "foto_content_type"):
+        if field in profile and not isinstance(profile[field], str):
+            _fail(f"profilo.json: il campo «{field}» non è valido.")
+    photo = profile.get("foto_base64") or ""
+    content_type = (profile.get("foto_content_type") or "").strip().lower()
+    if len(content_type) > 40:
+        _fail("profilo.json: formato della foto non valido.")
+    from accounts.views import AVATAR_TYPES, MAX_AVATAR_BYTES
+
+    if photo:
+        max_encoded = ((MAX_AVATAR_BYTES + 2) // 3) * 4
+        if len(photo) > max_encoded:
+            _fail(
+                "profilo.json: la foto supera "
+                f"{MAX_AVATAR_BYTES // 1024} KB."
+            )
+        try:
+            decoded = base64.b64decode(photo, validate=True)
         except (ValueError, TypeError):
             _fail("profilo.json: foto non valida.")
+        if len(decoded) > MAX_AVATAR_BYTES:
+            _fail(
+                "profilo.json: la foto supera "
+                f"{MAX_AVATAR_BYTES // 1024} KB."
+            )
+        if content_type not in AVATAR_TYPES:
+            _fail("profilo.json: formato della foto non supportato.")
+        profile["foto"] = decoded
+        profile["foto_content_type"] = content_type
     else:
+        if content_type and content_type not in AVATAR_TYPES:
+            _fail("profilo.json: formato della foto non supportato.")
         profile["foto"] = None
+        profile["foto_content_type"] = ""
     return profile
 
 

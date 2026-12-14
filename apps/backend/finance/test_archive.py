@@ -1,8 +1,10 @@
 """Tests for the profile archive export and restore (DC-074)."""
+import base64
 import csv
 import hashlib
 import io
 import json
+import uuid
 import zipfile
 from decimal import Decimal
 
@@ -1188,3 +1190,115 @@ class ArchiveRestoreSafetyTests(ArchiveTestBase):
         response = self.analyze(self.repack(contents))
         self.assertEqual(response.status_code, 400)
         self.assertIn("dividendo non prevede commissioni", str(response.data))
+
+
+class ArchiveProfileValidationTests(ArchiveTestBase):
+    def setUp(self):
+        super().setUp()
+        self.create_account(initial="10.00")
+        self.content = self.export_archive().content
+
+    def _with_profile(self, **changes):
+        contents = self.unpack(self.content)
+        data = json.loads(contents["profilo.json"].decode("utf-8"))
+        data.update(changes)
+        contents["profilo.json"] = json.dumps(
+            data, ensure_ascii=False
+        ).encode("utf-8")
+        manifest = json.loads(contents["manifest.json"].decode("utf-8"))
+        manifest["file"]["profilo.json"]["sha256"] = hashlib.sha256(
+            contents["profilo.json"]
+        ).hexdigest()
+        contents["manifest.json"] = json.dumps(
+            manifest, ensure_ascii=False
+        ).encode("utf-8")
+        return self.repack(contents)
+
+    def _assert_rejected_without_writes(self, content):
+        target = self.other_user(f"invalid-{uuid.uuid4().hex[:8]}@example.com")
+        self.client.force_authenticate(user=target)
+        analyze = self.analyze(content)
+        self.assertEqual(analyze.status_code, 400, analyze.data)
+        confirm = self.confirm(content)
+        self.assertEqual(confirm.status_code, 400, confirm.data)
+        self.assertFalse(Account.objects.filter(profile__user=target).exists())
+        self.assertEqual(target.first_name, "")
+        self.assertIsNone(target.avatar)
+
+    def test_profile_field_types_and_lengths_are_validated(self):
+        cases = (
+            {"nome": 123},
+            {"cognome": ["Lovelace"]},
+            {"nome": "x" * 81},
+            {"cognome": "y" * 81},
+            {"email": "a" * 250 + "@example.com"},
+            {"username": "u" * 151},
+            {"foto_base64": 42},
+            {"foto_content_type": ["image/png"]},
+        )
+        for changes in cases:
+            with self.subTest(changes=list(changes)):
+                self._assert_rejected_without_writes(self._with_profile(**changes))
+
+    def test_profile_email_and_username_format_are_validated(self):
+        for changes in (
+            {"email": "non-una-email"},
+            {"username": "due parole"},
+            {"username": "ab"},
+        ):
+            with self.subTest(changes=changes):
+                self._assert_rejected_without_writes(self._with_profile(**changes))
+
+    def test_archive_avatar_is_validated(self):
+        cases = (
+            {
+                "foto_base64": base64.b64encode(b"png-bytes").decode("ascii"),
+                "foto_content_type": "text/plain",
+            },
+            {
+                "foto_base64": base64.b64encode(b"x" * (300 * 1024 + 1)).decode(
+                    "ascii"
+                ),
+                "foto_content_type": "image/png",
+            },
+            {
+                "foto_base64": "non-base64-valido!!!",
+                "foto_content_type": "image/png",
+            },
+        )
+        for changes in cases:
+            with self.subTest(content_type=changes["foto_content_type"]):
+                self._assert_rejected_without_writes(self._with_profile(**changes))
+
+    def test_valid_avatar_is_restored(self):
+        avatar = b"\x89PNG\r\n\x1a\nfake-png"
+        self.user.avatar = avatar
+        self.user.avatar_content_type = "image/png"
+        self.user.save(update_fields=["avatar", "avatar_content_type"])
+        content = self.export_archive().content
+        target = self.other_user("avatar-target@example.com")
+        self.client.force_authenticate(user=target)
+        response = self.confirm(content)
+        self.assertEqual(response.status_code, 201, response.data)
+        target.refresh_from_db()
+        self.assertEqual(bytes(target.avatar), avatar)
+        self.assertEqual(target.avatar_content_type, "image/png")
+
+    def test_archive_with_unsupported_compression_is_rejected(self):
+        contents = self.unpack(self.content)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, payload in contents.items():
+                archive.writestr(name, payload)
+        raw = bytearray(buffer.getvalue())
+        for signature, offset in ((b"PK\x03\x04", 8), (b"PK\x01\x02", 10)):
+            start = 0
+            while True:
+                index = raw.find(signature, start)
+                if index == -1:
+                    break
+                raw[index + offset : index + offset + 2] = (99).to_bytes(2, "little")
+                start = index + 4
+        response = self.analyze(bytes(raw))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("compressione", str(response.data))

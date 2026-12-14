@@ -219,7 +219,13 @@ REST_FRAMEWORK = {
 # workers. With REDIS_URL (set in Compose) the cache lives in Redis;
 # otherwise a larger per-process LocMemCache is used (local dev/tests).
 REDIS_URL = os.environ.get("REDIS_URL", "").strip()
-if REDIS_URL and importlib.util.find_spec("redis") is not None:
+if REDIS_URL:
+    if importlib.util.find_spec("redis") is None:
+        raise ImproperlyConfigured(
+            "REDIS_URL è impostato ma il pacchetto Python 'redis' non è "
+            "installabile/importabile: installalo o rimuovi REDIS_URL per "
+            "usare la cache locale."
+        )
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",

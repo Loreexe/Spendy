@@ -78,6 +78,10 @@ interface SpendyApi {
     @POST("auth/login/")
     suspend fun login(@Body request: LoginRequest): LoginResponse
 
+    /** Revoca il token del dispositivo corrente sul server (AND-SYS-01). */
+    @POST("auth/logout/")
+    suspend fun logout(): JsonObject
+
     @GET("auth/me/")
     suspend fun me(): MeResponse
 

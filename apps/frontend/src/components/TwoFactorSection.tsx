@@ -25,16 +25,20 @@ export function TwoFactorSection({ query }: { query: string }) {
   const [actionCode, setActionCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     api
       .twoFactorStatus()
-      .then(setStatus)
+      .then((updated) => {
+        setStatus(updated);
+        setStatusError(null);
+      })
       .catch(() =>
-        setError("Stato della verifica a due fattori non disponibile."),
+        setStatusError("Stato della verifica a due fattori non disponibile."),
       )
       .finally(() => setLoading(false));
   }, []);
@@ -45,24 +49,31 @@ export function TwoFactorSection({ query }: { query: string }) {
     setPassword("");
     setActionCode("");
     setConfirmCode("");
-    setError(null);
+    setActionError(null);
   }
 
-  async function loadStatus() {
-    const updated = await api.twoFactorStatus();
-    setStatus(updated);
-    await refresh();
+  async function refreshStatus() {
+    try {
+      const updated = await api.twoFactorStatus();
+      setStatus(updated);
+      setStatusError(null);
+      await refresh();
+    } catch {
+      setStatusError(
+        "Stato della verifica a due fattori non aggiornato. Ricarica la pagina per verificarlo.",
+      );
+    }
   }
 
   async function startSetup() {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     setMessage(null);
     setRecoveryCodes(null);
     try {
       setSetup(await api.startTwoFactorSetup());
     } catch (err) {
-      setError(
+      setActionError(
         err instanceof Error ? err.message : "Configurazione non avviata.",
       );
     } finally {
@@ -72,16 +83,20 @@ export function TwoFactorSection({ query }: { query: string }) {
 
   async function confirmSetup() {
     setBusy(true);
-    setError(null);
+    setActionError(null);
+    setMessage(null);
     try {
       const result = await api.confirmTwoFactor(confirmCode.trim());
       setRecoveryCodes(result.recovery_codes);
       setSetup(null);
       setConfirmCode("");
-      await loadStatus();
+      setStatus((current) =>
+        current ? { ...current, enabled: true } : current,
+      );
       setMessage("Verifica a due fattori attivata.");
+      await refreshStatus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Codice non valido.");
+      setActionError(err instanceof Error ? err.message : "Codice non valido.");
     } finally {
       setBusy(false);
     }
@@ -89,16 +104,29 @@ export function TwoFactorSection({ query }: { query: string }) {
 
   async function runAction() {
     if (!action) return;
+    const currentAction = action;
     setBusy(true);
-    setError(null);
+    setActionError(null);
     setMessage(null);
     try {
-      if (action === "disable") {
+      if (currentAction === "disable") {
         await api.disableTwoFactor(password, actionCode.trim());
         setRecoveryCodes(null);
         setAction(null);
-        await loadStatus();
+        setStatus((current) =>
+          current
+            ? {
+                ...current,
+                enabled: false,
+                confirmed_at: null,
+                recovery_codes_remaining: 0,
+              }
+            : current,
+        );
+        setPassword("");
+        setActionCode("");
         setMessage("Verifica a due fattori disattivata.");
+        await refreshStatus();
       } else {
         const result = await api.regenerateRecoveryCodes(
           password,
@@ -106,13 +134,23 @@ export function TwoFactorSection({ query }: { query: string }) {
         );
         setRecoveryCodes(result.recovery_codes);
         setAction(null);
-        await loadStatus();
+        setStatus((current) =>
+          current
+            ? {
+                ...current,
+                recovery_codes_remaining: result.recovery_codes.length,
+              }
+            : current,
+        );
+        setPassword("");
+        setActionCode("");
         setMessage("Nuovi codici di recupero generati.");
+        await refreshStatus();
       }
-      setPassword("");
-      setActionCode("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Operazione non riuscita.");
+      setActionError(
+        err instanceof Error ? err.message : "Operazione non riuscita.",
+      );
     } finally {
       setBusy(false);
     }
@@ -125,7 +163,9 @@ export function TwoFactorSection({ query }: { query: string }) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      setError("Copia non disponibile: seleziona i codici manualmente.");
+      setActionError(
+        "Copia non disponibile: seleziona i codici manualmente.",
+      );
     }
   }
 
@@ -153,7 +193,12 @@ export function TwoFactorSection({ query }: { query: string }) {
         <SkeletonLines rows={2} label="Caricamento sicurezza" />
       ) : (
         <>
-          {error && <InlineMessage tone="error">{error}</InlineMessage>}
+          {statusError && (
+            <InlineMessage tone="error">{statusError}</InlineMessage>
+          )}
+          {actionError && (
+            <InlineMessage tone="error">{actionError}</InlineMessage>
+          )}
           {message && <InlineMessage tone="success">{message}</InlineMessage>}
 
           {recoveryCodes && (
@@ -274,7 +319,7 @@ export function TwoFactorSection({ query }: { query: string }) {
                     setAction("regenerate");
                     setPassword("");
                     setActionCode("");
-                    setError(null);
+                    setActionError(null);
                   }}
                   disabled={busy}
                 >
@@ -287,7 +332,7 @@ export function TwoFactorSection({ query }: { query: string }) {
                     setAction("disable");
                     setPassword("");
                     setActionCode("");
-                    setError(null);
+                    setActionError(null);
                   }}
                   disabled={busy}
                 >

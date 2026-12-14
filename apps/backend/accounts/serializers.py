@@ -44,10 +44,18 @@ class UserSerializer(serializers.ModelSerializer):
         return obj.get_full_name()
 
 
+MAX_IDENTIFIER_LENGTH = 254
+MAX_PASSWORD_LENGTH = 128
+
+
 class RegisterSerializer(serializers.Serializer):
-    email = serializers.EmailField()
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
-    password_confirm = serializers.CharField(write_only=True, trim_whitespace=False)
+    email = serializers.EmailField(max_length=MAX_IDENTIFIER_LENGTH)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
+    password_confirm = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
 
     def validate_email(self, value: str) -> str:
         # La verifica dei duplicati resta nella view: la risposta deve essere
@@ -82,8 +90,10 @@ class RegisterSerializer(serializers.Serializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    identifier = serializers.CharField()
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    identifier = serializers.CharField(max_length=MAX_IDENTIFIER_LENGTH)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
     device_name = serializers.CharField(
         required=False, allow_blank=True, max_length=100
     )
@@ -91,10 +101,22 @@ class LoginSerializer(serializers.Serializer):
         required=False, allow_blank=True, max_length=32, default="android"
     )
 
+    def validate_identifier(self, value: str) -> str:
+        identifier = value.strip()
+        if not identifier:
+            raise serializers.ValidationError(
+                "Inserisci l'email o il nome utente."
+            )
+        return identifier
+
 
 class SetupSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
-    password_confirm = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
+    password_confirm = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
 
     def validate(self, attrs):
         if attrs["password"] != attrs["password_confirm"]:
@@ -105,7 +127,9 @@ class SetupSerializer(serializers.Serializer):
 
 
 class ProfileUpdateSerializer(serializers.Serializer):
-    email = serializers.EmailField(required=False, allow_blank=True)
+    email = serializers.EmailField(
+        required=False, allow_blank=True, max_length=MAX_IDENTIFIER_LENGTH
+    )
     username = serializers.CharField(
         required=False, allow_blank=True, max_length=150
     )
@@ -155,13 +179,16 @@ class ProfileUpdateSerializer(serializers.Serializer):
 
 class PasswordChangeSerializer(serializers.Serializer):
     current_password = serializers.CharField(
-        write_only=True, trim_whitespace=False
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
     )
     new_password = serializers.CharField(
-        write_only=True, trim_whitespace=False
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
     )
     new_password_confirm = serializers.CharField(
-        write_only=True, trim_whitespace=False
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
+    revoke_other_devices = serializers.BooleanField(
+        required=False, default=False
     )
 
     def validate_current_password(self, value: str) -> str:
@@ -259,12 +286,16 @@ class TwoFactorConfirmSerializer(serializers.Serializer):
 
 
 class TwoFactorDisableSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
     code = serializers.CharField(max_length=64)
 
 
 class TwoFactorRecoveryCodesSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
     code = serializers.CharField(max_length=64)
 
 
@@ -307,11 +338,15 @@ class McpTokenSerializer(serializers.ModelSerializer):
 
 class McpTokenCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=100)
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
 
 
 class McpPermissionsSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
     permissions = serializers.DictField(
         child=serializers.CharField(max_length=8)
     )
@@ -335,7 +370,9 @@ class McpPermissionsSerializer(serializers.Serializer):
 
 
 class McpTokenRevokeSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False, max_length=MAX_PASSWORD_LENGTH
+    )
 
 
 class McpServiceToggleSerializer(serializers.Serializer):

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import os
 import sys
+import time
 from contextvars import ContextVar
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -26,6 +28,9 @@ BACKEND_HOST_HEADER = os.environ.get("SPENDY_BACKEND_HOST_HEADER", "localhost")
 
 _current_authorization: ContextVar[str] = ContextVar(
     "spendy_mcp_authorization", default=""
+)
+_current_forwarded_for: ContextVar[str] = ContextVar(
+    "spendy_mcp_forwarded_for", default=""
 )
 TOOL_TO_OPERATION: dict[str, str] = {}
 
@@ -41,13 +46,42 @@ def _fetch_json(url: str, authorization: str = "") -> dict:
         return json.loads(response.read().decode("utf-8"))
 
 
-def load_operations() -> list[dict]:
-    try:
-        payload = _fetch_json(f"{BACKEND_URL}/api/v1/mcp/catalog/")
-    except (OSError, ValueError, URLError) as exc:
-        print(f"[mcp] catalogo non caricato: {exc}", file=sys.stderr, flush=True)
-        return []
-    return list(payload.get("operations", []))
+def load_operations(
+    retries: int | None = None, delay: float | None = None
+) -> list[dict]:
+    """Carica il catalogo dal backend con retry e fallisce se vuoto.
+
+    Un catalogo vuoto o non raggiungibile non deve degradare silenziosamente
+    il servizio a zero tool: dopo i tentativi previsti l'avvio fallisce.
+    """
+    if retries is None:
+        retries = int(os.environ.get("SPENDY_MCP_CATALOG_RETRIES", "5"))
+    if delay is None:
+        delay = float(os.environ.get("SPENDY_MCP_CATALOG_RETRY_DELAY", "2"))
+    attempts = max(1, retries)
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            payload = _fetch_json(f"{BACKEND_URL}/api/v1/mcp/catalog/")
+            if not isinstance(payload, dict):
+                raise ValueError("risposta del catalogo non valida")
+            operations = payload.get("operations")
+            if not isinstance(operations, list) or not operations:
+                raise ValueError("catalogo MCP vuoto o senza elenco operations")
+            return list(operations)
+        except (OSError, ValueError, URLError) as exc:
+            last_error = exc
+            print(
+                "[mcp] catalogo non caricato "
+                f"(tentativo {attempt}/{attempts}): {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            if attempt < attempts and delay > 0:
+                time.sleep(delay)
+    raise RuntimeError(
+        f"Catalogo MCP non caricato dopo {attempts} tentativi: {last_error}"
+    )
 
 
 def _bearer_value(authorization: str) -> str:
@@ -93,21 +127,72 @@ def _authorization_from(ctx: Context) -> str:
     return ""
 
 
-def _call_backend(authorization: str, operation: dict, params: dict):
+def _sanitize_forwarded_for(value: object) -> str:
+    """Keep only valid IP addresses from an X-Forwarded-For style header."""
+    entries: list[str] = []
+    for raw in str(value or "").split(","):
+        candidate = raw.strip()
+        if not candidate:
+            continue
+        if candidate.startswith("[") and candidate.endswith("]"):
+            candidate = candidate[1:-1]
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        entries.append(str(address))
+        if len(entries) >= 10:
+            break
+    return ", ".join(entries)
+
+
+def _extract_forwarded_for(headers) -> str:
+    xff = ""
+    real_ip = ""
+    items = headers.items() if hasattr(headers, "items") else headers or []
+    for key, value in items:
+        name = key.decode("latin-1") if isinstance(key, bytes) else str(key)
+        name = name.lower()
+        if isinstance(value, bytes):
+            value = value.decode("latin-1", "replace")
+        if name == "x-forwarded-for" and not xff:
+            xff = _sanitize_forwarded_for(value)
+        elif name == "x-real-ip" and not real_ip:
+            real_ip = _sanitize_forwarded_for(value)
+    return xff or real_ip
+
+
+def _forwarded_for_from(ctx: Context) -> str:
+    headers = ctx.headers or {}
+    return _extract_forwarded_for(headers) or _current_forwarded_for.get()
+
+
+def _call_backend(
+    authorization: str,
+    operation: dict,
+    params: dict,
+    forwarded_for: str = "",
+):
     path = operation["path"]
     method = operation["method"]
     payload = dict(params or {})
     if operation.get("needs_id"):
         item_id = payload.pop("id", None)
-        if item_id is None:
+        if item_id is None or not str(item_id).strip():
             raise ValueError("Parametro 'id' obbligatorio per questa operazione.")
-        path = path.replace("{id}", str(item_id))
+        raw_id = str(item_id)
+        if raw_id in {".", ".."}:
+            raise ValueError("Parametro 'id' non valido.")
+        path = path.replace("{id}", quote(raw_id, safe=""))
     url = f"{BACKEND_URL}{path}"
     headers = {
         "Accept": "application/json",
         "Authorization": authorization,
         "Host": BACKEND_HOST_HEADER,
     }
+    client_chain = _sanitize_forwarded_for(forwarded_for)
+    if client_chain:
+        headers["X-Forwarded-For"] = client_chain
     data = None
     if method in {"GET", "DELETE"}:
         if payload:
@@ -164,7 +249,11 @@ def make_tool(operation: dict):
                 "Spendy → Impostazioni → MCP."
             )
         return await asyncio.to_thread(
-            _call_backend, authorization, operation, params or {}
+            _call_backend,
+            authorization,
+            operation,
+            params or {},
+            _forwarded_for_from(ctx),
         )
 
     tool.__name__ = operation["tool_name"]
@@ -210,15 +299,25 @@ class BearerMiddleware:
             return
         headers = dict(scope.get("headers", []))
         raw = headers.get(b"authorization", b"").decode("utf-8", "replace")
+        forwarded_for = _extract_forwarded_for(scope.get("headers", []))
         context_token = _current_authorization.set(raw)
+        forwarded_token = _current_forwarded_for.set(forwarded_for)
         try:
             await self.app(scope, receive, send)
         finally:
             _current_authorization.reset(context_token)
+            _current_forwarded_for.reset(forwarded_token)
+
+
+def health_payload(tool_count: int) -> tuple[dict, int]:
+    if tool_count <= 0:
+        return {"status": "error", "catalog": "not_loaded", "tools": 0}, 503
+    return {"status": "ok", "catalog": "loaded", "tools": tool_count}, 200
 
 
 def build_app():
     operations = load_operations()
+    TOOL_TO_OPERATION.clear()
     mcp = SpendyMCPServer(
         "Spendy",
         version=os.environ.get("SPENDY_VERSION", "0.0.0"),
@@ -245,7 +344,8 @@ def build_app():
     async def health(request):
         from starlette.responses import JSONResponse
 
-        return JSONResponse({"status": "ok", "tools": len(operations)})
+        payload, status_code = health_payload(len(operations))
+        return JSONResponse(payload, status_code=status_code)
 
     from starlette.routing import Route
 

@@ -3,10 +3,14 @@ package com.loreexe.spendy.data
 import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 enum class AppMode {
     SERVER,
@@ -21,12 +25,54 @@ data class ServerProfile(
     val serverName: String = "",
     val displayName: String = "",
     val addedAt: Long = 0L,
+    /** Id dell'utente sul server (AND-DATA-07): identifica il profilo con origin + id. */
+    val remoteUserId: Int? = null,
 )
+
+/** Evento di fine sessione da mostrare una sola volta (scadenza, revoca, logout forzato). */
+data class SessionNotice(
+    val id: Long,
+    val message: String,
+)
+
+/** Errore esplicito di sessione non più valida (token revocato/scaduto o `user: null`). */
+class SessionExpiredException(message: String) : Exception(message)
+
+/**
+ * Trova il profilo corrispondente a `origin + user.id`. Per i profili legacy
+ * salvati prima di `remoteUserId` usa come fallback origin + displayName.
+ */
+internal fun findServerProfileIndex(
+    profiles: List<ServerProfile>,
+    origin: String,
+    remoteUserId: Int?,
+    displayName: String,
+): Int {
+    val validId = remoteUserId?.takeIf { it > 0 }
+    if (validId != null) {
+        val exact = profiles.indexOfFirst {
+            it.origin == origin && it.remoteUserId == validId
+        }
+        if (exact >= 0) return exact
+        // Migrazione trasparente del profilo legacy con lo stesso nome.
+        return profiles.indexOfFirst {
+            it.origin == origin && it.remoteUserId == null && it.displayName == displayName
+        }
+    }
+    return profiles.indexOfFirst {
+        it.origin == origin && it.remoteUserId == null && it.displayName == displayName
+    }
+}
 
 class SessionStore(context: Context) {
     private val appContext = context.applicationContext
     private val plain = appContext.getSharedPreferences("spendy_settings", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val _sessionNotice = MutableStateFlow<SessionNotice?>(null)
+    val sessionNotice: StateFlow<SessionNotice?> = _sessionNotice.asStateFlow()
+
+    private val noticeSequence = AtomicLong(0)
 
     private val secure by lazy {
         val masterKey = MasterKey.Builder(appContext)
@@ -100,14 +146,28 @@ class SessionStore(context: Context) {
 
     /**
      * Salva (o aggiorna) l'account appena autenticato e lo rende attivo.
-     * Accounts diversi sullo stesso server restano profili separati.
+     * Lo stesso account è identificato da origin + user.id (AND-DATA-07), non dal
+     * nome visualizzato: due utenti con lo stesso nome restano profili distinti.
      */
-    fun saveServerSession(origin: String, name: String, displayName: String, token: String) {
+    fun saveServerSession(
+        origin: String,
+        name: String,
+        displayName: String,
+        token: String,
+        remoteUserId: Int? = null,
+    ) {
         val list = readProfiles().toMutableList()
-        val existing = list.firstOrNull { it.origin == origin && it.displayName == displayName }
-        val profileId: String = if (existing != null) {
-            val updated = existing.copy(origin = origin, serverName = name, displayName = displayName)
-            list[list.indexOf(existing)] = updated
+        val validRemoteId = remoteUserId?.takeIf { it > 0 }
+        val index = findServerProfileIndex(list, origin, validRemoteId, displayName)
+        val profileId: String = if (index >= 0) {
+            val existing = list[index]
+            val updated = existing.copy(
+                origin = origin,
+                serverName = name,
+                displayName = displayName,
+                remoteUserId = validRemoteId ?: existing.remoteUserId,
+            )
+            list[index] = updated
             updated.id
         } else {
             val created = ServerProfile(
@@ -116,6 +176,7 @@ class SessionStore(context: Context) {
                 serverName = name,
                 displayName = displayName,
                 addedAt = System.currentTimeMillis(),
+                remoteUserId = validRemoteId,
             )
             list.add(created)
             created.id
@@ -125,6 +186,22 @@ class SessionStore(context: Context) {
         secure.edit().putString(tokenKey(profileId), token).apply()
         lastServerOrigin = origin
         lastMode = AppMode.SERVER
+    }
+
+    /**
+     * Aggiorna identità del profilo attivo dopo `auth/me/` o la modifica profilo:
+     * completa `remoteUserId` anche per i profili legacy e allinea il nome.
+     */
+    fun updateActiveIdentity(remoteUserId: Int? = null, displayName: String? = null) {
+        val validRemoteId = remoteUserId?.takeIf { it > 0 }
+        val cleanName = displayName?.takeIf { it.isNotBlank() }
+        if (validRemoteId == null && cleanName == null) return
+        updateActiveProfile { profile ->
+            profile.copy(
+                remoteUserId = validRemoteId ?: profile.remoteUserId,
+                displayName = cleanName ?: profile.displayName,
+            )
+        }
     }
 
     /** Rende attivo un altro profilo già autenticato. */
@@ -152,6 +229,23 @@ class SessionStore(context: Context) {
             else -> null
         }
         return remaining.isNotEmpty()
+    }
+
+    /**
+     * Chiude il profilo attivo (token non valido, dispositivo revocato o logout
+     * forzato) e pubblica un avviso per la navigazione (AND-SYS-04).
+     */
+    fun endActiveProfileWithNotice(message: String): Boolean {
+        val remaining = removeActiveProfile()
+        _sessionNotice.value = SessionNotice(
+            id = noticeSequence.incrementAndGet(),
+            message = message,
+        )
+        return remaining
+    }
+
+    fun consumeSessionNotice() {
+        _sessionNotice.value = null
     }
 
     fun clearServerSession() {

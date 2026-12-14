@@ -7,6 +7,7 @@ import com.loreexe.spendy.util.httpCandidate
 import com.loreexe.spendy.util.httpsCandidate
 import com.loreexe.spendy.util.isPrivateHost
 import com.loreexe.spendy.util.normalizeOrigin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.URI
@@ -16,6 +17,27 @@ data class HealthCheckResult(
     val health: HealthDto,
     val usedHttp: Boolean,
 )
+
+/**
+ * Esegue la revoca remota e garantisce sempre la pulizia locale, anche se la
+ * rete fallisce (AND-SYS-01). Estratta per essere testabile senza Android.
+ */
+internal suspend fun performLogout(
+    revokeRemote: suspend () -> Unit,
+    clearLocal: () -> Unit,
+) {
+    try {
+        try {
+            revokeRemote()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            // La pulizia locale avviene comunque nel finally.
+        }
+    } finally {
+        clearLocal()
+    }
+}
 
 class ServerRepository(
     private val apiFactory: ApiFactory,
@@ -37,7 +59,8 @@ class ServerRepository(
         var lastError: Throwable? = null
         for (candidate in candidates) {
             try {
-                val health = apiFactory.create(candidate).health()
+                // Client pubblico: la verifica non deve mai inviare il token attivo.
+                val health = apiFactory.createPublic(candidate).health()
                 if (health.service != "spendy") {
                     lastError = IllegalStateException("Il server non è Spendy.")
                     continue
@@ -49,6 +72,8 @@ class ServerRepository(
                         usedHttp = candidate.startsWith("http://"),
                     ),
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 lastError = error
             }
@@ -63,7 +88,7 @@ class ServerRepository(
         deviceName: String,
     ): Result<LoginResponse> = withContext(Dispatchers.IO) {
         try {
-            val response = apiFactory.create(origin).login(
+            val response = apiFactory.createPublic(origin).login(
                 com.loreexe.spendy.data.model.LoginRequest(
                     identifier = identifier,
                     password = password,
@@ -78,8 +103,11 @@ class ServerRepository(
                 name = URI(origin).host ?: origin,
                 displayName = display,
                 token = response.token,
+                remoteUserId = response.user.id.takeIf { it > 0 },
             )
             Result.success(response)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Result.failure(error)
         }
@@ -87,10 +115,15 @@ class ServerRepository(
 
     suspend fun logout() {
         withContext(Dispatchers.IO) {
-            sessionStore.serverOrigin?.let { origin ->
-                runCatching { apiFactory.create(origin).me() }
-            }
-            sessionStore.removeActiveProfile()
+            performLogout(
+                revokeRemote = {
+                    val origin = sessionStore.serverOrigin
+                    if (origin != null && sessionStore.token != null) {
+                        apiFactory.create(origin).logout()
+                    }
+                },
+                clearLocal = { sessionStore.removeActiveProfile() },
+            )
         }
     }
 

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTTP è consentito solo dopo il controllo dell'app: host privato/Tailscale
-     e conferma esplicita dell'utente (DC-102/104). -->
+<!-- Scelta esplicita utente (AND-DATA-06): HTTP resta consentito ovunque,
+     senza bloccare cleartext né rifiutare host pubblici. L'app mostra un
+     avviso forte sul rischio di intercettazione prima di usare HTTP. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>

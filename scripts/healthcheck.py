@@ -132,25 +132,54 @@ def _minutes(value: int) -> timedelta:
     return timedelta(minutes=value)
 
 
+def _env_int(
+    env: dict[str, str],
+    name: str,
+    default: int,
+    problems: list[str],
+) -> int:
+    raw = env.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        problems.append(
+            f"variabile {name} non numerica: {raw!r} (uso {default})"
+        )
+        return default
+    if value < 0:
+        problems.append(
+            f"variabile {name} negativa: {raw!r} (uso {default})"
+        )
+        return default
+    return value
+
+
 def run_checks(environ: dict[str, str] | None = None) -> list[str]:
     env = environ if environ is not None else os.environ
     problems: list[str] = []
+    max_age_minutes = _env_int(
+        env, "SPENDY_BACKUP_MAX_AGE_MINUTES", 30, problems
+    )
+    disk_max_percent = _env_int(env, "SPENDY_DISK_MAX_PERCENT", 85, problems)
+    cert_min_days = _env_int(env, "SPENDY_CERT_MIN_DAYS", 14, problems)
     problems.extend(
         check_backup(
             env.get("SPENDY_BACKUP_STATUS_FILE", DEFAULT_STATUS_FILE),
-            int(env.get("SPENDY_BACKUP_MAX_AGE_MINUTES", "30")),
+            max_age_minutes,
         )
     )
     problems.extend(
         check_disk(
             env.get("SPENDY_DISK_PATH", "/"),
-            int(env.get("SPENDY_DISK_MAX_PERCENT", "85")),
+            disk_max_percent,
         )
     )
     problems.extend(
         check_certificate(
             env.get("SPENDY_DOMAIN", "").strip(),
-            int(env.get("SPENDY_CERT_MIN_DAYS", "14")),
+            cert_min_days,
         )
     )
     return problems
@@ -163,8 +192,17 @@ def main() -> int:
         return 0
     message = "\n".join(f"- {problem}" for problem in problems)
     print(f"healthcheck Spendy: problemi\n{message}", file=sys.stderr, flush=True)
-    send_alert("Spendy — controllo operativo", message)
-    return 0
+    sent = send_alert("Spendy — controllo operativo", message)
+    if sent:
+        return 1
+    if os.environ.get("SPENDY_ALERT_WEBHOOK", "").strip():
+        print(
+            "healthcheck Spendy: alert non inviato nonostante il webhook configurato",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+    return 1
 
 
 if __name__ == "__main__":

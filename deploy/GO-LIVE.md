@@ -137,7 +137,7 @@ e lo smoke test `scripts/mcp_smoke_test.py`.
 Nel `.env` dell'LXC di produzione:
 
 ```bash
-DJANGO_ALLOWED_HOSTS=<DOMINIO>,<IP_LXC>,<nome-tailscale>
+DJANGO_ALLOWED_HOSTS=<DOMINIO>,<IP_LXC>,<nome-tailscale>,localhost,127.0.0.1
 CSRF_TRUSTED_ORIGINS=https://<DOMINIO>
 SECURE_COOKIES=1
 SECURE_SSL_REDIRECT=1
@@ -150,6 +150,8 @@ SPENDY_SESSION_IDLE_TIMEOUT_SECONDS=7200
 SPENDY_AUDIT_RETENTION_DAYS=180
 ```
 
+- `localhost` e `127.0.0.1` in `DJANGO_ALLOWED_HOSTS` servono agli healthcheck
+  interni del backend e del servizio MCP (`SPENDY_BACKEND_HOST_HEADER=localhost`).
 - Ruota i segreti prima dell'esposizione: `DJANGO_SECRET_KEY` nuovo, password
   PostgreSQL nuova (con `ALTER USER` coordinato), password admin, chiave B2,
   credenziali NPM. `.env` con permessi `600`.

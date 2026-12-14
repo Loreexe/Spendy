@@ -1008,21 +1008,62 @@ function getCookie(name: string): string | null {
   return match ? decodeURIComponent(match[2]) : null;
 }
 
-async function ensureCsrf(): Promise<string> {
-  let token = getCookie("csrftoken");
-  if (!token) {
-    await fetch("/api/auth/csrf/", { credentials: "include" });
-    token = getCookie("csrftoken");
+let csrfRequest: Promise<string> | null = null;
+
+function fetchCsrfToken(): Promise<string> {
+  if (!csrfRequest) {
+    csrfRequest = fetch("/api/auth/csrf/", {
+      credentials: "include",
+      cache: "no-store",
+    })
+      .then(() => getCookie("csrftoken") ?? "")
+      .finally(() => {
+        csrfRequest = null;
+      });
   }
-  return token ?? "";
+  return csrfRequest;
+}
+
+/**
+ * Token CSRF corrente; più richieste non-GET concorrenti condividono la stessa
+ * richiesta al server quando il cookie manca. Con `force` il cookie viene
+ * riletto dopo una nuova risposta del server (retry dopo un errore CSRF).
+ */
+async function ensureCsrf(force = false): Promise<string> {
+  if (!force) {
+    const token = getCookie("csrftoken");
+    if (token) return token;
+  }
+  return fetchCsrfToken();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function getApiCode(data: unknown): string | undefined {
+  if (!isRecord(data)) return undefined;
+  return typeof data.code === "string" ? data.code : undefined;
+}
+
+function cleanErrorMessage(value: string): string | null {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text || text.startsWith("<")) return null;
+  return text.length > 500 ? `${text.slice(0, 497)}…` : text;
 }
 
 function firstError(data: unknown): string | null {
   if (!data || typeof data !== "object") return null;
   for (const value of Object.values(data as Record<string, unknown>)) {
-    if (typeof value === "string") return value;
-    if (Array.isArray(value) && typeof value[0] === "string") return value[0];
-    if (value && typeof value === "object") {
+    if (typeof value === "string") {
+      const message = cleanErrorMessage(value);
+      if (message) return message;
+    } else if (Array.isArray(value)) {
+      if (typeof value[0] === "string") {
+        const message = cleanErrorMessage(value[0]);
+        if (message) return message;
+      }
+    } else if (value && typeof value === "object") {
       const nested = firstError(value);
       if (nested) return nested;
     }
@@ -1030,11 +1071,59 @@ function firstError(data: unknown): string | null {
   return null;
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const method = (options.method ?? "GET").toUpperCase();
+function fallbackMessage(status: number): string {
+  if (status === 401) return "Sessione scaduta. Accedi di nuovo.";
+  if (status === 403) return "Operazione non consentita.";
+  if (status === 404) return "Risorsa non trovata.";
+  if (status === 429) return "Troppe richieste. Riprova tra poco.";
+  if (status >= 500) return "Errore del server. Riprova più tardi.";
+  return "Operazione non riuscita.";
+}
+
+function isHtmlResponse(text: string, contentType: string): boolean {
+  return contentType.toLowerCase().includes("text/html") || /^\s*</.test(text);
+}
+
+function parseResponseBody(text: string, contentType: string): unknown {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (
+    contentType.toLowerCase().includes("json") ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[")
+  ) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  // HTML (CSRF, proxy o errori del server) non deve mai diventare il
+  // messaggio mostrato all'utente.
+  if (isHtmlResponse(trimmed, contentType)) return null;
+  return { detail: trimmed };
+}
+
+interface ParsedBody {
+  text: string;
+  contentType: string;
+  data: unknown;
+}
+
+async function readBody(response: Response): Promise<ParsedBody> {
+  const text = await response.text();
+  const contentType = response.headers.get("content-type") ?? "";
+  return {
+    text,
+    contentType,
+    data: parseResponseBody(text, contentType),
+  };
+}
+
+function buildHeaders(options: RequestInit): Headers {
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
-
   if (
     options.body &&
     !(options.body instanceof FormData) &&
@@ -1042,63 +1131,175 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   ) {
     headers.set("Content-Type", "application/json");
   }
-  if (method !== "GET" && method !== "HEAD") {
-    const token = await ensureCsrf();
-    if (token) headers.set("X-CSRFToken", token);
+  return headers;
+}
+
+function isCsrfFailure(response: Response, body: ParsedBody): boolean {
+  if (response.status !== 403) return false;
+  const code = getApiCode(body.data);
+  if (code === "csrf_failed" || code === "csrf_invalid") return true;
+  if (/csrf/i.test(body.text) || /csrf/i.test(body.contentType)) return true;
+  // Django restituisce una pagina HTML 403 quando il token CSRF non è valido.
+  if (
+    body.contentType.toLowerCase().includes("text/html") ||
+    /^\s*</.test(body.text)
+  ) {
+    return true;
   }
+  return false;
+}
 
-  const response = await fetch(path, {
-    ...options,
-    method,
-    headers,
-    credentials: "include",
-  });
+interface ApiFetchResult {
+  response: Response;
+  body: ParsedBody | null;
+}
 
-  const text = await response.text();
-  let data: unknown = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { detail: text };
+async function apiFetch(
+  path: string,
+  options: RequestInit = {},
+  parseSuccessBody = true,
+): Promise<ApiFetchResult> {
+  const method = (options.method ?? "GET").toUpperCase();
+  const unsafe = method !== "GET" && method !== "HEAD";
+  let csrfToken = unsafe ? await ensureCsrf() : "";
+  let retriedCsrf = false;
+
+  for (;;) {
+    const headers = buildHeaders(options);
+    if (unsafe && csrfToken) headers.set("X-CSRFToken", csrfToken);
+
+    const response = await fetch(path, {
+      ...options,
+      method,
+      headers,
+      credentials: "include",
+    });
+
+    if (response.ok) {
+      if (!parseSuccessBody) return { response, body: null };
+      return { response, body: await readBody(response) };
     }
-  }
 
-  if (!response.ok) {
-    const record = (data ?? {}) as Record<string, unknown>;
+    const body = await readBody(response);
+    if (unsafe && !retriedCsrf && isCsrfFailure(response, body)) {
+      retriedCsrf = true;
+      try {
+        csrfToken = await ensureCsrf(true);
+      } catch {
+        csrfToken = getCookie("csrftoken") ?? "";
+      }
+      continue;
+    }
+    return { response, body };
+  }
+}
+
+let redirectingToLogin = false;
+
+function isLoginPath(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.location.pathname.replace(/\/+$/, "") === "/login"
+  );
+}
+
+function redirectToLogin(): void {
+  if (typeof window === "undefined" || redirectingToLogin || isLoginPath()) {
+    return;
+  }
+  redirectingToLogin = true;
+  window.location.assign("/login");
+}
+
+/**
+ * Controlla la sessione con `/me` per distinguere un 403 da utente anonimo
+ * (DRF SessionAuthentication) da un vero 403 di autorizzazione di un utente
+ * autenticato.
+ */
+async function isSessionAnonymous(): Promise<boolean> {
+  try {
+    const response = await fetch("/api/auth/me/", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (response.status === 401 || response.status === 403) return true;
+    if (!response.ok) return false;
+    const data: unknown = await response.json();
+    return isRecord(data) && "user" in data && data.user === null;
+  } catch {
+    return false;
+  }
+}
+
+async function handleAuthFailure(
+  status: number,
+  body: ParsedBody | null,
+): Promise<void> {
+  if (typeof window === "undefined" || isLoginPath()) return;
+  const code = getApiCode(body?.data ?? null);
+  let failed = false;
+  if (status === 401) {
+    failed = true;
+  } else if (status === 403) {
     if (
-      response.status === 401 &&
-      record.code === "session_expired" &&
-      typeof window !== "undefined" &&
-      window.location.pathname !== "/login"
+      code === "session_expired" ||
+      code === "authentication_failed" ||
+      code === "not_authenticated" ||
+      code === "authentication_required"
     ) {
-      window.location.assign("/login");
+      failed = true;
+    } else if (code === "permission_denied" || code === undefined) {
+      failed = await isSessionAnonymous();
     }
-    throw new ApiError(
-      response.status,
-      firstError(data) ?? "Operazione non riuscita.",
-      data,
-      typeof record.code === "string" ? record.code : undefined,
-    );
   }
+  if (failed) redirectToLogin();
+}
 
-  return data as T;
+function buildApiError(
+  status: number,
+  body: ParsedBody | null,
+  fallback?: string,
+): ApiError {
+  const data = body?.data ?? null;
+  return new ApiError(
+    status,
+    firstError(data) ?? fallback ?? fallbackMessage(status),
+    data,
+    getApiCode(data),
+  );
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const { response, body } = await apiFetch(path, options);
+  if (!response.ok) {
+    await handleAuthFailure(response.status, body);
+    throw buildApiError(response.status, body);
+  }
+  return (body?.data ?? null) as T;
 }
 
 async function download(path: string, filename: string) {
-  const response = await fetch(path, { credentials: "include" });
+  const { response, body } = await apiFetch(path, { method: "GET" }, false);
   if (!response.ok) {
-    throw new ApiError(response.status, "Download non riuscito.", null);
+    await handleAuthFailure(response.status, body);
+    throw buildApiError(response.status, body, "Download non riuscito.");
   }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  let url: string | null = null;
+  let link: HTMLAnchorElement | null = null;
+  try {
+    const blob = await response.blob();
+    url = URL.createObjectURL(blob);
+    link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link?.remove();
+    if (url) URL.revokeObjectURL(url);
+  }
 }
 
 export const api = {

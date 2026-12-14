@@ -1,6 +1,7 @@
 [Unit]
 Description=Spendy - controllo backup, disco e certificato TLS
 Documentation=file:///opt/spendy/deploy/README.md
+OnFailure=spendy-alert@%N.service
 Wants=network-online.target
 After=network-online.target
 

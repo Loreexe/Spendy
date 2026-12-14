@@ -11,8 +11,10 @@
     <string name="server_hint">https://spendy.example.com</string>
     <string name="server_check">Verifica connessione</string>
     <string name="server_ok">Server Spendy %1$s raggiungibile</string>
-    <string name="server_http_warning">Questo server risponde solo in HTTP: la connessione non è cifrata.</string>
-    <string name="server_http_confirm">Usa comunque HTTP</string>
+    <string name="server_http_warning_title">Connessione non cifrata (HTTP)</string>
+    <string name="server_http_warning">Attenzione: su HTTP password, token e dati viaggiano in chiaro. Chi è sulla stessa rete o tra te e il server può intercettarli. Usa HTTP solo su reti fidate o in locale; per l\'accesso da internet scegli HTTPS.</string>
+    <string name="server_http_confirm">Confermo: procedo con HTTP non cifrato</string>
+    <string name="server_http_active_warning">Connessione HTTP non cifrata: password e token viaggiano in chiaro.</string>
     <string name="login_title">Accedi</string>
     <string name="login_identifier">Email o username</string>
     <string name="login_password">Password</string>
@@ -185,6 +187,7 @@
     <string name="profile_role_local">Archivio locale</string>
     <string name="profile_status_pending">In attesa di approvazione</string>
     <string name="profile_status_active">Attivo</string>
+    <string name="profile_status_expired">Sessione scaduta</string>
     <string name="profile_status_rejected">Rifiutato</string>
     <string name="profile_status_disabled">Disabilitato</string>
     <string name="profile_section_personal">Dati personali</string>

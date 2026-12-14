@@ -166,9 +166,9 @@ export function SettingsPage() {
 
       <SessionsSection query={query} />
 
-      {security && <TwoFactorSection query={query} />}
+      {user.is_global_admin && <TwoFactorSection query={query} />}
 
-      {mcp && <McpSection query={query} />}
+      {!user.is_global_admin && <McpSection query={query} />}
 
       {!user.is_global_admin && <AppearanceSection query={query} />}
 

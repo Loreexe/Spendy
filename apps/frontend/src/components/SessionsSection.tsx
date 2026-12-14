@@ -17,6 +17,7 @@ export function SessionsSection({ query }: { query: string }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -39,11 +40,13 @@ export function SessionsSection({ query }: { query: string }) {
 
   async function revokeOthers() {
     setBusy(true);
+    setConfirmError(null);
     setError(null);
     setMessage(null);
     try {
       const result = await api.revokeOtherSessions();
       setConfirm(false);
+      setConfirmError(null);
       setMessage(
         result.revoked_sessions === 1
           ? "1 sessione terminata."
@@ -51,7 +54,7 @@ export function SessionsSection({ query }: { query: string }) {
       );
       await load();
     } catch (err) {
-      setError(
+      setConfirmError(
         err instanceof Error ? err.message : "Revoca non riuscita.",
       );
     } finally {
@@ -89,7 +92,10 @@ export function SessionsSection({ query }: { query: string }) {
                 <button
                   type="button"
                   className="danger small-button"
-                  onClick={() => setConfirm(true)}
+                  onClick={() => {
+                    setConfirmError(null);
+                    setConfirm(true);
+                  }}
                   disabled={busy || info.other_sessions === 0}
                 >
                   <LogOut size={14} aria-hidden="true" /> Termina le altre
@@ -111,8 +117,12 @@ export function SessionsSection({ query }: { query: string }) {
           confirmLabel="Termina"
           busyLabel="Termino…"
           busy={busy}
+          error={confirmError}
           onConfirm={() => void revokeOthers()}
-          onCancel={() => setConfirm(false)}
+          onCancel={() => {
+            setConfirm(false);
+            setConfirmError(null);
+          }}
         />
       )}
     </section>

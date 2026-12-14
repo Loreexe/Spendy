@@ -31,10 +31,13 @@ else
 fi
 cd "$ROOT_DIR"
 
-HEALTH_ATTEMPTS=60
-HEALTH_INTERVAL=2
+HEALTH_ATTEMPTS="${SPENDY_UPDATE_HEALTH_ATTEMPTS:-60}"
+HEALTH_INTERVAL="${SPENDY_UPDATE_HEALTH_INTERVAL:-2}"
+[[ "$HEALTH_ATTEMPTS" =~ ^[0-9]+$ ]] || HEALTH_ATTEMPTS=60
+[[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || HEALTH_INTERVAL=2
 COMPOSE=(docker compose)
 MCP_CONTROL_FILE="${SPENDY_MCP_CONTROL_FILE:-$ROOT_DIR/mcp-control/state.json}"
+UPDATE_LOCK="${SPENDY_UPDATE_LOCK:-/run/lock/spendy-update.lock}"
 TAG=""
 USE_LATEST=0
 DRY_RUN=0
@@ -87,9 +90,17 @@ command -v git >/dev/null || die "git non trovato"
 command -v docker >/dev/null || die "docker non trovato"
 command -v curl >/dev/null || die "curl non trovato"
 command -v python3 >/dev/null || die "python3 non trovato"
+command -v flock >/dev/null || die "flock non trovato"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
     die "eseguire lo script dalla root del repository Spendy"
 [ -f .env ] || die "file .env mancante: create la configurazione prima di aggiornare"
+
+if ! { exec 8>"$UPDATE_LOCK"; } 2>/dev/null; then
+    die "impossibile aprire il lock di aggiornamento $UPDATE_LOCK"
+fi
+if ! flock -n 8; then
+    die "un altro aggiornamento è già in corso (lock $UPDATE_LOCK non acquisibile)"
+fi
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
     git status --short
@@ -213,11 +224,17 @@ rollback() {
     if "${COMPOSE[@]}" --profile mcp build < /dev/null &&
         start_stack; then
         if wait_for_backend && wait_for_version "$PREVIOUS_VERSION" &&
-            wait_for_mcp; then
+            wait_for_mcp && wait_for_frontend_up; then
             rm -f "$MAINTENANCE_FILE"
-            echo "Rollback completato: Spendy è di nuovo attivo con la versione precedente." >&2
-            echo "Il database potrebbe aver ricevuto migrazioni della versione nuova: verifica prima di riprovare." >&2
-            exit 1
+            if wait_for_frontend_ok; then
+                MAINTENANCE_ARMED=0
+                echo "Rollback completato: Spendy è di nuovo attivo con la versione precedente." >&2
+                echo "Il database potrebbe aver ricevuto migrazioni della versione nuova: verifica prima di riprovare." >&2
+                exit 1
+            fi
+            touch "$MAINTENANCE_FILE"
+            MAINTENANCE_ARMED=1
+            echo "Rollback non riuscito: il frontend non risponde con 200 dopo la rimozione della manutenzione." >&2
         fi
     fi
     echo "Rollback non riuscito: la modalità manutenzione resta attiva." >&2
@@ -294,7 +311,7 @@ wait_for_mcp() {
     fi
     for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt++)); do
         if "${COMPOSE[@]}" --profile mcp exec -T mcp python -c \
-            "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read()" \
+            "import json, urllib.request; data=json.loads(urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3).read().decode('utf-8')); tools=int(data.get('tools') or 0); catalog=data.get('catalog', 'loaded'); raise SystemExit(0 if data.get('status') == 'ok' and tools > 0 and catalog == 'loaded' else 1)" \
             >/dev/null 2>&1 < /dev/null; then
             return 0
         fi
