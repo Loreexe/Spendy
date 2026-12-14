@@ -46,6 +46,11 @@ demo/run/
 
 # APK di collaudo collegati nella radice per il plugin Anteprima
 Spendy-*.apk
+Spendy-*-server.zip
+Spendy-*-SHA256SUMS.txt
+
+# Archivi locali della demo
+demo/run-files-*.tar.gz
 
 # Anteprime locali di design (non asset di prodotto)
 .preview/
